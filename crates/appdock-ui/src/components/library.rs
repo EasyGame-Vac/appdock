@@ -4,7 +4,7 @@ use appdock_core::{AppItem, PAGE_SIZE, Scope, category_label};
 use rune::{Align, Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
 
 use crate::AppState;
-use crate::art::{app_icon_tile, art_layers};
+use crate::art::{app_icon_tile, cover_layers};
 use crate::components::common::{accent_ink, app_accent, dot, selected_accent};
 use crate::icons;
 use crate::theme::*;
@@ -434,8 +434,8 @@ fn app_card(s: &AppState, app: &AppItem) -> El {
         .press_scale(0.985)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.select(&select_id));
 
-    // 封面装饰
-    for layer in art_layers(app, CARD_H, true) {
+    // 封面背景：官方宽图 / 图标主色氛围 / 程序化回退
+    for layer in cover_layers(s, app, CARD_H, true) {
         card = card.child(layer);
     }
 

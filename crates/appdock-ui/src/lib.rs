@@ -19,24 +19,51 @@ use rune::{Pixels, TextEdit, Tx};
 
 pub use components::view;
 
-/// 把真实软件图标的 RGBA 像素缓存成 Rune 的 [`Pixels`] 句柄（每帧复用同一份 GPU 纹理）。
+fn opt_arc_eq(a: &Option<Arc<[u8]>>, b: &Option<Arc<[u8]>>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+struct CachedVisual {
+    icon_rgba: Option<Arc<[u8]>>,
+    icon: Option<Pixels>,
+}
+
+/// 把真实图标 / 官方背景图的 RGBA 像素缓存成 Rune 的 [`Pixels`] 句柄（每帧复用同一份 GPU 纹理）。
 #[derive(Default)]
 pub struct IconCache {
-    entries: HashMap<String, (Arc<[u8]>, Pixels)>,
+    entries: HashMap<String, CachedVisual>,
 }
 
 impl IconCache {
-    pub fn pixels_for(&mut self, app: &AppItem) -> Option<Pixels> {
-        let image = app.icon_image.as_ref()?;
-        if let Some((cached, pixels)) = self.entries.get(&app.id)
-            && Arc::ptr_eq(cached, &image.rgba)
-        {
-            return Some(pixels.clone());
+    fn visual(&mut self, app: &AppItem) -> Option<&CachedVisual> {
+        let icon_rgba = app.icon_image.as_ref().map(|i| i.rgba.clone());
+        let icon_rgba = icon_rgba?;
+        let stale = match self.entries.get(&app.id) {
+            Some(entry) => !opt_arc_eq(&entry.icon_rgba, &Some(icon_rgba.clone())),
+            None => true,
+        };
+        if stale {
+            let icon = app
+                .icon_image
+                .as_ref()
+                .map(|img| Pixels::from_rgba(img.width, img.height, img.rgba.to_vec()));
+            self.entries.insert(
+                app.id.clone(),
+                CachedVisual {
+                    icon_rgba: Some(icon_rgba),
+                    icon,
+                },
+            );
         }
-        let pixels = Pixels::from_rgba(image.width, image.height, image.rgba.to_vec());
-        self.entries
-            .insert(app.id.clone(), (image.rgba.clone(), pixels.clone()));
-        Some(pixels)
+        self.entries.get(&app.id)
+    }
+
+    pub fn pixels_for(&mut self, app: &AppItem) -> Option<Pixels> {
+        self.visual(app)?.icon.clone()
     }
 }
 

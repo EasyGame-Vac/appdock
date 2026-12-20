@@ -35,7 +35,7 @@ mod imp {
     use winreg::RegKey;
     use winreg::enums::*;
 
-    use crate::data::{AppSource, Launch, apply_theme, classify, hash64};
+    use crate::data::{AppSource, Launch, apply_icon_theme, apply_theme, classify, hash64};
 
     const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -229,6 +229,11 @@ try {
                     height: icon.height,
                     rgba: icon.rgba.into(),
                 });
+            }
+
+            // 主色 / 背景色由真实图标决定
+            if app.icon_image.is_some() {
+                apply_icon_theme(app);
             }
         }
     }

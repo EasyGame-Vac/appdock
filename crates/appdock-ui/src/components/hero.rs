@@ -6,7 +6,7 @@ use appdock_core::category_label;
 use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
 
 use crate::AppState;
-use crate::art::{app_icon_tile, art_layers, hero_watermark};
+use crate::art::{app_icon_tile, cover_layers, hero_watermark};
 use crate::components::common::{
     accent_ghost_button, dot, ghost_button, ghost_disabled, selected_accent,
 };
@@ -115,10 +115,12 @@ pub fn hero(s: &AppState) -> El {
         .border(1.0, white(0.12))
         .shadow(20.0, 54.0, black(0.42));
 
-    for layer in art_layers(app, HERO_H, true) {
+    for layer in cover_layers(s, app, HERO_H, true) {
         hero = hero.child(layer);
     }
-    hero = hero.child(hero_watermark(app, HERO_H));
+    if app.icon_image.is_none() {
+        hero = hero.child(hero_watermark(app, HERO_H));
+    }
 
     // 左侧压暗 + 底部压暗，让文字始终可读
     hero = hero

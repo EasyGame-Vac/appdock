@@ -3,7 +3,7 @@
 
 use appdock_core::{AppItem, Pattern};
 use rune::tok::TextStyle;
-use rune::{Color, El, el, icon, text};
+use rune::{Color, El, SurfaceFit, el, icon, text};
 
 use crate::icons::{self};
 use crate::theme::{self, a, hex, white};
@@ -697,7 +697,24 @@ pub fn art_layers(app: &AppItem, height: f32, detail: bool) -> Vec<El> {
     layers
 }
 
-/// 顶部 Hero 的水印文字（只作为装饰层放在封面装饰之后、内容之前）。
+/// 封面背景层：用真实图标本身作为大尺寸品牌图形（叠在由图标主色派生的深色渐变上）；
+/// 没有真实图标时返回空，仅保留渐变底色。
+pub fn cover_layers(s: &crate::AppState, app: &AppItem, height: f32, detail: bool) -> Vec<El> {
+    if let Some(pixels) = s.icon_pixels(app) {
+        let size = height * if detail { 0.70 } else { 0.84 };
+        let margin = if detail { height * 0.13 } else { height * 0.10 };
+        return vec![
+            el().pin(None, Some(margin), Some(margin), None)
+                .size(size, size)
+                .pixels_fit(&pixels, SurfaceFit::Fit)
+                .opacity(if detail { 0.24 } else { 0.34 }),
+        ];
+    }
+    Vec::new()
+}
+
+/// 顶部 Hero 的水印文字（只在没有真实图标/官方宽图时作为兜底装饰）。
+
 pub fn hero_watermark(app: &AppItem, height: f32) -> El {
     let s = height / 140.0;
     el().pin(None, Some(34.0), Some(44.0), None).child(

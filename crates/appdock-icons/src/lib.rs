@@ -53,6 +53,9 @@ mod win {
         SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGetFileInfoW,
         SHGetImageList, SHParseDisplayName,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
+    };
     use windows_sys::core::GUID;
 
     const SHIL_JUMBO: i32 = 4;
@@ -72,9 +75,6 @@ mod win {
     struct IImageListVtbl {
         slots: [usize; 11],
     }
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
-    };
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -129,6 +129,7 @@ mod win {
         if hr < 0 || pidl.is_null() {
             return None;
         }
+
         // 先拿到 shell 图像列表里的索引，优先取 Jumbo（256px）图标。
         let mut shfi: SHFILEINFOW = unsafe { zeroed() };
         let res = unsafe {

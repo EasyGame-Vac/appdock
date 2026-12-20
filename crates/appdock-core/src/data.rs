@@ -642,6 +642,235 @@ const PRESETS: &[ThemePreset] = &[
     },
 ];
 
+/// 根据软件真实图标的主色重新生成背景调色板与强调色，替换按名称哈希分配的预设。
+/// 彩色图标提取两组主色；纯黑白 / 灰度图标回退到中性石板灰蓝调色板。
+pub fn apply_icon_theme(item: &mut AppItem) {
+    let Some(img) = &item.icon_image else {
+        return;
+    };
+    let rgba = &img.rgba;
+    if img.width == 0 || img.height == 0 || rgba.len() < 4 {
+        return;
+    }
+    const BINS: usize = 16 * 16 * 16;
+    let mut bins = vec![(0u64, 0u64, 0u64, 0u64); BINS];
+    let mut total = 0u64;
+    let mut sum = [0u64; 3];
+    for px in rgba.chunks_exact(4) {
+        if px[3] < 96 {
+            continue;
+        }
+        let (r, g, b) = (px[0] as u64, px[1] as u64, px[2] as u64);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let sat = (max - min) as f32 / max.max(1) as f32;
+        let weight = (1.0 + sat * 3.0).round() as u64;
+        let idx = (((r >> 4) as usize) << 8) | (((g >> 4) as usize) << 4) | ((b >> 4) as usize);
+        let bin = &mut bins[idx];
+        bin.0 += weight;
+        bin.1 += r * weight;
+        bin.2 += g * weight;
+        bin.3 += b * weight;
+        total += 1;
+        sum[0] += r;
+        sum[1] += g;
+        sum[2] += b;
+    }
+    if total == 0 {
+        return;
+    }
+
+    let mut cands: Vec<(u64, [f32; 3])> = Vec::new();
+    for bin in bins.iter() {
+        if bin.0 < 4 {
+            continue;
+        }
+        let c = [
+            bin.1 as f32 / bin.0 as f32 / 255.0,
+            bin.2 as f32 / bin.0 as f32 / 255.0,
+            bin.3 as f32 / bin.0 as f32 / 255.0,
+        ];
+        let max = c[0].max(c[1]).max(c[2]);
+        let min = c[0].min(c[1]).min(c[2]);
+        let sat = if max > 0.001 { (max - min) / max } else { 0.0 };
+        if sat < 0.22 || max < 0.16 || min > 0.86 {
+            continue;
+        }
+        cands.push((bin.0, c));
+    }
+    cands.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let c1 = cands.first().map(|x| x.1);
+    let c2 = c1.and_then(|first| {
+        cands
+            .iter()
+            .skip(1)
+            .find(|(_, c)| color_distance(c, &first) > 0.26)
+            .map(|x| x.1)
+    });
+
+    let (accent_a, accent_b, bg1, bg2, bg3, line) = if let Some(c1) = c1 {
+        let (h1, s1, l1) = rgb_to_hsl(c1);
+        let (h2, s2, l2) = match c2 {
+            Some(c) => {
+                let (h, s, l) = rgb_to_hsl(c);
+                ((h + 1.0) % 1.0, s, l)
+            }
+            None => ((h1 + 0.075) % 1.0, s1, l1),
+        };
+        let aa = hsl_to_rgb(h1, s1.clamp(0.62, 0.90), l1.clamp(0.58, 0.68));
+        let ab = hsl_to_rgb(h2, s2.clamp(0.60, 0.88), l2.clamp(0.56, 0.66));
+        let bg1 = hsl_to_rgb(h1, 0.58, 0.065);
+        let bg2 = hsl_to_rgb(h2, 0.55, 0.145);
+        let bg3 = hsl_to_rgb(h1, 0.50, 0.045);
+        let ln = hsl_to_rgb((h1 + 0.04) % 1.0, s1.clamp(0.5, 0.85), 0.80);
+        (aa, ab, bg1, bg2, bg3, ln)
+    } else {
+        // 黑白 / 灰度图标：中性冷灰蓝
+        let avg = [
+            sum[0] as f32 / total as f32 / 255.0,
+            sum[1] as f32 / total as f32 / 255.0,
+            sum[2] as f32 / total as f32 / 255.0,
+        ];
+        let lum = avg[0] * 0.2126 + avg[1] * 0.7152 + avg[2] * 0.0722;
+        let l = (lum * 0.30 + 0.42).clamp(0.46, 0.72);
+        let aa = hsl_to_rgb(0.60, 0.20, l);
+        let ab = hsl_to_rgb(0.64, 0.24, (l - 0.05).clamp(0.42, 0.68));
+        let bg1 = hsl_to_rgb(0.60, 0.28, 0.075);
+        let bg2 = hsl_to_rgb(0.62, 0.30, 0.155);
+        let bg3 = hsl_to_rgb(0.60, 0.24, 0.05);
+        let ln = hsl_to_rgb(0.60, 0.25, 0.80);
+        (aa, ab, bg1, bg2, bg3, ln)
+    };
+
+    let accent_a = pack_rgb(accent_a);
+    let accent_b = pack_rgb(accent_b);
+    item.accent_a = accent_a;
+    item.accent_b = accent_b;
+    item.art = Palette {
+        bg1: pack_rgb(bg1),
+        bg2: pack_rgb(bg2),
+        bg3: pack_rgb(bg3),
+        g1: accent_a,
+        g2: accent_b,
+        g3: accent_b,
+        line: pack_rgb(line),
+    };
+}
+
+fn clamp01(v: f32) -> f32 {
+    v.clamp(0.0, 1.0)
+}
+
+fn color_distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn pack_rgb(c: [f32; 3]) -> u32 {
+    let r = (clamp01(c[0]) * 255.0).round() as u32;
+    let g = (clamp01(c[1]) * 255.0).round() as u32;
+    let b = (clamp01(c[2]) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+/// RGB(0..1) -> HSL(0..1, 0..1, 0..1)
+fn rgb_to_hsl(c: [f32; 3]) -> (f32, f32, f32) {
+    let (r, g, b) = (c[0], c[1], c[2]);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+    (h, s, l)
+}
+
+/// HSL(0..1) -> RGB(0..1)
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
+    if s <= 1e-6 {
+        return [l, l, l];
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let hue = |mut t: f32| -> f32 {
+        t = (t + 1.0) % 1.0;
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    [hue(h + 1.0 / 3.0), hue(h), hue(h - 1.0 / 3.0)]
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    fn solid_icon(rgba_px: [u8; 4]) -> IconImage {
+        let mut rgba = Vec::new();
+        for _ in 0..16 {
+            rgba.extend_from_slice(&rgba_px);
+        }
+        IconImage {
+            width: 4,
+            height: 4,
+            rgba: rgba.into(),
+        }
+    }
+
+    #[test]
+    fn colorful_icon_drives_accent_and_background() {
+        let mut item = AppItem::new_base("t-red".into(), "Red App".into(), AppSource::Registry);
+        item.icon_image = Some(solid_icon([220, 40, 40, 255]));
+        apply_icon_theme(&mut item);
+        let a = item.accent_a;
+        let (r, g, b) = ((a >> 16) & 0xff, (a >> 8) & 0xff, a & 0xff);
+        assert!(r > g && r > b, "accent should come from red icon: #{a:06x}");
+        // 背景比强调色暗得多
+        let bg_lum =
+            ((item.art.bg2 >> 16) & 0xff) + ((item.art.bg2 >> 8) & 0xff) + (item.art.bg2 & 0xff);
+        let accent_lum = r + g + b;
+        assert!(
+            bg_lum * 2 < accent_lum,
+            "background should be darker than accent"
+        );
+    }
+
+    #[test]
+    fn grayscale_icon_uses_neutral_slate_palette() {
+        let mut item = AppItem::new_base("t-gray".into(), "Gray App".into(), AppSource::Registry);
+        item.icon_image = Some(solid_icon([180, 180, 180, 255]));
+        apply_icon_theme(&mut item);
+        let a = item.accent_a;
+        let (r, g, b) = ((a >> 16) & 0xff, (a >> 8) & 0xff, a & 0xff);
+        assert!((r as i32 - g as i32).abs() < 40 && (g as i32 - b as i32).abs() < 40);
+        assert!(item.art.bg2 != PRESETS[0].art.bg2 || item.accent_a != PRESETS[0].accent_a);
+    }
+}
+
 pub fn hash64(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.as_bytes() {
