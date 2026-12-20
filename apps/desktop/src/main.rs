@@ -1,7 +1,7 @@
-//! AppDock Desktop：Rune 原生客户端（概念演示，示例数据）。
+//! AppDock Desktop：Rune 原生客户端（真实读取本机软件，更新通过 winget）。
 //!
 //! 运行：`cargo run -p appdock-desktop`
-//! 无头快照：`cargo run -p appdock-desktop -- --scene update --snap target/update.png`
+//! 无头快照：`cargo run -p appdock-desktop -- --scene home --snap target/home.png`
 
 #![forbid(unsafe_code)]
 
@@ -9,8 +9,17 @@ use appdock_core::{ToastIcon, ToastKind};
 use appdock_ui::AppState;
 use rune::{App, AppSpec, Key, KeyEvent, Tx};
 
-fn poll(s: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
-    s.dock.tick(now)
+fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let changed = s.dock.tick(now);
+    if let Some(wait) = s.dock.next_wake_in() {
+        tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
+    }
+    changed
+}
+
+fn setup(s: &mut AppState, waker: rune::Waker) {
+    s.dock.set_waker(waker);
+    s.dock.start_initial_scan();
 }
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -31,88 +40,64 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/* ---------------- 无头验证用的场景 ---------------- */
+/* ---------------- 无头验证用的场景（仅 `--scene` 调试使用） ---------------- */
+
+fn scene_home(s: &mut AppState) {
+    s.dock.prime_blocking();
+}
 
 fn scene_update(s: &mut AppState) {
-    s.dock.select("vscode");
-}
-
-fn scene_updating(s: &mut AppState) {
-    s.dock.select("vscode");
-    if let Some(app) = s.dock.app_mut("vscode") {
-        app.progress = Some(58.0);
+    s.dock.prime_blocking();
+    if let Some(id) = s
+        .dock
+        .update_entries()
+        .iter()
+        .find_map(|u| u.app_id.clone())
+    {
+        s.dock.select(&id);
     }
-}
-
-fn scene_running(s: &mut AppState) {
-    s.dock.select("steam");
-    if !s.dock.running.contains(&"steam") {
-        s.dock.running.push("steam");
-    }
-    if let Some(app) = s.dock.app_mut("steam") {
-        app.last_used = "刚刚".into();
-    }
+    s.dock.open_drawer();
 }
 
 fn scene_drawer(s: &mut AppState) {
+    s.dock.prime_blocking();
     s.dock.open_drawer();
-}
-
-fn scene_all_updated(s: &mut AppState) {
-    for id in ["netease", "vscode", "docker", "blender", "chrome"] {
-        if let Some(app) = s.dock.app_mut(id) {
-            app.version = app.latest.clone();
-            app.has_update = false;
-            app.progress = None;
-        }
-    }
-    s.dock.updated_log = vec![
-        appdock_core::UpdatedEntry {
-            id: "chrome",
-            name: "Google Chrome",
-            latest: "142.0.7444.60".into(),
-        },
-        appdock_core::UpdatedEntry {
-            id: "blender",
-            name: "Blender",
-            latest: "5.0.0".into(),
-        },
-        appdock_core::UpdatedEntry {
-            id: "docker",
-            name: "Docker Desktop",
-            latest: "4.46.0".into(),
-        },
-        appdock_core::UpdatedEntry {
-            id: "vscode",
-            name: "Visual Studio Code",
-            latest: "1.108.0".into(),
-        },
-        appdock_core::UpdatedEntry {
-            id: "netease",
-            name: "网易云音乐",
-            latest: "3.2.0".into(),
-        },
-    ];
-    s.dock.open_drawer();
-}
-
-fn scene_uninstall(s: &mut AppState) {
-    s.dock.open_modal("steam");
 }
 
 fn scene_search(s: &mut AppState) {
-    s.search.replace_text("docker");
-    s.dock.set_query("docker".into());
+    s.dock.prime_blocking();
+    s.search.replace_text("git");
+    s.dock.set_query("git".into());
+}
+
+fn scene_uninstall(s: &mut AppState) {
+    s.dock.prime_blocking();
+    if let Some(id) = s
+        .dock
+        .items
+        .iter()
+        .find(|a| a.has_uninstall())
+        .map(|a| a.id.clone())
+    {
+        s.dock.select(&id);
+        s.dock.open_modal(&id);
+    }
 }
 
 fn scene_toast(s: &mut AppState) {
+    s.dock.prime_blocking();
+    let n = s.dock.active_count();
+    let up = s.dock.updates_count();
     s.dock.push_toast(
         ToastKind::Ok,
         ToastIcon::Check,
-        "Visual Studio Code 已更新至 v1.108.0",
+        format!("扫描完成：发现 {n} 个已安装软件"),
     );
-    s.dock
-        .push_toast(ToastKind::Info, ToastIcon::Download, "开始更新 5 个应用");
+    s.dock.push_toast(
+        ToastKind::Info,
+        ToastIcon::Download,
+        format!("检查完成：发现 {up} 个可用更新"),
+    );
 }
 
 fn main() {
@@ -122,17 +107,16 @@ fn main() {
             "Cascadia Mono, Consolas",
         ),
         scenes: &[
+            ("home", scene_home),
             ("update", scene_update),
-            ("updating", scene_updating),
-            ("running", scene_running),
             ("drawer", scene_drawer),
-            ("all-updated", scene_all_updated),
-            ("uninstall", scene_uninstall),
             ("search", scene_search),
+            ("uninstall", scene_uninstall),
             ("toast", scene_toast),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
+        setup: Some(setup),
         ..AppSpec::new(
             "AppDock — 软件站台",
             (1440.0, 900.0),

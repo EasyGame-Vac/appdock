@@ -108,6 +108,31 @@ pub fn ghost_button(
     }
 }
 
+/// 不可用的 glass 按钮（无回调、无焦点、弱化显示），用于无启动入口/无卸载命令等状态。
+pub fn ghost_disabled(
+    key: impl Into<String>,
+    ic: &'static Icon,
+    label: &'static str,
+    danger: bool,
+) -> El {
+    let fg = if danger {
+        hex(DANGER_SOFT)
+    } else {
+        white(0.88)
+    };
+    el().key(key.into())
+        .h(38.0)
+        .px(12.0)
+        .radius(19.0)
+        .gap(6.0)
+        .center_y()
+        .fill(a(0x080c14, 0.5))
+        .border(1.0, white(0.13))
+        .opacity(0.38)
+        .child(icon(ic, 14.0).color(fg))
+        .child(text(label).font(T_GHOST).color(fg))
+}
+
 /// 强调色轮廓按钮（用于「直接启动」）。
 pub fn accent_ghost_button(
     key: impl Into<String>,

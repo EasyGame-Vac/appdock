@@ -1,6 +1,7 @@
-//! 示例软件目录：字段与原型页 `index.html` 中的示例数据保持一致。
+//! 真实软件条目的数据模型、分类规则与主题生成。
+//!
+//! 这里不包含任何示例软件数据；所有条目都由 [`crate::scan`] 从本机读取后构造。
 
-/// 每个应用的主题色板。所有颜色都是 `0xRRGGBB`，由 UI 层转成 Rune 的 `Color`。
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub bg1: u32,
@@ -30,46 +31,171 @@ pub enum Pattern {
     Prism,
 }
 
-#[derive(Clone, Debug)]
-pub struct AppItem {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub sub: &'static str,
-    pub cat: &'static str,
-    pub desc: &'static str,
-    pub tags: &'static [&'static str],
-    pub version: String,
-    pub latest: String,
-    pub has_update: bool,
-    pub update_mb: u32,
-    pub update_size_label: &'static str,
-    pub update_note: &'static str,
-    pub size_gb: f32,
-    pub size_label: &'static str,
-    pub path: &'static str,
-    pub last_used: String,
-    pub usage_label: &'static str,
-    pub usage: &'static str,
-    pub icon: [u32; 2],
-    pub icon_fg: u32,
-    pub accent_a: u32,
-    pub accent_b: u32,
-    pub art: Palette,
-    pub pattern: Pattern,
-    pub watermark: &'static str,
-    // Runtime state
-    pub removed: bool,
-    /// `Some(0.0..=100.0)` while an update is in progress.
-    pub progress: Option<f32>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppSource {
+    Registry,
+    StartMenu,
+    StoreApp,
 }
 
-impl AppItem {
-    pub fn is_updating(&self) -> bool {
-        self.progress.is_some()
+impl AppSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            AppSource::Registry => "注册表",
+            AppSource::StartMenu => "开始菜单",
+            AppSource::StoreApp => "Store 应用",
+        }
+    }
+
+    pub fn eyebrow(self) -> &'static str {
+        match self {
+            AppSource::Registry => "REGISTRY",
+            AppSource::StartMenu => "START MENU",
+            AppSource::StoreApp => "STORE APP",
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// 真实启动入口：普通可执行文件（带快捷方式参数）或 `shell:AppsFolder` 应用。
+#[derive(Clone, Debug)]
+pub enum Launch {
+    Exe { path: String, args: String },
+    ShellApp { app_id: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct AppItem {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub category: &'static str,
+    pub source: AppSource,
+    pub install_dir: String,
+    pub uninstall: String,
+    pub quiet_uninstall: String,
+    /// 原始 `YYYYMMDD` 安装日期字符串，可能为空。
+    pub install_date: String,
+    pub size_mb: Option<u64>,
+    pub launch: Option<Launch>,
+    pub icon_source: String,
+    pub art: Palette,
+    pub pattern: Pattern,
+    pub accent_a: u32,
+    pub accent_b: u32,
+    pub icon: [u32; 2],
+    pub icon_fg: u32,
+    pub watermark: String,
+}
+
+impl AppItem {
+    /// 只填好名称和来源，其余字段由扫描器补齐。
+    pub fn new_base(id: String, name: String, source: AppSource) -> Self {
+        let mut item = Self {
+            id,
+            name: name.trim().to_string(),
+            publisher: String::new(),
+            version: String::new(),
+            category: "system",
+            source,
+            install_dir: String::new(),
+            uninstall: String::new(),
+            quiet_uninstall: String::new(),
+            install_date: String::new(),
+            size_mb: None,
+            launch: None,
+            icon_source: String::new(),
+            art: PRESETS[0].art,
+            pattern: Pattern::Rings,
+            accent_a: PRESETS[0].accent_a,
+            accent_b: PRESETS[0].accent_b,
+            icon: PRESETS[0].icon,
+            icon_fg: PRESETS[0].icon_fg,
+            watermark: String::new(),
+        };
+        apply_theme(&mut item);
+        item
+    }
+
+    pub fn has_uninstall(&self) -> bool {
+        self.uninstall_command().is_some()
+    }
+
+    /// 卸载命令：优先交互式 `UninstallString`，没有时退回 `QuietUninstallString`。
+    pub fn uninstall_command(&self) -> Option<&str> {
+        let normal = self.uninstall.trim();
+        if !normal.is_empty() {
+            return Some(normal);
+        }
+        let quiet = self.quiet_uninstall.trim();
+        if !quiet.is_empty() {
+            return Some(quiet);
+        }
+        None
+    }
+
+    pub fn can_launch(&self) -> bool {
+        self.launch.is_some()
+    }
+
+    pub fn size_label(&self) -> String {
+        match self.size_mb {
+            Some(mb) if mb > 0 => format_size_mb(mb),
+            _ => "未知".into(),
+        }
+    }
+
+    pub fn date_label(&self) -> String {
+        format_install_date(&self.install_date).unwrap_or_else(|| "未知".into())
+    }
+
+    pub fn version_label(&self) -> String {
+        if self.version.trim().is_empty() {
+            "版本未知".into()
+        } else {
+            format!("v{}", self.version.trim())
+        }
+    }
+
+    /// 安装目录；没有记录时回退到启动入口所在的文件夹。
+    pub fn open_dir(&self) -> Option<String> {
+        let dir = self.install_dir.trim().trim_matches('"');
+        if !dir.is_empty() && std::path::Path::new(dir).is_dir() {
+            return Some(dir.to_string());
+        }
+        if let Some(Launch::Exe { path, .. }) = &self.launch {
+            let parent = std::path::Path::new(path).parent()?;
+            if !parent.as_os_str().is_empty() && parent.is_dir() {
+                return Some(parent.display().to_string());
+            }
+        }
+        None
+    }
+
+    /// 图标方块里的字母 / 汉字：取名称的第一个字母或汉字。
+    pub fn glyph(&self) -> String {
+        self.name
+            .trim()
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_else(|| "?".into())
+    }
+
+    /// Hero 区域的摘要文字。
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.publisher.trim().is_empty() {
+            parts.push(format!("发布者：{}", self.publisher.trim()));
+        }
+        parts.push(format!("来源：{}", self.source.label()));
+        if let Some(dir) = self.open_dir() {
+            parts.push(format!("安装于 {dir}"));
+        }
+        parts.join(" · ")
+    }
+}
+
 pub struct Category {
     pub key: &'static str,
     pub label: &'static str,
@@ -125,24 +251,227 @@ pub fn category_color(key: &str) -> u32 {
         .unwrap_or(0x8d99ae)
 }
 
-/// 把 1562 这样的 MB 数格式化成 `1.53 GB` 或 `96 MB`。
+/// 按名称 / 发布者关键词做启发式分类；只影响侧栏分组，不影响数据本身。
+pub fn classify(name: &str, publisher: &str, source: AppSource) -> &'static str {
+    let hay = format!("{name} {publisher}").to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| hay.contains(w));
+
+    if any(&[
+        "visual studio",
+        "vs code",
+        "vscode",
+        "android studio",
+        "intellij",
+        "pycharm",
+        "webstorm",
+        "clion",
+        "goland",
+        "rider",
+        "datagrip",
+        "rustrover",
+        "git",
+        "github",
+        "gitlab",
+        "docker",
+        "node.js",
+        "nodejs",
+        "python",
+        "java ",
+        "jdk",
+        "jre",
+        "golang",
+        "go programming",
+        "rust",
+        "cargo",
+        ".net sdk",
+        "dotnet",
+        "sql server",
+        "mysql",
+        "postgres",
+        "redis",
+        "navicat",
+        "dbeaver",
+        "postman",
+        "insomnia",
+        "apifox",
+        "jenkins",
+        "unity",
+        "unreal",
+        "godot",
+        "hbuilder",
+        "cursor",
+        "trae",
+        "windsurf",
+        "antigravity",
+        "sourcetree",
+        "xshell",
+        "putty",
+        "mobaxterm",
+        "vim",
+        "neovim",
+        "emacs",
+        "conda",
+        "anaconda",
+        "ffmpeg",
+        "cmake",
+        "llvm",
+        "mingw",
+        "msys",
+        "cygwin",
+        "developer",
+        "jetbrains",
+        "sublime",
+        "fiddler",
+        "wireshark",
+    ]) {
+        return "dev";
+    }
+
+    if any(&[
+        "steam",
+        "epic games",
+        "wegame",
+        "battle.net",
+        "battlenet",
+        "riot",
+        "ubisoft",
+        "uplay",
+        "ea app",
+        "origin",
+        "gog galaxy",
+        "xbox",
+        "game",
+        "游戏",
+        "原神",
+        "崩坏",
+        "绝区零",
+        "明日方舟",
+        "鸣潮",
+        "英雄联盟",
+        "league of legends",
+        "valorant",
+        "minecraft",
+        "roblox",
+        "discord",
+        "teamspeak",
+        "tap",
+        "taptap",
+    ]) {
+        return "game";
+    }
+
+    if any(&[
+        "photoshop",
+        "illustrator",
+        "blender",
+        "krita",
+        "clip studio",
+        "sai",
+        "figma",
+        "sketch",
+        "affinity",
+        "coreldraw",
+        "3ds max",
+        "maya",
+        "cinema 4d",
+        "zbrush",
+        "autocad",
+        "solidworks",
+        "adobe",
+        "design",
+        "draw",
+        "paint",
+        "pixso",
+        "axure",
+        "procreate",
+        "绘画",
+        "设计",
+        "美图",
+        "pureref",
+        "aseprite",
+        "gimp",
+        "inkscape",
+        "substance",
+    ]) {
+        return "design";
+    }
+
+    if any(&[
+        "vlc",
+        "potplayer",
+        "obs",
+        "spotify",
+        "music",
+        "音乐",
+        "netflix",
+        "bilibili",
+        "哔哩",
+        "爱奇艺",
+        "腾讯视频",
+        "优酷",
+        "剪映",
+        "capcut",
+        "premiere",
+        "after effects",
+        "davinci",
+        "audition",
+        "foobar",
+        "mpv",
+        "kodi",
+        "影音",
+        "player",
+        "播放器",
+        "直播",
+        "网易云",
+        "qq音乐",
+        "酷狗",
+        "迅雷影音",
+        "格式工厂",
+        "handbrake",
+        "audacity",
+        "foobar2000",
+    ]) {
+        return "media";
+    }
+
+    if source == AppSource::StoreApp {
+        return "system";
+    }
+    "system"
+}
+
 pub fn fmt_mb(mb: u32) -> String {
+    format_size_mb(mb as u64)
+}
+
+pub fn format_size_mb(mb: u64) -> String {
     if mb >= 1024 {
-        let g = mb as f32 / 1024.0;
-        let mut s = format!("{g:.2}");
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-        format!("{s} GB")
+        format!("{:.1} GB", mb as f64 / 1024.0)
     } else {
         format!("{mb} MB")
     }
 }
 
-fn p(bg1: u32, bg2: u32, bg3: u32, g1: u32, g2: u32, g3: u32, line: u32) -> Palette {
+pub fn format_install_date(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!("{}-{}-{}", &raw[0..4], &raw[4..6], &raw[6..8]))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ThemePreset {
+    art: Palette,
+    pattern: Pattern,
+    accent_a: u32,
+    accent_b: u32,
+    icon: [u32; 2],
+    icon_fg: u32,
+}
+
+const fn p(bg1: u32, bg2: u32, bg3: u32, g1: u32, g2: u32, g3: u32, line: u32) -> Palette {
     Palette {
         bg1,
         bg2,
@@ -154,446 +483,174 @@ fn p(bg1: u32, bg2: u32, bg3: u32, g1: u32, g2: u32, g3: u32, line: u32) -> Pale
     }
 }
 
-/// 14 个示例应用，顺序与原型页的网格顺序一致。
-pub fn seed_items() -> Vec<AppItem> {
-    let mut items = vec![
-        AppItem {
-            id: "steam",
-            name: "Steam",
-            sub: "PC GAME PLATFORM",
-            cat: "game",
-            desc: "把散落在各处的游戏收进同一个库，自动同步云存档、创意工坊与好友动态。",
-            tags: &["游戏平台", "创意工坊", "云存档"],
-            version: "3.9.4".into(),
-            latest: "3.9.4".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 2.4,
-            size_label: "2.4 GB",
-            path: r"C:\Program Files (x86)\Steam",
-            last_used: "今天 14:32".into(),
-            usage_label: "累计使用",
-            usage: "326 小时",
-            icon: [0x2f8fe0, 0x0d2540],
-            icon_fg: 0xffffff,
-            accent_a: 0x62c8ff,
-            accent_b: 0x3b7dff,
-            art: p(
-                0x040a13, 0x0a2340, 0x050d18, 0x35a8ff, 0x19e0d0, 0x19e0d0, 0x8bd6ff,
-            ),
-            pattern: Pattern::Rings,
-            watermark: "STEAM",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "discord",
-            name: "Discord",
-            sub: "VOICE & COMMUNITY",
-            cat: "game",
-            desc: "好友语音、社区频道与屏幕共享，开黑时最顺手的那一间语音房。",
-            tags: &["语音开黑", "社区频道", "屏幕共享"],
-            version: "1.0.9187".into(),
-            latest: "1.0.9187".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.3,
-            size_label: "290 MB",
-            path: r"C:\Users\W\AppData\Local\Discord",
-            last_used: "今天 13:05".into(),
-            usage_label: "累计使用",
-            usage: "182 小时",
-            icon: [0x8b95ff, 0x4b55d6],
-            icon_fg: 0xffffff,
-            accent_a: 0x9ba5ff,
-            accent_b: 0xe06bff,
-            art: p(
-                0x070818, 0x1a1e52, 0x0a0b20, 0x7c8cff, 0xff6ad5, 0xff6ad5, 0xaab4ff,
-            ),
-            pattern: Pattern::Waves,
-            watermark: "DISCORD",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "netease",
-            name: "网易云音乐",
-            sub: "NETEASE CLOUD MUSIC",
-            cat: "media",
-            desc: "听歌、每日推荐与一起听，桌面歌词和 Hi-Res 音质都在这一个窗口里。",
-            tags: &["音乐播放", "每日推荐", "桌面歌词"],
-            version: "3.1.5".into(),
-            latest: "3.2.0".into(),
-            has_update: true,
-            update_mb: 96,
-            update_size_label: "96 MB",
-            update_note: "新增一起听 2.0 与无损音质增强，修复歌词滚动偶发不同步的问题。",
-            size_gb: 0.5,
-            size_label: "450 MB",
-            path: r"C:\Program Files\Netease\CloudMusic",
-            last_used: "昨天 23:10".into(),
-            usage_label: "累计使用",
-            usage: "96 小时",
-            icon: [0xff4d5e, 0xa10f24],
-            icon_fg: 0xffffff,
-            accent_a: 0xff5f6d,
-            accent_b: 0xff9a6b,
-            art: p(
-                0x120609, 0x3b0a12, 0x15070b, 0xff3b4e, 0xff8a6b, 0xff8a6b, 0xff9aa6,
-            ),
-            pattern: Pattern::Vinyl,
-            watermark: "MUSIC",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "capcut",
-            name: "剪映专业版",
-            sub: "CAPCUT DESKTOP",
-            cat: "media",
-            desc: "剪片、字幕与导出的一条龙工作台，模板和素材库都放在触手可及的位置。",
-            tags: &["视频剪辑", "自动字幕", "素材库"],
-            version: "6.2.1".into(),
-            latest: "6.2.1".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 1.3,
-            size_label: "1.3 GB",
-            path: r"C:\Users\W\AppData\Local\JianyingPro",
-            last_used: "昨天 21:48".into(),
-            usage_label: "累计使用",
-            usage: "64 小时",
-            icon: [0x2de2c5, 0x0e8f83],
-            icon_fg: 0x041416,
-            accent_a: 0x2de2c5,
-            accent_b: 0x67c8ff,
-            art: p(
-                0x051014, 0x0a2a2b, 0x061116, 0x2de2c5, 0x59c2ff, 0x59c2ff, 0x9bf7e4,
-            ),
-            pattern: Pattern::Bars,
-            watermark: "CAPCUT",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "potplayer",
-            name: "PotPlayer",
-            sub: "MEDIA PLAYER",
-            cat: "media",
-            desc: "轻量顺手的本地播放器，几乎什么格式都能直接拖进来播。",
-            tags: &["本地播放", "字幕匹配", "倍速"],
-            version: "1.7.22596".into(),
-            latest: "1.7.22596".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.1,
-            size_label: "92 MB",
-            path: r"C:\Program Files\DAUM\PotPlayer",
-            last_used: "3 天前".into(),
-            usage_label: "累计使用",
-            usage: "41 小时",
-            icon: [0xffd166, 0xf08a1d],
-            icon_fg: 0x1a1206,
-            accent_a: 0xffc857,
-            accent_b: 0xff7a9c,
-            art: p(
-                0x0e0914, 0x271538, 0x0c0712, 0xffc857, 0xff7a9c, 0xff7a9c, 0xffe0a3,
-            ),
-            pattern: Pattern::Spotlight,
-            watermark: "PLAY",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "obs",
-            name: "OBS Studio",
-            sub: "LIVE STUDIO",
-            cat: "media",
-            desc: "直播推流与录屏一把抓，场景、来源和音频混音都能提前排好。",
-            tags: &["直播推流", "录屏", "场景"],
-            version: "31.0.3".into(),
-            latest: "31.0.3".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.3,
-            size_label: "340 MB",
-            path: r"C:\Program Files\obs-studio",
-            last_used: "5 天前".into(),
-            usage_label: "累计使用",
-            usage: "27 小时",
-            icon: [0x7b4dff, 0x22123f],
-            icon_fg: 0xffffff,
-            accent_a: 0xb48cff,
-            accent_b: 0xff6bd6,
-            art: p(
-                0x07060f, 0x191130, 0x0b0816, 0xa56bff, 0xff5fd2, 0xff5fd2, 0xc6a5ff,
-            ),
-            pattern: Pattern::Aperture,
-            watermark: "OBS",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "vscode",
-            name: "Visual Studio Code",
-            sub: "CODE EDITOR",
-            cat: "dev",
-            desc: "改代码、写笔记、调脚本，装几个扩展就变成顺手的工作台。",
-            tags: &["代码编辑", "扩展生态", "远程开发"],
-            version: "1.104.2".into(),
-            latest: "1.108.0".into(),
-            has_update: true,
-            update_mb: 386,
-            update_size_label: "386 MB",
-            update_note: "新增多文件并行编辑与终端体验优化，修复部分扩展在远程环境下的加载问题。",
-            size_gb: 1.1,
-            size_label: "1.1 GB",
-            path: r"C:\Users\W\AppData\Local\Programs\Microsoft VS Code",
-            last_used: "今天 15:02".into(),
-            usage_label: "累计使用",
-            usage: "418 小时",
-            icon: [0x2f9cff, 0x0b5fbe],
-            icon_fg: 0xffffff,
-            accent_a: 0x4cb8ff,
-            accent_b: 0x7a9bff,
-            art: p(
-                0x040915, 0x0a2040, 0x061126, 0x2a8cff, 0x38e1ff, 0x38e1ff, 0x7ac9ff,
-            ),
-            pattern: Pattern::Grid,
-            watermark: "VS CODE",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "docker",
-            name: "Docker Desktop",
-            sub: "CONTAINER DESKTOP",
-            cat: "dev",
-            desc: "把容器和镜像装进一个托盘图标里，本地环境和部署保持一致。",
-            tags: &["容器", "镜像", "Compose"],
-            version: "4.45.0".into(),
-            latest: "4.46.0".into(),
-            has_update: true,
-            update_mb: 540,
-            update_size_label: "540 MB",
-            update_note: "容器启动速度提升，新增本地模型缓存面板，修复 WSL2 内存回收问题。",
-            size_gb: 2.1,
-            size_label: "2.1 GB",
-            path: r"C:\Program Files\Docker\Docker",
-            last_used: "今天 10:26".into(),
-            usage_label: "累计使用",
-            usage: "57 小时",
-            icon: [0x2cb8ff, 0x0b5f9e],
-            icon_fg: 0xffffff,
-            accent_a: 0x39b8ff,
-            accent_b: 0x2de2d0,
-            art: p(
-                0x04111d, 0x0a2c48, 0x05131f, 0x2bb5ff, 0x16e0c8, 0x16e0c8, 0x7dd6ff,
-            ),
-            pattern: Pattern::Stack,
-            watermark: "DOCKER",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "git",
-            name: "Git",
-            sub: "VERSION CONTROL",
-            cat: "dev",
-            desc: "版本控制命令行工具集，配合终端和编辑器完成提交、分支与合并。",
-            tags: &["版本控制", "命令行", "SSH"],
-            version: "2.51.0".into(),
-            latest: "2.51.0".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.3,
-            size_label: "320 MB",
-            path: r"C:\Program Files\Git",
-            last_used: "今天 11:40".into(),
-            usage_label: "累计提交",
-            usage: "1,204 次",
-            icon: [0xff7548, 0xc72f1a],
-            icon_fg: 0xffffff,
-            accent_a: 0xff8a5b,
-            accent_b: 0xffb347,
-            art: p(
-                0x130c0a, 0x391a10, 0x160c0b, 0xff6a3d, 0xffb347, 0xffb347, 0xffb38f,
-            ),
-            pattern: Pattern::Branch,
-            watermark: "GIT",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "blender",
-            name: "Blender",
-            sub: "3D CREATION SUITE",
-            cat: "design",
-            desc: "建模、雕刻、材质到渲染的完整 3D 工作流，插件生态也很丰富。",
-            tags: &["3D 建模", "渲染", "雕刻"],
-            version: "4.5.1".into(),
-            latest: "5.0.0".into(),
-            has_update: true,
-            update_mb: 412,
-            update_size_label: "412 MB",
-            update_note: "全新实时渲染管线与资产浏览器改进，新增毛发曲线与合成器节点。",
-            size_gb: 1.3,
-            size_label: "1.3 GB",
-            path: r"C:\Program Files\Blender Foundation\Blender 4.5",
-            last_used: "2 天前".into(),
-            usage_label: "累计使用",
-            usage: "73 小时",
-            icon: [0xff9a3d, 0xd94f00],
-            icon_fg: 0xffffff,
-            accent_a: 0xff9a3d,
-            accent_b: 0xffd166,
-            art: p(
-                0x07101b, 0x12263f, 0x060f19, 0xff8a3d, 0x2f8fff, 0x2f8fff, 0xffd0a1,
-            ),
-            pattern: Pattern::Blocks,
-            watermark: "BLENDER",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "krita",
-            name: "Krita",
-            sub: "DIGITAL PAINTING",
-            cat: "design",
-            desc: "为画师准备的数字绘画工具，笔刷、图层和动画帧都很好上手。",
-            tags: &["数字绘画", "笔刷", "动画帧"],
-            version: "5.2.9".into(),
-            latest: "5.2.9".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.6,
-            size_label: "620 MB",
-            path: r"C:\Program Files\Krita (x64)",
-            last_used: "4 天前".into(),
-            usage_label: "累计使用",
-            usage: "22 小时",
-            icon: [0x8b5cf6, 0x22d3ee],
-            icon_fg: 0xffffff,
-            accent_a: 0x9d7bff,
-            accent_b: 0x2fd8e8,
-            art: p(
-                0x0a0917, 0x1b1438, 0x0c1023, 0x7b5cff, 0x22d3ee, 0x22d3ee, 0xb9a8ff,
-            ),
-            pattern: Pattern::Brush,
-            watermark: "KRITA",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "chrome",
-            name: "Google Chrome",
-            sub: "WEB BROWSER",
-            cat: "system",
-            desc: "日常冲浪和调试网页的主浏览器，多标签、扩展与账号同步都在。",
-            tags: &["网页浏览", "扩展", "调试"],
-            version: "141.0.7390.55".into(),
-            latest: "142.0.7444.60".into(),
-            has_update: true,
-            update_mb: 128,
-            update_size_label: "128 MB",
-            update_note: "更新 V8 引擎与渲染管线，修复 6 项安全问题，页面滚动更省电。",
-            size_gb: 0.6,
-            size_label: "620 MB",
-            path: r"C:\Program Files\Google\Chrome\Application",
-            last_used: "今天 15:18".into(),
-            usage_label: "累计使用",
-            usage: "612 小时",
-            icon: [0xff9a3d, 0xe0452f],
-            icon_fg: 0xffffff,
-            accent_a: 0xff7a4d,
-            accent_b: 0xffc24a,
-            art: p(
-                0x0d0b18, 0x3d1320, 0x110b16, 0xff6a4d, 0xffc24a, 0x4aa8ff, 0xffb27a,
-            ),
-            pattern: Pattern::Orbit,
-            watermark: "CHROME",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "wechat",
-            name: "微信",
-            sub: "WECHAT DESKTOP",
-            cat: "system",
-            desc: "聊天、文件和公众号都在这里，电脑端登录后同步消息很方便。",
-            tags: &["即时通讯", "文件传输", "小程序"],
-            version: "4.0.6".into(),
-            latest: "4.0.6".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.9,
-            size_label: "880 MB",
-            path: r"C:\Program Files\Tencent\Weixin",
-            last_used: "今天 14:05".into(),
-            usage_label: "累计使用",
-            usage: "508 小时",
-            icon: [0x2ee07a, 0x0e8a4c],
-            icon_fg: 0xffffff,
-            accent_a: 0x2fe08a,
-            accent_b: 0x1fd6b0,
-            art: p(
-                0x05140e, 0x0c3725, 0x061a12, 0x2ee07a, 0x9bf7b6, 0x9bf7b6, 0x8cf0b0,
-            ),
-            pattern: Pattern::Bubbles,
-            watermark: "WECHAT",
-            removed: false,
-            progress: None,
-        },
-        AppItem {
-            id: "sevenzip",
-            name: "7-Zip",
-            sub: "FILE ARCHIVER",
-            cat: "system",
-            desc: "体积很小但什么压缩格式都能拆，右键菜单一把梭。",
-            tags: &["解压缩", "开源", "右键菜单"],
-            version: "25.01".into(),
-            latest: "25.01".into(),
-            has_update: false,
-            update_mb: 0,
-            update_size_label: "",
-            update_note: "",
-            size_gb: 0.03,
-            size_label: "28 MB",
-            path: r"C:\Program Files\7-Zip",
-            last_used: "今天 09:18".into(),
-            usage_label: "累计解压",
-            usage: "268 次",
-            icon: [0x3b465c, 0x151a24],
-            icon_fg: 0xffd166,
-            accent_a: 0xe9b44c,
-            accent_b: 0xffd98a,
-            art: p(
-                0x0a0c11, 0x1b2230, 0x090b10, 0xe8b24c, 0xffd98a, 0xffd98a, 0xffd98f,
-            ),
-            pattern: Pattern::Prism,
-            watermark: "7-ZIP",
-            removed: false,
-            progress: None,
-        },
-    ];
-    for item in &mut items {
-        item.progress = None;
+const PRESETS: &[ThemePreset] = &[
+    ThemePreset {
+        art: p(
+            0x040a13, 0x0a2340, 0x050d18, 0x35a8ff, 0x19e0d0, 0x19e0d0, 0x8bd6ff,
+        ),
+        pattern: Pattern::Rings,
+        accent_a: 0x62c8ff,
+        accent_b: 0x3b7dff,
+        icon: [0x2f8fe0, 0x0d2540],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x070818, 0x1a1e52, 0x0a0b20, 0x7c8cff, 0xff6ad5, 0xff6ad5, 0xaab4ff,
+        ),
+        pattern: Pattern::Waves,
+        accent_a: 0x9ba5ff,
+        accent_b: 0xe06bff,
+        icon: [0x8b95ff, 0x4b55d6],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x120609, 0x3b0a12, 0x15070b, 0xff3b4e, 0xff8a6b, 0xff8a6b, 0xff9aa6,
+        ),
+        pattern: Pattern::Vinyl,
+        accent_a: 0xff5f6d,
+        accent_b: 0xff9a6b,
+        icon: [0xff4d5e, 0xa10f24],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x051014, 0x0a2a2b, 0x061116, 0x2de2c5, 0x59c2ff, 0x59c2ff, 0x9bf7e4,
+        ),
+        pattern: Pattern::Bars,
+        accent_a: 0x2de2c5,
+        accent_b: 0x67c8ff,
+        icon: [0x2de2c5, 0x0e8f83],
+        icon_fg: 0x041416,
+    },
+    ThemePreset {
+        art: p(
+            0x0e0914, 0x271538, 0x0c0712, 0xffc857, 0xff7a9c, 0xff7a9c, 0xffe0a3,
+        ),
+        pattern: Pattern::Spotlight,
+        accent_a: 0xffc857,
+        accent_b: 0xff7a9c,
+        icon: [0xffd166, 0xf08a1d],
+        icon_fg: 0x1a1206,
+    },
+    ThemePreset {
+        art: p(
+            0x07060f, 0x191130, 0x0b0816, 0xa56bff, 0xff5fd2, 0xff5fd2, 0xc6a5ff,
+        ),
+        pattern: Pattern::Aperture,
+        accent_a: 0xb48cff,
+        accent_b: 0xff6bd6,
+        icon: [0x7b4dff, 0x22123f],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x040915, 0x0a2040, 0x061126, 0x2a8cff, 0x38e1ff, 0x38e1ff, 0x7ac9ff,
+        ),
+        pattern: Pattern::Grid,
+        accent_a: 0x4cb8ff,
+        accent_b: 0x7a9bff,
+        icon: [0x2f9cff, 0x0b5fbe],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x04111d, 0x0a2c48, 0x05131f, 0x2bb5ff, 0x16e0c8, 0x16e0c8, 0x7dd6ff,
+        ),
+        pattern: Pattern::Stack,
+        accent_a: 0x39b8ff,
+        accent_b: 0x2de2d0,
+        icon: [0x2cb8ff, 0x0b5f9e],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x130c0a, 0x391a10, 0x160c0b, 0xff6a3d, 0xffb347, 0xffb347, 0xffb38f,
+        ),
+        pattern: Pattern::Branch,
+        accent_a: 0xff8a5b,
+        accent_b: 0xffb347,
+        icon: [0xff7548, 0xc72f1a],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x07101b, 0x12263f, 0x060f19, 0xff8a3d, 0x2f8fff, 0x2f8fff, 0xffd0a1,
+        ),
+        pattern: Pattern::Blocks,
+        accent_a: 0xff9a3d,
+        accent_b: 0xffd166,
+        icon: [0xff9a3d, 0xd94f00],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x0a0917, 0x1b1438, 0x0c1023, 0x7b5cff, 0x22d3ee, 0x22d3ee, 0xb9a8ff,
+        ),
+        pattern: Pattern::Brush,
+        accent_a: 0x9d7bff,
+        accent_b: 0x2fd8e8,
+        icon: [0x8b5cf6, 0x22d3ee],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x0d0b18, 0x3d1320, 0x110b16, 0xff6a4d, 0xffc24a, 0x4aa8ff, 0xffb27a,
+        ),
+        pattern: Pattern::Orbit,
+        accent_a: 0xff7a4d,
+        accent_b: 0xffc24a,
+        icon: [0xff9a3d, 0xe0452f],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x05140e, 0x0c3725, 0x061a12, 0x2ee07a, 0x9bf7b6, 0x9bf7b6, 0x8cf0b0,
+        ),
+        pattern: Pattern::Bubbles,
+        accent_a: 0x2fe08a,
+        accent_b: 0x1fd6b0,
+        icon: [0x2ee07a, 0x0e8a4c],
+        icon_fg: 0xffffff,
+    },
+    ThemePreset {
+        art: p(
+            0x0a0c11, 0x1b2230, 0x090b10, 0xe8b24c, 0xffd98a, 0xffd98a, 0xffd98f,
+        ),
+        pattern: Pattern::Prism,
+        accent_a: 0xe9b44c,
+        accent_b: 0xffd98a,
+        icon: [0x3b465c, 0x151a24],
+        icon_fg: 0xffd166,
+    },
+];
+
+pub fn hash64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
     }
-    items
+    h
+}
+
+fn watermark_for(name: &str) -> String {
+    let trimmed = name.trim();
+    let first = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    let limit = if first.is_ascii() { 8 } else { 3 };
+    first.chars().take(limit).collect::<String>().to_uppercase()
+}
+
+/// 根据软件名称确定性地分配一套配色、封面图案与图标颜色，保证重启后保持一致。
+pub fn apply_theme(item: &mut AppItem) {
+    let h = hash64(&item.name.to_lowercase());
+    let preset = &PRESETS[(h as usize) % PRESETS.len()];
+    item.art = preset.art;
+    item.pattern = preset.pattern;
+    item.accent_a = preset.accent_a;
+    item.accent_b = preset.accent_b;
+    item.icon = preset.icon;
+    item.icon_fg = preset.icon_fg;
+    item.watermark = watermark_for(&item.name);
 }

@@ -1,11 +1,16 @@
-//! AppDock 的核心领域层：软件目录、运行状态与交互动作（不依赖任何 UI 框架）。
+//! AppDock 的核心领域层：本机软件采集、winget 更新、运行状态与交互动作（不依赖任何 UI 框架）。
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod data;
 pub mod dock;
+pub mod scan;
+pub mod winget;
 
 pub use data::{
-    AppItem, CATEGORIES, Category, Palette, Pattern, category_color, category_label, fmt_mb,
+    AppItem, AppSource, CATEGORIES, Category, Launch, Palette, Pattern, category_color,
+    category_label, fmt_mb, format_size_mb,
 };
-pub use dock::{Dock, Scope, Toast, ToastIcon, ToastKind, UpdatedEntry};
+pub use dock::{Dock, PAGE_SIZE, RunningProc, Scope, Toast, ToastIcon, ToastKind, UpdatedEntry};
+pub use winget::UpdateInfo;

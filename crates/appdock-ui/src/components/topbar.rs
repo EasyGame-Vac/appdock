@@ -50,7 +50,7 @@ pub fn topbar(s: &AppState) -> El {
                 .fill(accent.alpha(0.12))
                 .border(1.0, accent.alpha(0.28))
                 .center()
-                .child(text("DEMO").font(T_DEMO).color(accent)),
+                .child(text("本机").font(T_DEMO).color(accent)),
         );
 
     /* ---------- 主导航 ---------- */
@@ -142,7 +142,7 @@ pub fn topbar(s: &AppState) -> El {
             text_input(&s.search, T_SEARCH)
                 .key("search")
                 .label("搜索软件")
-                .placeholder("搜索软件或标签", hex(MUTED))
+                .placeholder("搜索软件、发布者或目录", hex(MUTED))
                 .color(hex(TEXT))
                 .px(0.0)
                 .grow(1.0)
@@ -248,9 +248,15 @@ pub fn topbar(s: &AppState) -> El {
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             if s.dock.updates_count() > 0 {
                 s.dock.open_drawer();
+            } else if s.dock.updates_checking {
+                s.dock
+                    .push_toast(ToastKind::Info, ToastIcon::Refresh, "正在检查更新，请稍候…");
+            } else if s.dock.updates_checked_at.is_none() || s.dock.updates_error.is_some() {
+                s.dock.open_drawer();
+                s.dock.check_updates();
             } else {
                 s.dock
-                    .push_toast(ToastKind::Info, ToastIcon::Info, "没有新的更新提醒");
+                    .push_toast(ToastKind::Info, ToastIcon::Info, "所有软件都是最新版本");
             }
         })
         .child(icon(&icons::BELL, 17.0).color(hex(TEXT_2)));

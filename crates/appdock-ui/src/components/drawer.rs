@@ -1,6 +1,6 @@
-//! 更新中心抽屉：待更新列表、单个/全部更新进度与本次已更新记录。
+//! 更新中心抽屉：winget 可用更新列表、单个/全部更新进度与本次已更新记录。
 
-use appdock_core::AppItem;
+use appdock_core::{AppItem, AppSource, UpdateInfo};
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 
@@ -22,9 +22,13 @@ pub fn drawer_backdrop() -> El {
 pub fn drawer(s: &AppState) -> El {
     let dock = &s.dock;
     let (accent, accent2) = selected_accent(s);
-    let pending = dock.updates();
-    let idle = pending.iter().filter(|a| a.progress.is_none()).count();
-    let updating = pending.len() - idle;
+    let pending = dock.update_entries();
+    let is_active = |winget_id: &str| dock.active_update.as_deref() == Some(winget_id);
+    let idle = pending
+        .iter()
+        .filter(|a| !is_active(&a.winget_id) && !dock.is_queued(&a.winget_id))
+        .count();
+    let busy = pending.len() - idle;
 
     /* ---------- 头部 ---------- */
     let close_btn = el()
@@ -58,7 +62,9 @@ pub fn drawer(s: &AppState) -> El {
                 .child(
                     text(dock.updates_summary())
                         .font(T_DRAWER_SUB)
-                        .color(hex(MUTED)),
+                        .color(hex(MUTED))
+                        .wrap()
+                        .max_w(300.0),
                 ),
         )
         .child(close_btn);
@@ -67,6 +73,7 @@ pub fn drawer(s: &AppState) -> El {
     let all_btn = if idle > 0 {
         el().key("drawer-update-all")
             .role("button")
+            .label(format!("全部更新，共 {idle} 项"))
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
@@ -88,8 +95,8 @@ pub fn drawer(s: &AppState) -> El {
                     .color(hex(INK)),
             )
     } else {
-        let label = if updating > 0 {
-            format!("正在更新 {updating} 个…")
+        let label = if busy > 0 {
+            format!("正在更新 {busy} 项…")
         } else {
             "全部更新".to_string()
         };
@@ -106,21 +113,33 @@ pub fn drawer(s: &AppState) -> El {
             .child(text(label).font(T_BTN).color(hex(MUTED)))
     };
 
-    let check_btn = el()
-        .key("drawer-check-all")
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(40.0)
-        .px(16.0)
-        .radius(20.0)
-        .center()
-        .fill(white(0.06))
-        .border(1.0, white(0.08))
-        .hover_fill(white(0.10))
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.check_all())
-        .child(text("检查更新").font(T_BTN).color(hex(TEXT)));
+    let check_btn = if dock.updates_checking {
+        el().key("drawer-check-all")
+            .h(40.0)
+            .px(16.0)
+            .radius(20.0)
+            .center()
+            .fill(white(0.04))
+            .border(1.0, white(0.06))
+            .opacity(0.60)
+            .child(text("检查中…").font(T_BTN).color(hex(MUTED)))
+    } else {
+        el().key("drawer-check-all")
+            .role("button")
+            .label("检查更新")
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .h(40.0)
+            .px(16.0)
+            .radius(20.0)
+            .center()
+            .fill(white(0.06))
+            .border(1.0, white(0.08))
+            .hover_fill(white(0.10))
+            .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.check_updates())
+            .child(text("检查更新").font(T_BTN).color(hex(TEXT)))
+    };
 
     let toolbar = row()
         .w_full()
@@ -136,6 +155,40 @@ pub fn drawer(s: &AppState) -> El {
     let mut body = col().w_full().pl(24.0).pr(16.0).pt(4.0).pb(24.0).gap(10.0);
 
     if pending.is_empty() && dock.updated_log.is_empty() {
+        let (ic, ic_color, title, desc): (&'static rune::Icon, Color, &'static str, String) =
+            if dock.updates_checking {
+                (
+                    &icons::REFRESH,
+                    accent,
+                    "正在检查更新…",
+                    "winget 正在查询本机已安装软件的可用更新。".into(),
+                )
+            } else if let Some(err) = &dock.updates_error {
+                (
+                    &icons::REFRESH,
+                    hex(DANGER_SOFT),
+                    "检查更新失败",
+                    format!("{err}\n请点击上方「检查更新」重试。"),
+                )
+            } else if dock.updates_checked_at.is_none() {
+                (
+                    &icons::REFRESH,
+                    accent,
+                    "尚未检查更新",
+                    "点击上方「检查更新」，通过 winget 查询可用更新。".into(),
+                )
+            } else {
+                (
+                    &icons::SHIELD,
+                    hex(0x7ff0b0),
+                    "所有软件都是最新版本",
+                    format!(
+                        "上次检查：{} · 共 {} 个应用",
+                        dock.last_check_label(),
+                        dock.active_count()
+                    ),
+                )
+            };
         body = body.child(
             col()
                 .w_full()
@@ -145,27 +198,43 @@ pub fn drawer(s: &AppState) -> El {
                 .child(
                     el().size(64.0, 64.0)
                         .radius(32.0)
-                        .fill(a(OK, 0.12))
+                        .fill(ic_color.alpha(0.12))
                         .center()
-                        .child(icon(&icons::SHIELD, 28.0).color(hex(0x7ff0b0))),
+                        .child(icon(ic, 28.0).color(ic_color)),
                 )
+                .child(text(title).font(T_EMPTY_TITLE).color(hex(TEXT)))
                 .child(
-                    text("所有软件都是最新版本")
-                        .font(T_EMPTY_TITLE)
-                        .color(hex(TEXT)),
-                )
-                .child(
-                    text(format!(
-                        "上次检查：刚刚 · 共 {} 个应用",
-                        dock.active_count()
-                    ))
-                    .font(T_EMPTY_DESC)
-                    .color(hex(MUTED)),
+                    text(desc)
+                        .font(T_EMPTY_DESC)
+                        .color(hex(MUTED))
+                        .wrap()
+                        .max_lines(4)
+                        .max_w(300.0),
                 ),
         );
     } else {
-        for app in &pending {
-            body = body.child(update_item(app, accent, accent2));
+        for app in pending {
+            let thumb_app;
+            let art_app: &AppItem =
+                if let Some(matched) = app.app_id.as_deref().and_then(|id| dock.app(id)) {
+                    matched
+                } else {
+                    thumb_app = AppItem::new_base(
+                        format!("winget-thumb-{}", app.winget_id),
+                        app.name.clone(),
+                        AppSource::Registry,
+                    );
+                    &thumb_app
+                };
+            body = body.child(update_item(
+                app,
+                art_app,
+                accent,
+                accent2,
+                is_active(&app.winget_id),
+                dock.is_queued(&app.winget_id),
+                dock.clock as f32,
+            ));
         }
         if !dock.updated_log.is_empty() {
             body = body.child(
@@ -199,7 +268,7 @@ pub fn drawer(s: &AppState) -> El {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(
-                                    text(entry.name)
+                                    text(entry.name.clone())
                                         .font(T_DONE_NAME)
                                         .color(hex(TEXT))
                                         .truncate(),
@@ -227,17 +296,19 @@ pub fn drawer(s: &AppState) -> El {
         .child(body);
 
     /* ---------- 底部说明 ---------- */
-    let foot = row()
+    let foot = col()
         .w_full()
         .px(24.0)
         .pt(14.0)
         .pb(18.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], white(0.08))
         .child(
-            text("更新会在后台下载并安装 · 演示环境不会改动真实文件")
-                .font(T_MICRO)
-                .color(hex(MUTED))
-                .wrap(),
+            text(
+                "更新由 winget 执行（winget upgrade），过程中可能弹出权限确认 · 完成后自动重新扫描",
+            )
+            .font(T_MICRO)
+            .color(hex(MUTED))
+            .wrap(),
         );
 
     col()
@@ -259,10 +330,18 @@ pub fn drawer(s: &AppState) -> El {
         .child(foot)
 }
 
-fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
-    let id = app.id;
-    let prog = app.progress;
-    let p = &app.art;
+#[allow(clippy::too_many_arguments)]
+fn update_item(
+    app: &UpdateInfo,
+    art_app: &AppItem,
+    accent: Color,
+    accent2: Color,
+    active: bool,
+    queued: bool,
+    clock: f32,
+) -> El {
+    let id = app.winget_id.clone();
+    let p = &art_app.art;
 
     let mut thumb = el()
         .size(68.0, 68.0)
@@ -273,7 +352,7 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
             2.2,
             [(0.0, hex(p.bg1)), (0.52, hex(p.bg2)), (1.0, hex(p.bg3))],
         );
-    for layer in art_layers(app, 68.0, false) {
+    for layer in art_layers(art_app, 68.0, false) {
         thumb = thumb.child(layer);
     }
     thumb = thumb.child(
@@ -287,38 +366,41 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
     let ver_row = row()
         .items_center()
         .gap(5.0)
-        .child(
-            text(format!("v{}", app.version))
-                .font(T_U_VER)
-                .color(hex(MUTED)),
-        )
+        .child(text(app.current_label()).font(T_U_VER).color(hex(MUTED)))
         .child(icon(&icons::ARROW_RIGHT, 11.0).color(white(0.5)))
-        .child(text(format!("v{}", app.latest)).font(T_U_VER).color(accent));
+        .child(text(app.available_label()).font(T_U_VER).color(accent));
 
     let mut main = col()
         .grow(1.0)
         .min_w(0.0)
         .child(
-            row()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .gap(8.0)
-                .child(text(app.name).font(T_U_NAME).color(hex(TEXT)).truncate())
-                .child(text(app.update_size_label).font(T_U_SIZE).color(hex(MUTED))),
+            text(app.name.clone())
+                .font(T_U_NAME)
+                .color(hex(TEXT))
+                .truncate(),
         )
         .child(ver_row.mt(4.0))
         .child(
-            text(app.update_note)
+            text(format!("{} · {}", app.source, app.winget_id))
                 .font(T_U_NOTE)
-                .color(hex(TEXT_2))
+                .color(hex(MUTED))
+                .wrap()
+                .max_lines(1)
+                .mt(4.0),
+        );
+    if let Some(err) = &app.error {
+        main = main.child(
+            text(format!("更新失败：{err}"))
+                .font(T_U_NOTE)
+                .color(hex(DANGER_SOFT))
                 .wrap()
                 .max_lines(2)
-                .mt(5.0),
+                .mt(3.0),
         );
+    }
 
-    if let Some(progress) = prog {
-        let frac = (progress / 100.0).clamp(0.0, 1.0);
+    if active {
+        let sweep = 0.16 + 0.68 * ((clock * 0.9) % 1.0);
         main = main.child(
             el().w_full()
                 .h(4.0)
@@ -328,7 +410,7 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
                 .child(
                     el().h(4.0)
                         .radius(2.0)
-                        .w_frac(frac)
+                        .w_frac(sweep.clamp(0.0, 1.0))
                         .fill(accent)
                         .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)]),
                 ),
@@ -336,7 +418,7 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
     }
 
     let mut item = row()
-        .key(format!("u-{}", id))
+        .key(format!("u-{id}"))
         .w_full()
         .padding(12.0)
         .gap(12.0)
@@ -345,8 +427,10 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
         .fill(white(0.04))
         .border(
             1.0,
-            if prog.is_some() {
+            if active {
                 accent.alpha(0.26)
+            } else if queued {
+                accent.alpha(0.14)
             } else {
                 white(0.08)
             },
@@ -354,15 +438,20 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
         .child(thumb)
         .child(main);
 
-    if let Some(progress) = prog {
+    if active {
         item = item.child(
-            el().min_w(48.0).center_y().child(
-                text(format!("{}%", progress.floor() as i32))
-                    .font(T_VER)
-                    .color(accent),
-            ),
+            el().min_w(52.0)
+                .center_y()
+                .child(text("更新中…").font(T_VER).color(accent)),
+        );
+    } else if queued {
+        item = item.child(
+            el().min_w(46.0)
+                .center_y()
+                .child(text("排队中").font(T_VER).color(hex(MUTED))),
         );
     } else {
+        let start_id = app.winget_id.clone();
         item = item.child(
             el().key(format!("u-btn-{id}"))
                 .role("button")
@@ -378,7 +467,7 @@ fn update_item(app: &AppItem, accent: Color, accent2: Color) -> El {
                 .hover_brightness(1.08)
                 .press_scale(0.96)
                 .center()
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.start_update(id))
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.start_update(&start_id))
                 .child(text("更新").font(T_U_BTN).color(hex(INK))),
         );
     }

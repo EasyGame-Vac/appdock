@@ -77,7 +77,7 @@ pub fn sidebar(s: &AppState) -> El {
 
     /* ---------- 快捷筛选 ---------- */
     let up_active = dock.scope_is(Scope::Updates);
-    let up_count = dock.updates_count();
+    let up_count = dock.matched_updates_count();
     let updates_item = el()
         .key("filter-updates")
         .role("button")
@@ -186,20 +186,26 @@ pub fn sidebar(s: &AppState) -> El {
             },
         ));
 
-    /* ---------- 存储卡 ---------- */
-    let total = dock.total_gb();
+    /* ---------- 存储卡（来自注册表 EstimatedSize 等真实字段） ---------- */
     let mut bar = row().w_full().h(6.0).gap(3.0);
     for key in ["game", "media", "dev", "design", "system"] {
-        let g = dock.category_gb(key);
-        if g > 0.0 {
+        let mb = dock.category_size_mb(key);
+        if mb > 0 {
             bar = bar.child(
                 el().h(6.0)
-                    .grow(g.max(0.05))
+                    .grow(mb as f32)
                     .radius(3.0)
                     .fill(hex(category_color(key))),
             );
         }
     }
+
+    let unknown = dock.size_unknown_count();
+    let right_micro = if unknown > 0 {
+        format!("{unknown} 个大小未知")
+    } else {
+        "大小均已知".to_string()
+    };
 
     let storage = col()
         .padding(14.0)
@@ -214,7 +220,7 @@ pub fn sidebar(s: &AppState) -> El {
                 .items_center()
                 .child(text("应用占用").font(T_STORAGE_LABEL).color(hex(MUTED)))
                 .child(
-                    text(format!("{total:.1} GB"))
+                    text(dock.total_size_label())
                         .font(T_STORAGE_VALUE)
                         .color(hex(TEXT)),
                 ),
@@ -224,24 +230,42 @@ pub fn sidebar(s: &AppState) -> El {
             row()
                 .w_full()
                 .justify_between()
-                .child(micro(format!("{} 个应用", dock.active_count()), hex(MUTED)))
-                .child(micro("系统盘已用 61%", hex(MUTED))),
+                .child(micro(format!("{} 个软件", dock.active_count()), hex(MUTED)))
+                .child(micro(right_micro, hex(MUTED))),
         );
+
+    /* ---------- 扫描状态 ---------- */
+    let (dot_color, note) = if dock.scanning {
+        (
+            accent,
+            if dock.items.is_empty() {
+                "正在扫描本机软件…".to_string()
+            } else {
+                format!("正在重新扫描… 当前 {} 个软件", dock.active_count())
+            },
+        )
+    } else {
+        (
+            if dock.last_error.is_some() && dock.items.is_empty() {
+                hex(WARN)
+            } else {
+                hex(OK)
+            },
+            format!(
+                "上次扫描：{} · {} 个软件",
+                dock.last_scan_label(),
+                dock.active_count()
+            ),
+        )
+    };
 
     let scan_note = row()
         .gap(7.0)
         .items_center()
         .mt(10.0)
         .px(6.0)
-        .child(dot(hex(OK), 6.0))
-        .child(micro(
-            format!(
-                "上次扫描：{} · {} 个应用",
-                dock.last_scan,
-                dock.active_count()
-            ),
-            hex(MUTED),
-        ));
+        .child(dot(dot_color, 6.0))
+        .child(micro(note, hex(MUTED)));
 
     col()
         .key("sidebar")

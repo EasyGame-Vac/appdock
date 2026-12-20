@@ -1,4 +1,4 @@
-//! 卸载确认弹窗。
+//! 卸载确认弹窗：调用软件自带的卸载程序。
 
 use rune::{Align, Color, Cursor, El, Tx, col, el, row, text};
 
@@ -8,7 +8,7 @@ use crate::theme::*;
 
 pub fn uninstall_modal(s: &AppState) -> El {
     let dock = &s.dock;
-    let Some(app) = dock.modal_app.and_then(|id| dock.app(id)) else {
+    let Some(app) = dock.modal_app.as_deref().and_then(|id| dock.app(id)) else {
         return el().size(0.0, 0.0);
     };
 
@@ -44,7 +44,17 @@ pub fn uninstall_modal(s: &AppState) -> El {
         .press_scale(0.985)
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.confirm_uninstall())
-        .child(text("确认卸载").font(T_BTN).color(Color::WHITE));
+        .child(text("运行卸载程序").font(T_BTN).color(Color::WHITE));
+
+    let version = if app.version.trim().is_empty() {
+        String::new()
+    } else {
+        format!("（当前版本 v{}）", app.version.trim())
+    };
+    let body = format!(
+        "将启动 {} 自带的卸载程序{}。卸载完成后 AppDock 会自动重新扫描软件列表。",
+        app.name, version
+    );
 
     let dialog = col()
         .key("uninstall-dialog")
@@ -75,31 +85,30 @@ pub fn uninstall_modal(s: &AppState) -> El {
                 .color(hex(TEXT)),
         )
         .child(
-            text(format!(
-                "将移除 {} v{} 的程序本体与快捷方式，个人配置和数据默认保留。",
-                app.name, app.version
-            ))
-            .font(T_MODAL_BODY)
-            .color(hex(TEXT_2))
-            .align(Align::Center)
-            .wrap()
-            .max_w(330.0),
+            text(body)
+                .font(T_MODAL_BODY)
+                .color(hex(TEXT_2))
+                .align(Align::Center)
+                .wrap()
+                .max_w(340.0),
         )
         .child(
-            row()
+            col()
                 .w_full()
-                .px(10.0)
-                .py(8.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(4.0)
                 .radius(10.0)
                 .fill(white(0.04))
                 .border(1.0, white(0.08))
-                .justify_center()
+                .items_center()
                 .child(
-                    text("演示环境：不会真的删除任何文件，只会从示例列表中移除。")
+                    text("卸载程序由软件自身提供，可能弹出确认窗口或管理员权限提示（UAC）。如果取消，软件会保留在列表中。")
                         .font(T_MODAL_NOTE)
                         .color(hex(MUTED))
                         .align(Align::Center)
-                        .wrap(),
+                        .wrap()
+                        .max_w(308.0),
                 ),
         )
         .child(

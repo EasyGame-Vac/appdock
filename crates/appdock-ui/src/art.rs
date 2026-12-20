@@ -701,7 +701,7 @@ pub fn art_layers(app: &AppItem, height: f32, detail: bool) -> Vec<El> {
 pub fn hero_watermark(app: &AppItem, height: f32) -> El {
     let s = height / 140.0;
     el().pin(None, Some(34.0), Some(44.0), None).child(
-        text(app.watermark)
+        text(app.watermark.clone())
             .font(TextStyle::new(30.0 * s, 800.0).tracking(2.0))
             .color(a(app.art.line, 0.15)),
     )
@@ -719,5 +719,5 @@ pub fn app_icon_tile(app: &AppItem, size: f32, radius: f32, glyph: f32) -> El {
         .border(1.0, white(0.2))
         .shadow(size * 0.16, size * 0.36, theme::black(0.35))
         .center()
-        .child(icon(icons::app_icon(app.id), glyph).color(hex(app.icon_fg)))
+        .child(icon(icons::app_icon(&app.id), glyph).color(hex(app.icon_fg)))
 }
