@@ -94,7 +94,10 @@ pub fn topbar(s: &AppState) -> El {
             overlay(0.10)
         })
         .hover_fill(overlay(0.08))
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.toggle_drawer())
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
+            s.dock.toggle_drawer();
+        })
         .child(text("更新中心").font(T_NAV).color(if library_active {
             text2()
         } else {
@@ -250,6 +253,7 @@ pub fn topbar(s: &AppState) -> El {
         .hover_fill(overlay(0.10))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
             if s.dock.updates_count() > 0 {
                 s.dock.open_drawer();
             } else if s.dock.updates_checking {
@@ -274,7 +278,7 @@ pub fn topbar(s: &AppState) -> El {
     }
 
     /* ---------- 主题切换 ---------- */
-    let mode = s.theme;
+    let mode = s.prefs.theme;
     let mode_active = mode != crate::ThemeMode::System;
     let theme_btn = el()
         .key("theme-btn")
@@ -301,11 +305,48 @@ pub fn topbar(s: &AppState) -> El {
         .hover_fill(overlay(0.10))
         .center()
         .on_press(|s: &mut AppState, tx: &mut Tx| {
-            let next = s.theme.cycle();
-            s.theme = next;
-            tx.set_color_scheme(next.color_scheme());
+            let next = s.prefs.theme.cycle();
+            s.set_theme(next, tx);
         })
         .child(icon(mode.icon(), 17.0).color(if mode_active {
+            accent_ink(accent)
+        } else {
+            text2()
+        }));
+
+    /* ---------- 设置按钮 ---------- */
+    let settings_open = s.settings_open;
+    let settings_btn = el()
+        .key("settings-btn")
+        .role("button")
+        .label("设置")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(38.0, 38.0)
+        .radius(19.0)
+        .fill(if settings_open {
+            accent.alpha(0.12)
+        } else {
+            overlay(0.05)
+        })
+        .border(
+            1.0,
+            if settings_open {
+                accent.alpha(0.28)
+            } else {
+                overlay(0.08)
+            },
+        )
+        .hover_fill(overlay(0.10))
+        .center()
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = !s.settings_open;
+            if s.settings_open {
+                s.dock.close_drawer();
+            }
+        })
+        .child(icon(&icons::GEAR, 17.0).color(if settings_open {
             accent_ink(accent)
         } else {
             text2()
@@ -339,6 +380,7 @@ pub fn topbar(s: &AppState) -> El {
                 .child(scan_btn)
                 .child(bell)
                 .child(theme_btn)
+                .child(settings_btn)
                 .child(avatar),
         )
 }

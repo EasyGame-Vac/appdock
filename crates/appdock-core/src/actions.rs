@@ -95,6 +95,21 @@ mod imp {
         Ok(())
     }
 
+    pub fn open_url(url: &str) -> Result<(), String> {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("只允许打开 http / https 链接".into());
+        }
+        Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器：{e}"))?;
+        Ok(())
+    }
+
     pub fn spawn_uninstall(command: &str) -> Result<Child, String> {
         let command = command.trim();
         if command.is_empty() {
@@ -150,6 +165,10 @@ mod imp {
         Err("当前平台不支持打开目录".into())
     }
 
+    pub fn open_url(_url: &str) -> Result<(), String> {
+        Err("当前平台不支持打开链接".into())
+    }
+
     pub fn spawn_uninstall(_command: &str) -> Result<Child, String> {
         Err("当前平台不支持卸载".into())
     }
@@ -159,7 +178,7 @@ mod imp {
     }
 }
 
-pub use imp::{kill_process_tree, open_folder, spawn_launch, spawn_uninstall};
+pub use imp::{kill_process_tree, open_folder, open_url, spawn_launch, spawn_uninstall};
 
 #[cfg(all(test, windows))]
 mod tests {

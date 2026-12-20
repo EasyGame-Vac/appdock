@@ -102,6 +102,9 @@ pub struct Dock {
     rescan_running: bool,
     next_running_scan: f64,
     matcher: Arc<RunningMatcher>,
+    pub auto_check_updates: bool,
+    pub watch_running: bool,
+    pub show_store_apps: bool,
     pub launching: Option<String>,
     launch_child: Option<Child>,
     launch_done_at: f64,
@@ -178,6 +181,9 @@ impl Dock {
             rescan_running: false,
             next_running_scan: 0.0,
             matcher: Arc::new(RunningMatcher::default()),
+            auto_check_updates: true,
+            watch_running: true,
+            show_store_apps: true,
             launching: None,
             launch_child: None,
             launch_done_at: 0.0,
@@ -230,18 +236,24 @@ impl Dock {
         self.uninstalling.iter().any(|u| u == id)
     }
 
+    fn item_visible(&self, a: &AppItem) -> bool {
+        self.show_store_apps || a.source != AppSource::StoreApp
+    }
+
     pub fn active(&self) -> impl Iterator<Item = &AppItem> {
-        self.items.iter()
+        let show_store = self.show_store_apps;
+        self.items
+            .iter()
+            .filter(move |a| show_store || a.source != AppSource::StoreApp)
     }
 
     pub fn active_count(&self) -> usize {
-        self.items.len()
+        self.active().count()
     }
 
     fn matched_items(&self) -> Vec<&AppItem> {
         let q = self.query.trim().to_lowercase();
-        self.items
-            .iter()
+        self.active()
             .filter(|a| match self.scope {
                 Scope::Category(cat) => cat == "all" || a.category == cat,
                 Scope::Updates => self.update_for_app(&a.id).is_some(),
@@ -304,9 +316,9 @@ impl Dock {
 
     pub fn category_count(&self, key: &str) -> usize {
         if key == "all" {
-            self.items.len()
+            self.active_count()
         } else {
-            self.items.iter().filter(|a| a.category == key).count()
+            self.active().filter(|a| a.category == key).count()
         }
     }
 
@@ -380,27 +392,26 @@ impl Dock {
     }
 
     pub fn running_count(&self) -> usize {
-        self.items.iter().filter(|a| self.is_running(&a.id)).count()
+        self.active().filter(|a| self.is_running(&a.id)).count()
     }
 
     pub fn total_size_mb(&self) -> u64 {
-        self.items.iter().filter_map(|a| a.size_mb).sum()
+        self.active().filter_map(|a| a.size_mb).sum()
     }
 
     pub fn category_size_mb(&self, key: &str) -> u64 {
-        self.items
-            .iter()
+        self.active()
             .filter(|a| a.category == key)
             .filter_map(|a| a.size_mb)
             .sum()
     }
 
     pub fn size_known_count(&self) -> usize {
-        self.items.iter().filter(|a| a.size_mb.is_some()).count()
+        self.active().filter(|a| a.size_mb.is_some()).count()
     }
 
     pub fn size_unknown_count(&self) -> usize {
-        self.items.iter().filter(|a| a.size_mb.is_none()).count()
+        self.active().filter(|a| a.size_mb.is_none()).count()
     }
 
     pub fn total_size_label(&self) -> String {
@@ -569,20 +580,56 @@ impl Dock {
 
     fn default_selection(&self) -> String {
         // 首次进入优先选一个可启动的注册表软件（通常有完整信息与更合适的站台展示）。
-        self.items
-            .iter()
+        self.active()
             .find(|a| a.can_launch() && a.source == AppSource::Registry)
-            .or_else(|| self.items.iter().find(|a| a.can_launch()))
-            .or_else(|| self.items.first())
+            .or_else(|| self.active().find(|a| a.can_launch()))
+            .or_else(|| self.active().next())
             .map(|a| a.id.clone())
             .unwrap_or_default()
+    }
+
+    pub fn set_auto_check_updates(&mut self, on: bool) {
+        self.auto_check_updates = on;
+    }
+
+    pub fn set_watch_running(&mut self, on: bool) {
+        self.watch_running = on;
+        if on {
+            self.next_running_scan = 0.0;
+        } else {
+            self.running.clear();
+            self.rescan_running = false;
+            self.next_running_scan = f64::INFINITY;
+        }
+    }
+
+    pub fn set_show_store_apps(&mut self, on: bool) {
+        self.show_store_apps = on;
+        if !on {
+            if let Some(a) = self.app(&self.selected)
+                && !self.item_visible(a)
+            {
+                self.selected = self.default_selection();
+            }
+            if let Some(modal) = self.modal_app.clone()
+                && self.app(&modal).is_none_or(|a| !self.item_visible(a))
+            {
+                self.modal_app = None;
+            }
+            let page = self.current_page();
+            self.page = page;
+        }
     }
 
     fn set_items(&mut self, items: Vec<AppItem>) {
         self.items = items;
         self.last_error = None;
         self.matcher = Arc::new(RunningMatcher::build(&self.items));
-        if !self.items.iter().any(|a| a.id == self.selected) {
+        if !self
+            .items
+            .iter()
+            .any(|a| a.id == self.selected && self.item_visible(a))
+        {
             self.selected = self.default_selection();
         }
         if let Some(modal) = &self.modal_app
@@ -730,7 +777,7 @@ impl Dock {
     }
 
     fn request_running_rescan(&mut self) {
-        if !self.next_running_scan.is_finite() {
+        if !self.watch_running || !self.next_running_scan.is_finite() {
             return;
         }
         self.next_running_scan = 0.0;
@@ -740,7 +787,7 @@ impl Dock {
     }
 
     fn start_running_scan(&mut self) {
-        if self.running_scanning || self.items.is_empty() {
+        if !self.watch_running || self.running_scanning || self.items.is_empty() {
             return;
         }
         self.running_scanning = true;
@@ -758,6 +805,11 @@ impl Dock {
 
     fn handle_running(&mut self, result: HashMap<String, Vec<u32>>) -> bool {
         self.running_scanning = false;
+        if !self.watch_running {
+            self.rescan_running = false;
+            self.running.clear();
+            return false;
+        }
         if self.rescan_running {
             self.rescan_running = false;
             self.next_running_scan = 0.0;
@@ -1011,6 +1063,13 @@ impl Dock {
         }
     }
 
+    /// 打开项目 GitHub 主页（设置面板里的「关于」使用）。
+    pub fn open_project_page(&mut self) {
+        if let Err(e) = actions::open_url("https://github.com/EasyGame-Vac/appdock") {
+            self.push_toast(ToastKind::Warn, ToastIcon::Info, e);
+        }
+    }
+
     pub fn open_modal(&mut self, id: &str) {
         let Some(app) = self.app(id) else { return };
         if self.is_uninstalling(id) || self.is_app_upgrading(id) {
@@ -1107,7 +1166,7 @@ impl Dock {
                         format!("扫描完成：发现 {n} 个已安装软件"),
                     );
                 }
-                if refresh && !self.updates_checking {
+                if refresh && self.auto_check_updates && !self.updates_checking {
                     self.start_check_updates(false);
                 }
             }
@@ -1238,7 +1297,7 @@ impl Dock {
         if self.active_update.is_some() {
             consider(1.0 / 60.0);
         }
-        if !self.items.is_empty() && self.next_running_scan.is_finite() {
+        if self.watch_running && !self.items.is_empty() && self.next_running_scan.is_finite() {
             consider(self.next_running_scan - self.clock);
         }
         wait
@@ -1313,7 +1372,8 @@ impl Dock {
         }
 
         // 定时扫描系统进程，更新「运行中」软件
-        if !self.items.is_empty()
+        if self.watch_running
+            && !self.items.is_empty()
             && !self.running_scanning
             && now >= self.next_running_scan
             && self.next_running_scan.is_finite()
@@ -1523,6 +1583,45 @@ mod tests {
         assert!(d.tick(0.2));
         assert_eq!(d.running_count(), 0);
         assert_eq!(d.visible_total(), 0);
+    }
+
+    #[test]
+    fn settings_controls_filter_items_and_disable_background_checks() {
+        let reg = test_item("r1", "Reg Tool", "system");
+        let mut store = test_item("s1", "Store Tool", "system");
+        store.source = crate::data::AppSource::StoreApp;
+        let mut d = Dock::with_items(vec![reg.clone(), store]);
+        assert_eq!(d.active_count(), 2);
+        assert_eq!(d.selected, "r1");
+        d.select("s1");
+        d.set_show_store_apps(false);
+        assert_eq!(d.active_count(), 1);
+        assert_eq!(d.visible_total(), 1);
+        // 选中的 Store 应用被隐藏时自动切回可见软件
+        assert_eq!(d.selected, "r1");
+        d.set_show_store_apps(true);
+        assert_eq!(d.active_count(), 2);
+
+        d.running.insert("r1".into(), vec![1]);
+        d.set_watch_running(false);
+        assert!(!d.is_running("r1"));
+        d.tx.send(WorkerMsg::Running(HashMap::from([(
+            "r1".to_string(),
+            vec![1u32],
+        )])))
+        .unwrap();
+        d.tick(0.1);
+        assert!(!d.is_running("r1"));
+
+        let mut d2 = Dock::with_items(vec![reg]);
+        d2.set_auto_check_updates(false);
+        d2.scan_refresh = true;
+        d2.tx
+            .send(WorkerMsg::Scan(Ok(vec![test_item("r2", "Reg2", "system")])))
+            .unwrap();
+        assert!(d2.tick(0.1));
+        assert!(!d2.updates_checking);
+        assert_eq!(d2.active_count(), 1);
     }
 
     #[test]

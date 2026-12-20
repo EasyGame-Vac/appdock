@@ -28,6 +28,10 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if matches!(ev.key, Key::Escape) {
+        if s.settings_open {
+            s.settings_open = false;
+            return true;
+        }
         if s.dock.modal_app.is_some() {
             s.dock.close_modal();
             return true;
@@ -98,6 +102,11 @@ fn scene_hero_update(s: &mut AppState) {
     }
 }
 
+fn scene_settings(s: &mut AppState) {
+    s.dock.prime_blocking();
+    s.settings_open = true;
+}
+
 fn scene_toast(s: &mut AppState) {
     s.dock.prime_blocking();
     let n = s.dock.active_count();
@@ -132,6 +141,7 @@ fn main() {
             ("search", scene_search),
             ("uninstall", scene_uninstall),
             ("hero-update", scene_hero_update),
+            ("settings", scene_settings),
             ("toast", scene_toast),
         ],
         poll: Some(poll),

@@ -5,6 +5,7 @@ pub mod drawer;
 pub mod hero;
 pub mod library;
 pub mod modal;
+pub mod settings;
 pub mod sidebar;
 pub mod toasts;
 pub mod topbar;
@@ -19,7 +20,7 @@ pub const DETAIL_PANE_W: f32 = 444.0;
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // 主题：跟随系统时每帧读取 Rune 的 system_dark（系统切换深浅色会重新运行视图）。
-    theme::set_dark(s.theme.is_dark(cx.system_dark()));
+    theme::set_dark(s.prefs.theme.is_dark(cx.system_dark()));
 
     let mut root = el().key("app").w_full().h_full().fill(bg());
 
@@ -76,6 +77,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.dock.drawer_open {
         root = root.child(drawer::drawer_backdrop());
         root = root.child(drawer::drawer(s));
+    }
+    if s.settings_open {
+        root = root.child(settings::settings_backdrop());
+        root = root.child(settings::settings_panel(s));
     }
     if s.dock.modal_app.is_some() {
         root = root.child(modal::uninstall_modal(s));
