@@ -1,19 +1,18 @@
-//! Hero：当前选中应用的站台式主视觉、真实信息与操作区。
+//! Hero：右侧站台大屏。竖向展示当前选中应用的主视觉、真实信息与操作区。
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use appdock_core::category_label;
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::tok::TextStyle;
+use rune::{Align, Color, Cursor, El, Tx, col, el, icon, row, spacer, text};
 
 use crate::AppState;
-use crate::art::{app_icon_tile, cover_layers, hero_watermark};
+use crate::art::app_icon_tile;
 use crate::components::common::{
     accent_ghost_button, dot, ghost_button, ghost_disabled, selected_accent,
 };
 use crate::icons;
 use crate::theme::*;
-
-const HERO_H: f32 = 408.0;
 
 fn version_chip(label: String, fg: Color, bg: Color, border: Color) -> El {
     el().h(22.0)
@@ -26,9 +25,9 @@ fn version_chip(label: String, fg: Color, bg: Color, border: Color) -> El {
 }
 
 fn tag(label: String) -> El {
-    el().h(24.0)
-        .px(10.0)
-        .radius(12.0)
+    el().h(23.0)
+        .px(9.0)
+        .radius(11.5)
         .fill(white(0.06))
         .border(1.0, white(0.10))
         .center()
@@ -37,8 +36,8 @@ fn tag(label: String) -> El {
 
 fn stat(label: &'static str, value: String) -> El {
     col()
-        .gap(4.0)
-        .child(text(label).font(T_STAT_LABEL).color(white(0.52)))
+        .gap(3.0)
+        .child(text(label).font(T_STAT_LABEL).color(white(0.50)))
         .child(text(value).font(T_STAT_VALUE).color(hex(ART_TEXT)))
 }
 
@@ -63,9 +62,11 @@ fn hero_placeholder(s: &AppState) -> El {
     col()
         .key("hero")
         .w_full()
-        .h(HERO_H)
+        .h_full()
+        .min_h(0.0)
         .radius(28.0)
         .fill(hex(0x0a0f18))
+        .linear_gradient(FRAC_PI_2, [(0.0, hex(0x0d141f)), (1.0, hex(0x080b12))])
         .border(1.0, white(0.12))
         .center()
         .gap(10.0)
@@ -74,9 +75,9 @@ fn hero_placeholder(s: &AppState) -> El {
             text(subtitle)
                 .font(T_SMALL)
                 .color(hex(ART_MUTED))
-                .align(rune::Align::Center)
+                .align(Align::Center)
                 .wrap()
-                .max_w(620.0),
+                .max_w(300.0),
         )
 }
 
@@ -104,35 +105,29 @@ pub fn hero(s: &AppState) -> El {
     let mut hero = col()
         .key("hero")
         .w_full()
-        .h(HERO_H)
+        .h_full()
+        .min_h(0.0)
         .radius(28.0)
         .clip_rounded(28.0)
         .fill(hex(p.bg2))
         .linear_gradient(
             2.2,
-            [(0.0, hex(p.bg1)), (0.52, hex(p.bg2)), (1.0, hex(p.bg3))],
+            [(0.0, hex(p.bg1)), (0.5, hex(p.bg2)), (1.0, hex(p.bg3))],
         )
         .border(1.0, white(0.12))
-        .shadow(20.0, 54.0, black(0.42));
+        .shadow(16.0, 42.0, black(0.38));
 
-    for layer in cover_layers(s, app, HERO_H, true) {
-        hero = hero.child(layer);
-    }
-    if app.icon_image.is_none() {
-        hero = hero.child(hero_watermark(app, HERO_H));
-    }
-
-    // 左侧压暗 + 底部压暗，让文字始终可读
+    // 顶部微亮 + 底部压暗，保证文字与操作区可读
     hero = hero
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .linear_gradient(
                     FRAC_PI_2,
                     [
-                        (0.0, a(0x04070c, 0.90)),
-                        (0.34, a(0x04070c, 0.64)),
-                        (0.64, a(0x04070c, 0.16)),
-                        (1.0, a(0x04070c, 0.30)),
+                        (0.0, a(0x04070c, 0.36)),
+                        (0.35, a(0x04070c, 0.0)),
+                        (0.70, a(0x04070c, 0.0)),
+                        (1.0, a(0x03060b, 0.62)),
                     ],
                 ),
         )
@@ -141,14 +136,14 @@ pub fn hero(s: &AppState) -> El {
                 .linear_gradient(
                     PI,
                     [
-                        (0.0, a(0x04070c, 0.08)),
-                        (0.56, a(0x04070c, 0.16)),
-                        (1.0, a(0x04070c, 0.88)),
+                        (0.0, a(0x04070c, 0.30)),
+                        (0.45, a(0x04070c, 0.0)),
+                        (1.0, a(0x04070c, 0.34)),
                     ],
                 ),
         );
 
-    /* ---------- 顶部状态 ---------- */
+    /* ---------- 顶部：分类与状态 ---------- */
     let (state_label, state_color) = if uninstalling {
         ("正在卸载", hex(ART_WARN_SOFT))
     } else if updating || queued {
@@ -165,6 +160,7 @@ pub fn hero(s: &AppState) -> El {
 
     let head = row()
         .w_full()
+        .justify_between()
         .items_center()
         .gap(8.0)
         .child(
@@ -190,28 +186,58 @@ pub fn hero(s: &AppState) -> El {
                 .child(text(state_label).font(T_NOTE).color(state_color)),
         );
 
+    /* ---------- 大图标舞台 ---------- */
+    let stage = el()
+        .size(164.0, 164.0)
+        .radius(82.0)
+        .fill(accent.alpha(0.10))
+        .border(1.0, accent.alpha(0.16))
+        .center()
+        .child(
+            el().padding(12.0)
+                .radius(40.0)
+                .fill(white(0.05))
+                .border(1.0, white(0.10))
+                .center()
+                .child(app_icon_tile(s, app, 112.0, 30.0, 56.0)),
+        );
+
     /* ---------- 标题与版本 ---------- */
+    let title = text(app.name.clone())
+        .font(TextStyle::new(28.0, 800.0).tracking(-0.4))
+        .color(hex(ART_TEXT))
+        .align(Align::Center)
+        .wrap()
+        .max_lines(2)
+        .max_w(368.0)
+        .text_shadow(0.0, 3.0, 18.0, black(0.45));
+
     let publisher = if app.publisher.trim().is_empty() {
-        format!("{} · 发布者未记录", app.source.label())
+        format!("来源：{} · 发布者未记录", app.source.label())
     } else {
         format!("{} · {}", app.source.label(), app.publisher.trim())
     };
+    let publisher_line = text(publisher)
+        .font(T_SMALL)
+        .color(white(0.60))
+        .align(Align::Center)
+        .wrap()
+        .max_lines(1)
+        .max_w(340.0);
 
-    let mut subline = row()
+    let mut version_line = row()
+        .justify_center()
         .items_center()
-        .gap(8.0)
-        .child(text(publisher).font(T_HERO_SUB).color(white(0.58)))
-        .child(dot(white(0.35), 3.0))
+        .gap(7.0)
         .child(version_chip(
             app.version_label(),
-            white(0.86),
+            white(0.88),
             white(0.09),
             white(0.10),
         ));
-
     if let Some(u) = &update {
-        subline = subline
-            .child(icon(&icons::ARROW_RIGHT, 13.0).color(white(0.45)))
+        version_line = version_line
+            .child(icon(&icons::ARROW_RIGHT, 12.0).color(white(0.45)))
             .child(
                 el().h(22.0)
                     .px(8.0)
@@ -231,41 +257,16 @@ pub fn hero(s: &AppState) -> El {
                 })
                 .font(T_NOTE)
                 .color(hex(ART_WARN_SOFT)),
-            )
-            .child(
-                el().key("hero-details")
-                    .role("button")
-                    .label("打开更新中心")
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .px(4.0)
-                    .py(2.0)
-                    .radius(6.0)
-                    .hover_fill(accent.alpha(0.12))
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_drawer())
-                    .child(text("更新中心").font(T_LINK).color(accent)),
             );
     }
 
-    let title = text(app.name.clone())
-        .font(T_HERO_TITLE)
-        .color(hex(ART_TEXT))
-        .text_shadow(0.0, 4.0, 24.0, black(0.45));
-
-    let ident = row()
-        .gap(17.0)
-        .items_center()
-        .child(app_icon_tile(s, app, 80.0, 23.0, 43.0))
-        .child(col().gap(8.0).min_w(0.0).child(title).child(subline));
-
     let desc = text(app.summary())
-        .font(T_HERO_DESC)
-        .color(white(0.84))
+        .font(TextStyle::new(12.5, 400.0).lh(19.0))
+        .color(white(0.70))
+        .align(Align::Center)
         .wrap()
-        .max_lines(2)
-        .max_w(700.0)
-        .text_shadow(0.0, 1.0, 12.0, black(0.35));
+        .max_lines(3)
+        .max_w(366.0);
 
     let date_tag = if app.install_date.trim().is_empty() {
         "安装日期未知".to_string()
@@ -277,9 +278,10 @@ pub fn hero(s: &AppState) -> El {
         _ => "大小未知".to_string(),
     };
     let tags = row()
-        .gap(7.0)
-        .items_center()
-        .child(tag(format!("来源：{}", app.source.label())))
+        .w_full()
+        .flex_wrap()
+        .justify_center()
+        .gap(6.0)
         .child(tag(date_tag))
         .child(tag(size_tag))
         .child(tag(if can_launch {
@@ -293,11 +295,73 @@ pub fn hero(s: &AppState) -> El {
             "无卸载命令".to_string()
         }));
 
-    let main = col().gap(12.0).child(ident).child(desc).child(tags);
+    let mut main = col()
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .child(stage)
+        .child(title)
+        .child(publisher_line)
+        .child(version_line)
+        .child(desc)
+        .child(tags);
 
-    /* ---------- 底部统计与操作 ---------- */
+    if let Some(u) = &update {
+        let info_text = if updating {
+            "winget 正在更新…"
+        } else if queued {
+            "排队更新中…"
+        } else {
+            "winget 可更新"
+        };
+        main = main.child(
+            row()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(10.0)
+                .padding(10.0)
+                .radius(14.0)
+                .fill(a(0x05080e, 0.52))
+                .border(1.0, accent.alpha(0.26))
+                .child(
+                    col()
+                        .gap(3.0)
+                        .child(text(info_text).font(T_BADGE).color(hex(ART_WARN_SOFT)))
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(5.0)
+                                .child(text(u.current_label()).font(T_VER).color(white(0.55)))
+                                .child(icon(&icons::ARROW_RIGHT, 10.0).color(white(0.40)))
+                                .child(text(u.available_label()).font(T_VER).color(white(0.90))),
+                        ),
+                )
+                .child(
+                    el().key("hero-details")
+                        .role("button")
+                        .label("打开更新中心")
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .h(30.0)
+                        .px(10.0)
+                        .radius(15.0)
+                        .fill(white(0.08))
+                        .border(1.0, white(0.12))
+                        .hover_fill(white(0.14))
+                        .center()
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_drawer())
+                        .child(text("更新中心").font(T_LINK).color(white(0.90))),
+                ),
+        );
+    }
+
+    /* ---------- 底部：统计 + 操作 ---------- */
     let stats = row()
-        .gap(30.0)
+        .w_full()
+        .justify_between()
+        .items_center()
         .child(stat("占用空间", app.size_label()))
         .child(stat("安装日期", app.date_label()))
         .child(stat("软件来源", app.source.label().to_string()));
@@ -325,30 +389,30 @@ pub fn hero(s: &AppState) -> El {
         ghost_disabled("hero-uninstall", &icons::TRASH, "卸载", true)
     };
 
-    let mut actions = row().gap(9.0).items_center().child(
-        row()
-            .gap(6.0)
-            .child(check_btn)
-            .child(folder_btn)
-            .child(uninstall_btn),
-    );
+    let mut action_row = row()
+        .w_full()
+        .flex_wrap()
+        .justify_center()
+        .items_center()
+        .gap(6.0)
+        .child(check_btn)
+        .child(folder_btn)
+        .child(uninstall_btn);
 
     if update.is_some() && !updating && !queued && !uninstalling && !running && can_launch {
         let direct_id = id.clone();
-        actions = actions.child(
+        action_row = action_row.child(
             accent_ghost_button("hero-direct", &icons::PLAY, "直接启动", accent)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.launch(&direct_id)),
         );
     }
 
-    /* ---------- 主按钮 CTA ---------- */
     let cta_base = || {
         el().key("hero-primary")
-            .h(60.0)
-            .min_w(208.0)
-            .px(30.0)
-            .radius(30.0)
-            .gap(9.0)
+            .w_full()
+            .h(54.0)
+            .radius(27.0)
+            .gap(8.0)
             .items_center()
             .justify_center()
     };
@@ -359,8 +423,7 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Default)
             .fill(a(0x081410, 0.68))
             .border(1.0, a(ART_WARN, 0.38))
-            .shadow(10.0, 30.0, black(0.30))
-            .child(icon(&icons::TRASH, 20.0).color(hex(ART_WARN_SOFT)))
+            .child(icon(&icons::TRASH, 18.0).color(hex(ART_WARN_SOFT)))
             .child(text("正在卸载…").font(T_CTA).color(hex(ART_WARN_SOFT)))
     } else if updating {
         let sweep = 0.14 + 0.68 * (((s.dock.clock as f32) * 0.9) % 1.0);
@@ -369,14 +432,14 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Default)
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(14.0, 36.0, accent.alpha(0.36))
+            .shadow(12.0, 30.0, accent.alpha(0.32))
             .child(
                 el().pin(Some(0.0), Some(0.0), None, Some(0.0))
                     .w_frac(sweep.clamp(0.0, 1.0))
-                    .radius(30.0)
+                    .radius(27.0)
                     .fill(white(0.28)),
             )
-            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(ART_INK)))
+            .child(icon(&icons::DOWNLOAD, 18.0).color(hex(ART_INK)))
             .child(text("更新中…").font(T_CTA).color(hex(ART_INK)))
     } else if queued {
         cta_base()
@@ -384,8 +447,7 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Default)
             .fill(a(0x0b0f18, 0.72))
             .border(1.0, white(0.14))
-            .shadow(10.0, 30.0, black(0.30))
-            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(ART_MUTED)))
+            .child(icon(&icons::DOWNLOAD, 18.0).color(hex(ART_MUTED)))
             .child(text("排队更新中…").font(T_CTA).color(hex(ART_MUTED)))
     } else if launching {
         cta_base()
@@ -393,8 +455,8 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Default)
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(14.0, 36.0, accent.alpha(0.36))
-            .child(icon(&icons::REFRESH, 20.0).color(hex(ART_INK)))
+            .shadow(12.0, 30.0, accent.alpha(0.32))
+            .child(icon(&icons::REFRESH, 18.0).color(hex(ART_INK)))
             .child(text("启动中…").font(T_CTA).color(hex(ART_INK)))
     } else if running {
         let stop_id = id.clone();
@@ -406,11 +468,10 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Pointer)
             .fill(a(0x081410, 0.68))
             .border(1.0, a(ART_OK, 0.38))
-            .shadow(10.0, 30.0, black(0.30))
             .hover_fill(a(0x0a1410, 0.80))
             .hover_border(a(ART_OK, 0.58))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.stop_app(&stop_id))
-            .child(icon(&icons::STOP, 20.0).color(hex(ART_OK_SOFT)))
+            .child(icon(&icons::STOP, 18.0).color(hex(ART_OK_SOFT)))
             .child(text("结束运行").font(T_CTA).color(hex(ART_OK_SOFT)))
     } else if let Some(u) = &update {
         let wid = u.winget_id.clone();
@@ -423,11 +484,11 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Pointer)
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(14.0, 36.0, accent.alpha(0.36))
+            .shadow(12.0, 30.0, accent.alpha(0.32))
             .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.start_update(&wid))
-            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(ART_INK)))
+            .child(icon(&icons::DOWNLOAD, 18.0).color(hex(ART_INK)))
             .child(text("更新").font(T_CTA).color(hex(ART_INK)))
             .child(
                 text(format!("v{available} · winget"))
@@ -444,11 +505,11 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Pointer)
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(14.0, 36.0, accent.alpha(0.36))
+            .shadow(12.0, 30.0, accent.alpha(0.32))
             .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.launch(&launch_id))
-            .child(icon(&icons::PLAY, 20.0).color(hex(ART_INK)))
+            .child(icon(&icons::PLAY, 18.0).color(hex(ART_INK)))
             .child(text("启动").font(T_CTA).color(hex(ART_INK)))
     } else {
         cta_base()
@@ -456,31 +517,29 @@ pub fn hero(s: &AppState) -> El {
             .cursor(Cursor::Default)
             .fill(white(0.08))
             .border(1.0, white(0.10))
-            .child(icon(&icons::PLAY, 20.0).color(hex(ART_MUTED)))
+            .child(icon(&icons::PLAY, 18.0).color(hex(ART_MUTED)))
             .child(text("无启动入口").font(T_CTA).color(hex(ART_MUTED)))
     };
-    actions = actions.child(cta);
 
-    let foot = row()
+    let foot = col()
         .w_full()
-        .justify_between()
-        .items_end()
-        .gap(18.0)
+        .gap(10.0)
         .child(stats)
-        .child(actions);
+        .child(action_row)
+        .child(cta);
 
     let content = col()
         .w_full()
         .h_full()
         .min_h(0.0)
-        .pl(32.0)
-        .pr(32.0)
-        .pt(24.0)
-        .pb(26.0)
-        .gap(14.0)
-        .justify_between()
+        .pl(24.0)
+        .pr(24.0)
+        .pt(22.0)
+        .pb(22.0)
+        .gap(10.0)
         .child(head)
         .child(main)
+        .child(spacer())
         .child(foot);
 
     hero.child(content)

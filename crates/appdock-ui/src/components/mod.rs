@@ -14,6 +14,9 @@ use rune::{Cx, El, ScrollSpec, col, el, row};
 use crate::AppState;
 use crate::theme::{self, bg};
 
+/// 右侧站台大屏的宽度（含右边距）。
+pub const DETAIL_PANE_W: f32 = 444.0;
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // 主题：跟随系统时每帧读取 Rune 的 system_dark（系统切换深浅色会重新运行视图）。
     theme::set_dark(s.theme.is_dark(cx.system_dark()));
@@ -32,6 +35,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(sidebar::sidebar(s))
+                // 中屏：可滚动的软件库卡片墙
                 .child(
                     col()
                         .key("content-scroll")
@@ -47,12 +51,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                                 .w_full()
                                 .shrink_by(0.0)
                                 .pt(22.0)
-                                .px(26.0)
+                                .px(24.0)
                                 .pb(28.0)
-                                .gap(22.0)
-                                .child(hero::hero(s))
                                 .child(library::library(s)),
                         ),
+                )
+                // 右屏：当前选中软件的大屏详情面板
+                .child(
+                    col()
+                        .key("detail-pane")
+                        .w(DETAIL_PANE_W)
+                        .h_full()
+                        .min_h(0.0)
+                        .shrink_by(0.0)
+                        .pt(20.0)
+                        .pr(20.0)
+                        .pb(20.0)
+                        .child(hero::hero(s)),
                 ),
         );
 

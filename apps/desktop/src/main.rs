@@ -84,6 +84,20 @@ fn scene_uninstall(s: &mut AppState) {
     }
 }
 
+fn scene_hero_update(s: &mut AppState) {
+    s.dock.prime_blocking();
+    let id = s
+        .dock
+        .items
+        .iter()
+        .filter(|a| s.dock.update_for_app(&a.id).is_some())
+        .max_by_key(|a| a.name.chars().count())
+        .map(|a| a.id.clone());
+    if let Some(id) = id {
+        s.dock.select(&id);
+    }
+}
+
 fn scene_toast(s: &mut AppState) {
     s.dock.prime_blocking();
     let n = s.dock.active_count();
@@ -117,6 +131,7 @@ fn main() {
             ("drawer", scene_drawer),
             ("search", scene_search),
             ("uninstall", scene_uninstall),
+            ("hero-update", scene_hero_update),
             ("toast", scene_toast),
         ],
         poll: Some(poll),
