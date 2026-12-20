@@ -1,0 +1,103 @@
+# AppDock
+
+**像二游启动器一样的 PC 软件站台** —— 用 Rust + [Rune](https://github.com/anomalyco/rune) 写的原生 GPU 渲染桌面客户端。
+
+> 早期原型：目前使用 14 个示例应用的模拟数据，用来验证界面、交互与客户端架构；真实的本地扫描 / 启动 / 更新 / 卸载还没接入（见 [Roadmap](#roadmap)）。
+
+![AppDock 首页](assets/screenshots/home.png)
+
+| 有可用更新 | 更新中心 |
+| --- | --- |
+| ![有可用更新](assets/screenshots/update.png) | ![更新中心](assets/screenshots/update-center.png) |
+
+## 特性
+
+- **站台式 Hero**：当前选中应用的大幅主视觉，随应用切换强调色；每个应用拥有独立的程序化封面（渐变、光环、网格、黑胶、音频条、积木等 14 套图案，纯 Rune 绘制，不依赖位图）。
+- **软件库卡片墙**：分类计数、可更新 / 运行中筛选、搜索、卡片状态徽标与快捷操作。
+- **启动器式主按钮**：`启动` → `启动中…` → `运行中 / 结束运行`；有更新时变为 `更新`（并带进度填充），同时提供 `直接启动`。
+- **更新中心抽屉**：单个更新 / 全部更新 / 检查更新、实时进度条、本次已更新记录、空状态。
+- **卸载确认弹窗**：演示移除示例条目、自动重选下一个软件并刷新统计。
+- **细节**：Toast 通知、`Ctrl+K` 聚焦搜索、`Esc` 关闭弹窗 / 抽屉、扫描与检查更新的计时反馈、hover / press 视觉反馈。
+- **面向 Agent 的自检**：内置 8 个无头场景（`--scene`），支持 `--snap` 截图、`--tree` 元素树、`--script` 脚本回放。
+
+## 技术栈与架构
+
+- **UI 框架**：[Rune](https://github.com/anomalyco/rune)（`anomalyco/rune`，钉在 `dev` 的固定 rev），Rust 1.99.1。
+- **客户端思路**：借鉴 OpenCode 最新客户端（Rune）——原生 Rust、无 Electron / DOM / 启动期 Chromium，同一套组件代码为以后编译到 `wasm32` / WebGPU 网页版留好余地。
+- **组件式分层**：组件是普通的 Rust 函数 `fn(&AppState, ...) -> El`，不持有本地状态；状态统一在 `AppState`（领域状态 `Dock` + 搜索框 `TextEdit`），事件只做状态变更，Rune 负责重算视图与保留 key 状态。
+
+```
+appdock/
+├─ apps/desktop/              # 薄壳：AppSpec + poll（计时器/更新进度）+ on_key + 无头场景
+├─ crates/
+│  ├─ appdock-core/           # 领域层（不依赖 Rune）
+│  │  ├─ data.rs              # 示例软件目录、色板、分类、封面配置
+│  │  └─ dock.rs              # Dock 状态、动作、tick()、单元测试
+│  └─ appdock-ui/             # 组件层
+│     ├─ theme.rs             # 颜色 / 字号 / 字重 token
+│     ├─ icons.rs             # SVG 图标目录（Rune 静态 Icon）
+│     ├─ art.rs               # 程序化封面与图标块
+│     └─ components/
+│        ├─ topbar.rs         # 品牌、导航、搜索、扫描、通知、头像
+│        ├─ sidebar.rs        # 分类、筛选、存储占用、扫描状态
+│        ├─ hero.rs           # 站台式主视觉与主操作
+│        ├─ library.rs        # 软件库标题、卡片网格、空状态
+│        ├─ drawer.rs         # 更新中心抽屉
+│        ├─ modal.rs          # 卸载确认弹窗
+│        ├─ toasts.rs         # 右下角 Toast
+│        ├─ common.rs         # 公共小组件
+│        └─ mod.rs            # 根视图组合
+├─ design/mockup.html         # 最初的网页设计稿（本地 HTML 原型）
+├─ scripts/dev.ps1            # Windows 本机构建辅助（自动定位 MSVC / SDK 库）
+└─ Cargo.toml                 # workspace
+```
+
+## 快速开始
+
+要求：Windows 10/11 x64（Linux / macOS 理论可用但未验证）、Visual Studio 2022 的 C++ 生成工具与 Windows SDK，Rust 版本会由 `rust-toolchain.toml` 自动选定为 `1.99.1`。
+
+```powershell
+# 运行桌面客户端
+cargo run -p appdock-desktop
+
+# 运行核心层单元测试
+cargo test -p appdock-core
+```
+
+如果命令行找不到 `link.exe`（常见于没有安装 Windows SDK 的机器），可以用仓库自带脚本，它会自动定位 MSVC 和 SDK 库：
+
+```powershell
+.\scripts\dev.ps1 run -p appdock-desktop
+.\scripts\dev.ps1 test -p appdock-core
+.\scripts\dev.ps1 build -p appdock-desktop
+```
+
+若本机确实缺 Windows SDK，脚本会回退读取 `%USERPROFILE%\.appdock\winsdk`（从 NuGet 包 `Microsoft.Windows.SDK.CPP.x64` 解压出的 `ucrt` / `um` 库目录）；安装了 Visual Studio 的 Windows SDK 组件后即可直接使用 `cargo`。
+
+### 无头快照与场景
+
+```powershell
+cargo run -p appdock-desktop -- --scene update --snap target/update.png --size 1440x900
+cargo run -p appdock-desktop -- --scene drawer --snap target/drawer.png --size 1440x900
+```
+
+可用场景：`update`、`updating`、`running`、`drawer`、`all-updated`、`uninstall`、`search`、`toast`。也支持 `--tree target/tree.json` 导出元素树、`--script` 回放点击脚本（`tap` 事件可按元素 key 定位）。
+
+## 当前状态与边界
+
+- 所有软件名称、版本、路径、更新大小与更新日志都是示例数据；`启动`、`更新`、`卸载`、`扫描` 都是纯前端模拟，不会真实影响系统。
+- 更新进度、扫描、启动、检查更新与 Toast 过期由 `poll` 内的时钟推进（无头模式下是虚拟时钟）。
+- 尚无本地服务、真实图标提取或持久化设置。
+
+## Roadmap
+
+- [ ] 本地后台服务（对齐 OpenCode 的共享服务思路）：扫描开始菜单 / 注册表 / Store / winget，提供 HTTP + SSE/WS 事件流与 `service.json` 发现
+- [ ] 真实启动、卸载、检查更新（winget）与安装路径打开
+- [ ] 真实应用图标提取、本地封面缓存、收藏与自定义分组
+- [ ] `apps/web`：同一套核心编译到 `wasm32` / WebGPU
+- [ ] 托盘、单实例、开机自启与自动更新
+- [ ] 插件 / provider：封面来源、更新来源
+
+## License
+
+[MIT](LICENSE)

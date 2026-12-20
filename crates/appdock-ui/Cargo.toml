@@ -1,0 +1,12 @@
+[package]
+name = "appdock-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+appdock-core.workspace = true
+rune.workspace = true
+
+[lints]
+workspace = true

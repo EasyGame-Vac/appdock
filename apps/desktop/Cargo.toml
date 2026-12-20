@@ -1,0 +1,13 @@
+[package]
+name = "appdock-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+appdock-core.workspace = true
+appdock-ui.workspace = true
+rune.workspace = true
+
+[lints]
+workspace = true

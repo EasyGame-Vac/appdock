@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["apps/desktop", "crates/appdock-core", "crates/appdock-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+appdock-core = { path = "crates/appdock-core" }
+appdock-ui = { path = "crates/appdock-ui" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381af0bb019e2b6d19f865", default-features = false, features = [
+    "a11y-tree",
+    "animated",
+    "cpu-boot",
+    "desktop-shell",
+    "devtools",
+    "embedded-fonts",
+    "icons",
+    "json",
+    "layer-effects",
+    "partial-damage",
+    "png",
+    "retained-paint",
+    "svg",
+    "svg-raster",
+    "text-edit",
+    "text-full",
+    "tooling",
+    "uber-shaders",
+    "wgsl-compiler",
+] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
