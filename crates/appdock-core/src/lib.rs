@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod data;
 pub mod dock;
+pub mod running;
 pub mod scan;
 pub mod winget;
 
@@ -12,5 +13,5 @@ pub use data::{
     AppItem, AppSource, CATEGORIES, Category, IconImage, Launch, Palette, Pattern, category_color,
     category_label, fmt_mb, format_size_mb,
 };
-pub use dock::{Dock, PAGE_SIZE, RunningProc, Scope, Toast, ToastIcon, ToastKind, UpdatedEntry};
+pub use dock::{Dock, PAGE_SIZE, Scope, Toast, ToastIcon, ToastKind, UpdatedEntry};
 pub use winget::UpdateInfo;

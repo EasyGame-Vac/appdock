@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+appdock-procs.workspace = true
 unicode-width = "0.2"
 
 [target.'cfg(windows)'.dependencies]

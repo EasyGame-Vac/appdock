@@ -4,7 +4,7 @@
 //! 本机扫描、winget 更新检查/升级、卸载都在后台线程执行，通过 channel 回到
 //! [`Dock::tick`] 里统一更新状态；UI 线程不做阻塞 IO。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::process::Child;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -12,6 +12,7 @@ use std::thread;
 
 use crate::actions::{self, Launched};
 use crate::data::{AppItem, AppSource, category_label, format_size_mb};
+use crate::running::{self, RUNNING_POLL_SECS, RunningMatcher};
 use crate::scan;
 use crate::winget::{self, UpdateInfo};
 
@@ -66,13 +67,6 @@ pub struct UpdatedEntry {
     pub latest: String,
 }
 
-/// 由 AppDock 直接启动并仍在运行的进程。
-pub struct RunningProc {
-    pub id: String,
-    pub pid: u32,
-    child: Child,
-}
-
 enum WorkerMsg {
     Scan(Result<Vec<AppItem>, String>),
     Uninstall {
@@ -88,6 +82,12 @@ enum WorkerMsg {
         version: String,
         result: Result<(), String>,
     },
+    Running(HashMap<String, Vec<u32>>),
+    Stopped {
+        name: String,
+        killed: usize,
+        error: Option<String>,
+    },
 }
 
 pub struct Dock {
@@ -96,7 +96,12 @@ pub struct Dock {
     pub scope: Scope,
     pub query: String,
     pub page: usize,
-    pub running: Vec<RunningProc>,
+    /// 当前检测到正在运行的软件：app_id -> 进程 PID 列表（由后台进程轮询更新）。
+    pub running: HashMap<String, Vec<u32>>,
+    running_scanning: bool,
+    rescan_running: bool,
+    next_running_scan: f64,
+    matcher: Arc<RunningMatcher>,
     pub launching: Option<String>,
     launch_child: Option<Child>,
     launch_done_at: f64,
@@ -157,6 +162,7 @@ impl Dock {
         let (tx, rx) = channel();
         let mut dock = Self::blank(tx, rx);
         dock.set_items(items);
+        dock.next_running_scan = f64::INFINITY;
         dock
     }
 
@@ -167,7 +173,11 @@ impl Dock {
             scope: Scope::Category("all"),
             query: String::new(),
             page: 0,
-            running: Vec::new(),
+            running: HashMap::new(),
+            running_scanning: false,
+            rescan_running: false,
+            next_running_scan: 0.0,
+            matcher: Arc::new(RunningMatcher::default()),
             launching: None,
             launch_child: None,
             launch_done_at: 0.0,
@@ -213,7 +223,7 @@ impl Dock {
     }
 
     pub fn is_running(&self, id: &str) -> bool {
-        self.running.iter().any(|r| r.id == id)
+        self.running.get(id).is_some_and(|pids| !pids.is_empty())
     }
 
     pub fn is_uninstalling(&self, id: &str) -> bool {
@@ -370,10 +380,7 @@ impl Dock {
     }
 
     pub fn running_count(&self) -> usize {
-        self.running
-            .iter()
-            .filter(|r| self.items.iter().any(|a| a.id == r.id))
-            .count()
+        self.items.iter().filter(|a| self.is_running(&a.id)).count()
     }
 
     pub fn total_size_mb(&self) -> u64 {
@@ -574,6 +581,7 @@ impl Dock {
     fn set_items(&mut self, items: Vec<AppItem>) {
         self.items = items;
         self.last_error = None;
+        self.matcher = Arc::new(RunningMatcher::build(&self.items));
         if !self.items.iter().any(|a| a.id == self.selected) {
             self.selected = self.default_selection();
         }
@@ -589,7 +597,7 @@ impl Dock {
             self.launch_child = None;
         }
         self.running
-            .retain(|r| self.items.iter().any(|a| a.id == r.id));
+            .retain(|id, _| self.items.iter().any(|a| a.id == *id));
         let mut updates = std::mem::take(&mut self.updates);
         winget::assign_app_ids(&self.items, &mut updates);
         self.updates = updates;
@@ -628,6 +636,8 @@ impl Dock {
                 }
             }
         }
+        // 无头场景不自动轮询真实进程，保证快照可复现
+        self.next_running_scan = f64::INFINITY;
     }
 
     /* ---------------- 启动 / 结束运行 ---------------- */
@@ -657,6 +667,7 @@ impl Dock {
             }
             Ok(Launched::Detached) => {
                 self.push_toast(ToastKind::Ok, ToastIcon::Play, format!("已启动 {name}"));
+                self.request_running_rescan();
             }
             Err(e) => {
                 self.push_toast(
@@ -668,34 +679,96 @@ impl Dock {
         }
     }
 
+    /// 结束该软件当前所有被检测到的进程（不论是否由 AppDock 启动），在后台线程执行避免卡界面。
     pub fn stop_app(&mut self, id: &str) {
-        let Some(pos) = self.running.iter().position(|r| r.id == id) else {
+        let Some(pids) = self.running.get(id).cloned() else {
             return;
         };
-        let mut proc = self.running.remove(pos);
+        if pids.is_empty() {
+            return;
+        }
         let name = self.app(id).map(|a| a.name.clone()).unwrap_or_default();
-        match actions::kill_process_tree(proc.pid) {
-            Ok(()) => {
-                drop(proc.child);
-                if !name.is_empty() {
-                    self.push_toast(ToastKind::Info, ToastIcon::Stop, format!("已结束 {name}"));
+        // 立刻从运行中列表移除，避免重复点击；结果由后台线程回报并重新扫描确认
+        self.running.remove(id);
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let mut killed = 0usize;
+            let mut last_err: Option<String> = None;
+            for pid in &pids {
+                match actions::kill_process_tree(*pid) {
+                    Ok(()) => killed += 1,
+                    Err(e) => last_err = Some(e),
                 }
             }
-            Err(e) => {
-                if matches!(proc.child.try_wait(), Ok(Some(_))) {
-                    if !name.is_empty() {
-                        self.push_toast(ToastKind::Info, ToastIcon::Stop, format!("{name} 已结束"));
-                    }
-                } else {
-                    self.running.push(proc);
-                    self.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Stop,
-                        format!("结束进程失败：{e}"),
-                    );
-                }
+            let error = if killed == 0 { last_err } else { None };
+            let _ = tx.send(WorkerMsg::Stopped {
+                name,
+                killed,
+                error,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn handle_stopped(&mut self, name: String, killed: usize, error: Option<String>) -> bool {
+        if !name.is_empty() {
+            if killed > 0 || error.is_none() {
+                self.push_toast(ToastKind::Info, ToastIcon::Stop, format!("已结束 {name}"));
+            } else if let Some(err) = error {
+                self.push_toast(
+                    ToastKind::Warn,
+                    ToastIcon::Stop,
+                    format!("结束 {name} 失败：{err}"),
+                );
             }
         }
+        self.request_running_rescan();
+        true
+    }
+
+    fn request_running_rescan(&mut self) {
+        if !self.next_running_scan.is_finite() {
+            return;
+        }
+        self.next_running_scan = 0.0;
+        if self.running_scanning {
+            self.rescan_running = true;
+        }
+    }
+
+    fn start_running_scan(&mut self) {
+        if self.running_scanning || self.items.is_empty() {
+            return;
+        }
+        self.running_scanning = true;
+        let matcher = self.matcher.clone();
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = running::scan_running(&matcher);
+            let _ = tx.send(WorkerMsg::Running(result));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn handle_running(&mut self, result: HashMap<String, Vec<u32>>) -> bool {
+        self.running_scanning = false;
+        if self.rescan_running {
+            self.rescan_running = false;
+            self.next_running_scan = 0.0;
+        }
+        let filtered: HashMap<String, Vec<u32>> = result
+            .into_iter()
+            .filter(|(id, pids)| !pids.is_empty() && self.items.iter().any(|a| a.id == *id))
+            .collect();
+        let changed = filtered != self.running;
+        self.running = filtered;
+        changed
     }
 
     /// 主按钮：更新 > 结束运行 > 启动；无入口时给出明确提示。
@@ -706,15 +779,15 @@ impl Dock {
         if self.is_uninstalling(&id) || self.is_app_upgrading(&id) {
             return;
         }
+        if self.is_running(&id) {
+            self.stop_app(&id);
+            return;
+        }
         if let Some(u) = self.update_for_app(&id) {
             let wid = u.winget_id.clone();
             if !self.is_queued(&wid) {
                 self.start_update(&wid);
             }
-            return;
-        }
-        if self.is_running(&id) {
-            self.stop_app(&id);
             return;
         }
         if self.app(&id).is_some_and(|a| a.can_launch()) {
@@ -1026,6 +1099,7 @@ impl Dock {
                 let n = items.len();
                 self.set_items(items);
                 self.last_scan_at = Some(self.clock);
+                self.request_running_rescan();
                 if notice {
                     self.push_toast(
                         ToastKind::Ok,
@@ -1109,6 +1183,7 @@ impl Dock {
                 let still_installed = items.iter().any(|a| a.id == id || a.name == name);
                 self.set_items(items);
                 self.last_scan_at = Some(self.clock);
+                self.request_running_rescan();
                 if still_installed {
                     match run {
                         Err(e) => self.push_toast(
@@ -1163,9 +1238,8 @@ impl Dock {
         if self.active_update.is_some() {
             consider(1.0 / 60.0);
         }
-        if !self.running.is_empty() {
-            // 定期检查由 AppDock 启动的进程是否已自行退出
-            consider(0.25);
+        if !self.items.is_empty() && self.next_running_scan.is_finite() {
+            consider(self.next_running_scan - self.clock);
         }
         wait
     }
@@ -1209,38 +1283,43 @@ impl Dock {
                     changed = true;
                     changed |= self.handle_upgrade(winget_id, name, version, result);
                 }
+                Ok(WorkerMsg::Running(r)) => {
+                    if self.handle_running(r) {
+                        changed = true;
+                    }
+                }
+                Ok(WorkerMsg::Stopped {
+                    name,
+                    killed,
+                    error,
+                }) => {
+                    changed = true;
+                    changed |= self.handle_stopped(name, killed, error);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
         }
 
-        // 启动动画完成 → 进入运行中
+        // 启动动画完成：真实进程状态交给后台轮询确认
         if self.launching.is_some() && now >= self.launch_done_at {
             let id = self.launching.take().unwrap_or_default();
-            let child = self.launch_child.take();
-            if let Some(child) = child
-                && let Some(name) = self.app(&id).map(|a| a.name.clone())
-            {
-                self.running.push(RunningProc {
-                    id,
-                    pid: child.id(),
-                    child,
-                });
+            self.launch_child.take();
+            if let Some(name) = self.app(&id).map(|a| a.name.clone()) {
                 self.push_toast(ToastKind::Ok, ToastIcon::Play, format!("已启动 {name}"));
                 changed = true;
+                self.request_running_rescan();
             }
         }
 
-        // 回收已自行退出的进程
-        let mut i = 0;
-        while i < self.running.len() {
-            match self.running[i].child.try_wait() {
-                Ok(Some(_)) => {
-                    self.running.remove(i);
-                    changed = true;
-                }
-                _ => i += 1,
-            }
+        // 定时扫描系统进程，更新「运行中」软件
+        if !self.items.is_empty()
+            && !self.running_scanning
+            && now >= self.next_running_scan
+            && self.next_running_scan.is_finite()
+        {
+            self.next_running_scan = now + RUNNING_POLL_SECS;
+            self.start_running_scan();
         }
 
         // 更新动画（CTA / 抽屉进度条）
@@ -1419,6 +1498,31 @@ mod tests {
         d.toggle_filter(Scope::Updates);
         assert_eq!(d.visible_total(), 1);
         assert!(d.library_sub(1).contains("更新中心共 2 项"));
+    }
+
+    #[test]
+    fn running_results_mark_apps_and_filter_scope() {
+        let a = test_item("reg-a", "Alpha", "system");
+        let b = test_item("reg-b", "Beta", "system");
+        let mut d = Dock::with_items(vec![a, b]);
+        let mut map = HashMap::new();
+        map.insert("reg-a".to_string(), vec![111u32, 112]);
+        map.insert("ghost".to_string(), vec![222u32]);
+        d.tx.send(WorkerMsg::Running(map)).unwrap();
+        assert!(d.tick(0.1));
+        assert!(d.is_running("reg-a"));
+        assert!(!d.is_running("reg-b"));
+        assert!(!d.is_running("ghost"));
+        assert_eq!(d.running_count(), 1);
+        d.toggle_filter(Scope::Running);
+        assert_eq!(d.visible_total(), 1);
+        assert_eq!(d.visible_items()[0].id, "reg-a");
+
+        // 进程退出后更新为空
+        d.tx.send(WorkerMsg::Running(HashMap::new())).unwrap();
+        assert!(d.tick(0.2));
+        assert_eq!(d.running_count(), 0);
+        assert_eq!(d.visible_total(), 0);
     }
 
     #[test]
