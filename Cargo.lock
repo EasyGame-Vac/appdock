@@ -6,6 +6,7 @@ version = 4
 name = "appdock-core"
 version = "0.1.0"
 dependencies = [
+ "appdock-icons",
  "serde_json",
  "unicode-width",
  "winreg",
@@ -18,6 +19,13 @@ dependencies = [
  "appdock-core",
  "appdock-ui",
  "rune",
+]
+
+[[package]]
+name = "appdock-icons"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

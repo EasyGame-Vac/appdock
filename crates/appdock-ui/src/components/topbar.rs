@@ -4,7 +4,7 @@ use appdock_core::{ToastIcon, ToastKind};
 use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer, text, text_input};
 
 use crate::AppState;
-use crate::components::common::selected_accent;
+use crate::components::common::{accent_ink, selected_accent};
 use crate::icons;
 use crate::theme::*;
 
@@ -40,8 +40,8 @@ pub fn topbar(s: &AppState) -> El {
         .child(
             col()
                 .gap(3.0)
-                .child(text("AppDock").font(T_BRAND).color(hex(TEXT)))
-                .child(text("软件站台").font(T_BRAND_SUB).color(hex(MUTED))),
+                .child(text("AppDock").font(T_BRAND).color(foreground()))
+                .child(text("软件站台").font(T_BRAND_SUB).color(muted())),
         )
         .child(
             el().h(20.0)
@@ -50,7 +50,7 @@ pub fn topbar(s: &AppState) -> El {
                 .fill(accent.alpha(0.12))
                 .border(1.0, accent.alpha(0.28))
                 .center()
-                .child(text("本机").font(T_DEMO).color(accent)),
+                .child(text("本机").font(T_DEMO).color(accent_ink(accent))),
         );
 
     /* ---------- 主导航 ---------- */
@@ -65,16 +65,16 @@ pub fn topbar(s: &AppState) -> El {
         .radius(17.0)
         .center()
         .fill(if library_active {
-            white(0.10)
+            overlay(0.10)
         } else {
             Color::TRANSPARENT
         })
-        .hover_fill(white(0.08))
+        .hover_fill(overlay(0.08))
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
         .child(text("软件库").font(T_NAV).color(if library_active {
-            hex(TEXT)
+            foreground()
         } else {
-            hex(TEXT_2)
+            text2()
         }));
 
     let mut updates_tab = el()
@@ -91,14 +91,14 @@ pub fn topbar(s: &AppState) -> El {
         .fill(if library_active {
             Color::TRANSPARENT
         } else {
-            white(0.10)
+            overlay(0.10)
         })
-        .hover_fill(white(0.08))
+        .hover_fill(overlay(0.08))
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.toggle_drawer())
         .child(text("更新中心").font(T_NAV).color(if library_active {
-            hex(TEXT_2)
+            text2()
         } else {
-            hex(TEXT)
+            foreground()
         }));
     if updates > 0 {
         updates_tab = updates_tab.child(
@@ -106,14 +106,10 @@ pub fn topbar(s: &AppState) -> El {
                 .min_w(19.0)
                 .px(6.0)
                 .radius(10.0)
-                .fill(a(WARN, 0.16))
-                .border(1.0, a(WARN, 0.24))
+                .fill(warn_a(0.16))
+                .border(1.0, warn_a(0.24))
                 .center()
-                .child(
-                    text(updates.to_string())
-                        .font(T_BADGE)
-                        .color(hex(WARN_SOFT)),
-                ),
+                .child(text(updates.to_string()).font(T_BADGE).color(warn_soft())),
         );
     }
 
@@ -122,8 +118,8 @@ pub fn topbar(s: &AppState) -> El {
         .gap(4.0)
         .padding(4.0)
         .radius(21.0)
-        .fill(white(0.035))
-        .border(1.0, white(0.05))
+        .fill(overlay(0.035))
+        .border(1.0, overlay(0.05))
         .child(library_tab)
         .child(updates_tab);
 
@@ -135,15 +131,15 @@ pub fn topbar(s: &AppState) -> El {
         .gap(8.0)
         .items_center()
         .radius(19.0)
-        .fill(white(0.05))
-        .border(1.0, white(0.08))
-        .child(icon(&icons::SEARCH, 15.0).color(hex(MUTED)))
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.08))
+        .child(icon(&icons::SEARCH, 15.0).color(muted()))
         .child(
             text_input(&s.search, T_SEARCH)
                 .key("search")
                 .label("搜索软件")
-                .placeholder("搜索软件、发布者或目录", hex(MUTED))
-                .color(hex(TEXT))
+                .placeholder("搜索软件、发布者或目录", muted())
+                .color(foreground())
                 .px(0.0)
                 .grow(1.0)
                 .shrink()
@@ -166,23 +162,23 @@ pub fn topbar(s: &AppState) -> El {
                 .cursor(Cursor::Pointer)
                 .size(20.0, 20.0)
                 .radius(10.0)
-                .fill(white(0.10))
+                .fill(overlay(0.10))
                 .center()
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
                     s.search.replace_text("");
                     s.dock.set_query(String::new());
                 })
-                .child(icon(&icons::CLOSE, 11.0).color(hex(TEXT_2))),
+                .child(icon(&icons::CLOSE, 11.0).color(text2())),
         );
     } else {
         search_row = search_row.child(
             el().h(21.0)
                 .px(6.0)
                 .radius(6.0)
-                .fill(white(0.05))
-                .border(1.0, white(0.10))
+                .fill(overlay(0.05))
+                .border(1.0, overlay(0.10))
                 .center()
-                .child(text("Ctrl K").font(T_KBD).color(hex(MUTED))),
+                .child(text("Ctrl K").font(T_KBD).color(muted())),
         );
     }
 
@@ -201,26 +197,30 @@ pub fn topbar(s: &AppState) -> El {
         .fill(if scanning {
             accent.alpha(0.08)
         } else {
-            white(0.06)
+            overlay(0.06)
         })
         .border(
             1.0,
             if scanning {
                 accent.alpha(0.35)
             } else {
-                white(0.08)
+                overlay(0.08)
             },
         )
         .hover_fill(if scanning {
             accent.alpha(0.10)
         } else {
-            white(0.10)
+            overlay(0.10)
         })
         .on_press(|s: &mut AppState, tx: &mut Tx| {
             tx.instant();
             s.dock.scan();
         })
-        .child(icon(&icons::REFRESH, 15.0).color(if scanning { accent } else { hex(TEXT_2) }))
+        .child(icon(&icons::REFRESH, 15.0).color(if scanning {
+            accent_ink(accent)
+        } else {
+            text2()
+        }))
         .child(
             text(if scanning {
                 "扫描中…"
@@ -228,7 +228,11 @@ pub fn topbar(s: &AppState) -> El {
                 "扫描软件"
             })
             .font(T_BTN)
-            .color(if scanning { accent } else { hex(TEXT) }),
+            .color(if scanning {
+                accent_ink(accent)
+            } else {
+                foreground()
+            }),
         );
 
     /* ---------- 通知按钮 ---------- */
@@ -241,9 +245,9 @@ pub fn topbar(s: &AppState) -> El {
         .cursor(Cursor::Pointer)
         .size(38.0, 38.0)
         .radius(19.0)
-        .fill(white(0.05))
-        .border(1.0, white(0.08))
-        .hover_fill(white(0.10))
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.08))
+        .hover_fill(overlay(0.10))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             if s.dock.updates_count() > 0 {
@@ -259,9 +263,9 @@ pub fn topbar(s: &AppState) -> El {
                     .push_toast(ToastKind::Info, ToastIcon::Info, "所有软件都是最新版本");
             }
         })
-        .child(icon(&icons::BELL, 17.0).color(hex(TEXT_2)));
+        .child(icon(&icons::BELL, 17.0).color(text2()));
     if updates > 0 {
-        bell = bell.child(el().size(7.0, 7.0).radius(3.5).fill(hex(WARN)).pin(
+        bell = bell.child(el().size(7.0, 7.0).radius(3.5).fill(warn()).pin(
             None,
             Some(9.0),
             Some(9.0),
@@ -269,13 +273,51 @@ pub fn topbar(s: &AppState) -> El {
         ));
     }
 
+    /* ---------- 主题切换 ---------- */
+    let mode = s.theme;
+    let mode_active = mode != crate::ThemeMode::System;
+    let theme_btn = el()
+        .key("theme-btn")
+        .role("button")
+        .label(format!("主题：{}，点击切换", mode.label()))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(38.0, 38.0)
+        .radius(19.0)
+        .fill(if mode_active {
+            accent.alpha(0.12)
+        } else {
+            overlay(0.05)
+        })
+        .border(
+            1.0,
+            if mode_active {
+                accent.alpha(0.28)
+            } else {
+                overlay(0.08)
+            },
+        )
+        .hover_fill(overlay(0.10))
+        .center()
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            let next = s.theme.cycle();
+            s.theme = next;
+            tx.set_color_scheme(next.color_scheme());
+        })
+        .child(icon(mode.icon(), 17.0).color(if mode_active {
+            accent_ink(accent)
+        } else {
+            text2()
+        }));
+
     let avatar = el()
         .size(36.0, 36.0)
         .radius(18.0)
         .fill(accent)
         .linear_gradient(2.3, [(0.0, accent), (1.0, accent2)])
         .center()
-        .child(text("W").font(T_AVATAR).color(hex(INK)));
+        .child(text("W").font(T_AVATAR).color(ink()));
 
     row()
         .key("topbar")
@@ -284,8 +326,8 @@ pub fn topbar(s: &AppState) -> El {
         .px(22.0)
         .gap(24.0)
         .items_center()
-        .fill(a(TOPBAR, 0.95))
-        .border_sides([0.0, 0.0, 1.0, 0.0], white(0.08))
+        .fill(topbar_bg())
+        .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08))
         .child(brand)
         .child(nav)
         .child(spacer())
@@ -296,6 +338,7 @@ pub fn topbar(s: &AppState) -> El {
                 .child(search_row)
                 .child(scan_btn)
                 .child(bell)
+                .child(theme_btn)
                 .child(avatar),
         )
 }

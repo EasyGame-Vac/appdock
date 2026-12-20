@@ -12,10 +12,13 @@ pub mod topbar;
 use rune::{Cx, El, ScrollSpec, col, el, row};
 
 use crate::AppState;
-use crate::theme::{BG, hex};
+use crate::theme::{self, bg};
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    let mut root = el().key("app").w_full().h_full().fill(hex(BG));
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // 主题：跟随系统时每帧读取 Rune 的 system_dark（系统切换深浅色会重新运行视图）。
+    theme::set_dark(s.theme.is_dark(cx.system_dark()));
+
+    let mut root = el().key("app").w_full().h_full().fill(bg());
 
     let main = col()
         .w_full()
@@ -30,7 +33,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .min_h(0.0)
                 .child(sidebar::sidebar(s))
                 .child(
-                    el().key("content-scroll")
+                    col()
+                        .key("content-scroll")
                         .grow(1.0)
                         .min_w(0.0)
                         .min_h(0.0)
@@ -41,6 +45,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                             col()
                                 .key("content")
                                 .w_full()
+                                .shrink_by(0.0)
                                 .pt(22.0)
                                 .px(26.0)
                                 .pb(28.0)

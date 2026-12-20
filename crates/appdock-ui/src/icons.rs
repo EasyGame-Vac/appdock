@@ -48,6 +48,21 @@ line_icon!(
     r##"<path d="M20 11.5A8 8 0 0 0 5.7 7M4.5 4.5V8h3.5M4 12.5A8 8 0 0 0 18.3 17M19.5 19.5V16H16"/>"##
 );
 line_icon!(
+    SUN,
+    "sun",
+    r##"<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.2M12 19v2.2M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M2.8 12H5M19 12h2.2M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/>"##
+);
+line_icon!(
+    MOON,
+    "moon",
+    r##"<path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z"/>"##
+);
+line_icon!(
+    MONITOR,
+    "monitor",
+    r##"<rect x="3.5" y="4.5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16v4"/>"##
+);
+line_icon!(
     BELL,
     "bell",
     r##"<path d="M6.2 16.5V11a5.8 5.8 0 0 1 11.6 0v5.5l1.6 2H4.6l1.6-2z"/><path d="M10 20.5h4"/>"##

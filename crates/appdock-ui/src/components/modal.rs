@@ -21,12 +21,12 @@ pub fn uninstall_modal(s: &AppState) -> El {
         .grow(1.0)
         .h(42.0)
         .radius(21.0)
-        .fill(white(0.06))
-        .border(1.0, white(0.08))
-        .hover_fill(white(0.10))
+        .fill(overlay(0.06))
+        .border(1.0, overlay(0.08))
+        .hover_fill(overlay(0.10))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_modal())
-        .child(text("取消").font(T_BTN).color(hex(TEXT)));
+        .child(text("取消").font(T_BTN).color(foreground()));
 
     let confirm = el()
         .key("modal-confirm")
@@ -39,7 +39,7 @@ pub fn uninstall_modal(s: &AppState) -> El {
         .radius(21.0)
         .fill(hex(0xff6b7f))
         .linear_gradient(2.2, [(0.0, hex(0xff6b7f)), (1.0, hex(0xe13c58))])
-        .shadow(10.0, 26.0, a(DANGER, 0.26))
+        .shadow(10.0, 26.0, danger_a(0.26))
         .hover_brightness(1.07)
         .press_scale(0.985)
         .center()
@@ -65,29 +65,29 @@ pub fn uninstall_modal(s: &AppState) -> El {
         .gap(12.0)
         .items_center()
         .radius(24.0)
-        .fill(hex(0x121927))
+        .fill(modal_bg())
         .linear_gradient(
             std::f32::consts::PI,
-            [(0.0, hex(0x121927)), (1.0, hex(0x0b1019))],
+            [(0.0, modal_bg()), (1.0, modal_bg_deep())],
         )
-        .border(1.0, white(0.12))
+        .border(1.0, overlay(0.12))
         .shadow(20.0, 60.0, black(0.60))
         .modal_tx(true, AppState::close_modal)
         .on_escape(AppState::close_modal)
         .focus_return("hero-uninstall")
-        .child(app_icon_tile(app, 64.0, 18.0, 34.0))
+        .child(app_icon_tile(s, app, 64.0, 18.0, 34.0))
         .child(
             text(format!("卸载 {}？", app.name))
                 .key("modal-title")
                 .role("heading")
                 .level(2)
                 .font(T_MODAL_TITLE)
-                .color(hex(TEXT)),
+                .color(foreground()),
         )
         .child(
             text(body)
                 .font(T_MODAL_BODY)
-                .color(hex(TEXT_2))
+                .color(text2())
                 .align(Align::Center)
                 .wrap()
                 .max_w(340.0),
@@ -99,13 +99,13 @@ pub fn uninstall_modal(s: &AppState) -> El {
                 .py(10.0)
                 .gap(4.0)
                 .radius(10.0)
-                .fill(white(0.04))
-                .border(1.0, white(0.08))
+                .fill(overlay(0.04))
+                .border(1.0, overlay(0.08))
                 .items_center()
                 .child(
                     text("卸载程序由软件自身提供，可能弹出确认窗口或管理员权限提示（UAC）。如果取消，软件会保留在列表中。")
                         .font(T_MODAL_NOTE)
-                        .color(hex(MUTED))
+                        .color(muted())
                         .align(Align::Center)
                         .wrap()
                         .max_w(308.0),
@@ -122,7 +122,7 @@ pub fn uninstall_modal(s: &AppState) -> El {
 
     el().key("modal-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(a(0x020408, 0.68))
+        .fill(scrim(0.68))
         .center()
         .child(dialog)
 }

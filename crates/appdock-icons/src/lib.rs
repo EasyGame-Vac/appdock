@@ -1,0 +1,332 @@
+//! 从 Windows 可执行文件 / .ico 文件 / AppsFolder 应用条目提取真实图标（RGBA8）。
+//!
+//! 这是工作区里唯一允许 unsafe 的 crate：所有 Win32 FFI 都局限在这里，并通过安全的
+//! Rust 接口暴露给 `appdock-core` 与上层 UI。
+
+#![allow(unsafe_code)]
+
+/// 提取出的图标：直通 alpha 的 sRGB RGBA8，行优先，自上而下。
+#[derive(Clone, Debug)]
+pub struct RgbaIcon {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// 从 exe / dll / ico 文件里按资源索引提取指定尺寸的图标。
+#[cfg(windows)]
+pub fn extract_file_icon(path: &str, index: i32, size: u32) -> Option<RgbaIcon> {
+    win::extract_file_icon(path, index, size)
+}
+
+/// 通过 `shell:AppsFolder\<app_id>` 提取 Store / UWP 或 StartApps 条目的图标。
+#[cfg(windows)]
+pub fn extract_shell_app_icon(app_id: &str, size: u32) -> Option<RgbaIcon> {
+    win::extract_shell_app_icon(app_id, size)
+}
+
+#[cfg(not(windows))]
+pub fn extract_file_icon(_path: &str, _index: i32, _size: u32) -> Option<RgbaIcon> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn extract_shell_app_icon(_app_id: &str, _size: u32) -> Option<RgbaIcon> {
+    None
+}
+
+#[cfg(windows)]
+mod win {
+    use super::RgbaIcon;
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+        GetDIBits, GetObjectW, HBITMAP, HDC, ReleaseDC,
+    };
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGetFileInfoW,
+        SHGetImageList, SHParseDisplayName,
+    };
+    use windows_sys::core::GUID;
+
+    const SHIL_JUMBO: i32 = 4;
+    const ILD_TRANSPARENT: u32 = 1;
+    const IID_IIMAGELIST: GUID = GUID {
+        data1: 0x46EB_5926,
+        data2: 0x582E,
+        data3: 0x4017,
+        data4: [0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50],
+    };
+
+    /// `IImageList::GetIcon` 在 COM vtable 里的槽位（IUnknown 3 + 7 个方法后）。
+    const IMAGELIST_GET_ICON_SLOT: usize = 10;
+    const IMAGELIST_RELEASE_SLOT: usize = 2;
+
+    #[repr(C)]
+    struct IImageListVtbl {
+        slots: [usize; 11],
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn extract_file_icon(path: &str, index: i32, size: u32) -> Option<RgbaIcon> {
+        if path.trim().is_empty() || size == 0 || size > 512 {
+            return None;
+        }
+        let wide_path = wide(path);
+        let mut hicon: HICON = null_mut();
+        let mut icon_id: u32 = 0;
+        let count = unsafe {
+            PrivateExtractIconsW(
+                wide_path.as_ptr(),
+                index,
+                size as i32,
+                size as i32,
+                &mut hicon,
+                &mut icon_id,
+                1,
+                0,
+            )
+        };
+        if count == 0 || hicon.is_null() {
+            return None;
+        }
+        unsafe { hicon_to_rgba(hicon) }
+    }
+
+    pub fn extract_shell_app_icon(app_id: &str, _size: u32) -> Option<RgbaIcon> {
+        if app_id.trim().is_empty() {
+            return None;
+        }
+        let target = format!("shell:AppsFolder\\{app_id}");
+        let wide_target = wide(&target);
+        // 扫描线程没有初始化 COM；SHParseDisplayName / shell 图标提取需要 STA。
+        let com_hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) };
+        let com_ok = com_hr >= 0;
+        let result = unsafe { shell_app_icon_inner(&wide_target) };
+        if com_ok {
+            unsafe { CoUninitialize() };
+        }
+        result
+    }
+
+    unsafe fn shell_app_icon_inner(wide_target: &[u16]) -> Option<RgbaIcon> {
+        let mut pidl = null_mut();
+        let hr = unsafe {
+            SHParseDisplayName(wide_target.as_ptr(), null_mut(), &mut pidl, 0, null_mut())
+        };
+        if hr < 0 || pidl.is_null() {
+            return None;
+        }
+        // 先拿到 shell 图像列表里的索引，优先取 Jumbo（256px）图标。
+        let mut shfi: SHFILEINFOW = unsafe { zeroed() };
+        let res = unsafe {
+            SHGetFileInfoW(
+                pidl as *const u16,
+                0,
+                &mut shfi,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_PIDL | SHGFI_SYSICONINDEX,
+            )
+        };
+        if res != 0 {
+            let mut list: *mut c_void = null_mut();
+            let hr = unsafe {
+                SHGetImageList(SHIL_JUMBO, &IID_IIMAGELIST, &mut list as *mut *mut c_void)
+            };
+            if hr >= 0 && !list.is_null() {
+                let mut hicon: HICON = null_mut();
+                let vtbl_ptr = unsafe { *(list as *const *const IImageListVtbl) };
+                let vtable = unsafe { &*vtbl_ptr };
+                let get_icon: unsafe extern "system" fn(*mut c_void, i32, u32, *mut HICON) -> i32 =
+                    unsafe { std::mem::transmute(vtable.slots[IMAGELIST_GET_ICON_SLOT]) };
+                let hr_icon = unsafe { get_icon(list, shfi.iIcon, ILD_TRANSPARENT, &mut hicon) };
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    unsafe { std::mem::transmute(vtable.slots[IMAGELIST_RELEASE_SLOT]) };
+                unsafe { release(list) };
+                if hr_icon >= 0 && !hicon.is_null() {
+                    unsafe { CoTaskMemFree(pidl as *const c_void) };
+                    return unsafe { hicon_to_rgba(hicon) };
+                }
+            }
+        }
+
+        // 回退：常规大图标（32px）
+        let mut shfi: SHFILEINFOW = unsafe { zeroed() };
+        let res = unsafe {
+            SHGetFileInfoW(
+                pidl as *const u16,
+                0,
+                &mut shfi,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
+            )
+        };
+        unsafe { CoTaskMemFree(pidl as *const c_void) };
+        if res == 0 || shfi.hIcon.is_null() {
+            return None;
+        }
+        unsafe { hicon_to_rgba(shfi.hIcon) }
+    }
+
+    unsafe fn hicon_to_rgba(hicon: HICON) -> Option<RgbaIcon> {
+        let mut info: ICONINFO = unsafe { zeroed() };
+        let ok = unsafe { GetIconInfo(hicon, &mut info) };
+        if ok == 0 {
+            unsafe { DestroyIcon(hicon) };
+            return None;
+        }
+        let result = unsafe { bitmap_to_rgba(info.hbmColor, info.hbmMask) };
+        if !info.hbmColor.is_null() {
+            unsafe { DeleteObject(info.hbmColor) };
+        }
+        if !info.hbmMask.is_null() {
+            unsafe { DeleteObject(info.hbmMask) };
+        }
+        unsafe { DestroyIcon(hicon) };
+        result
+    }
+
+    unsafe fn bitmap_to_rgba(color: HBITMAP, mask: HBITMAP) -> Option<RgbaIcon> {
+        if color.is_null() {
+            return None;
+        }
+        let mut bmp: BITMAP = unsafe { zeroed() };
+        let got = unsafe {
+            GetObjectW(
+                color,
+                size_of::<BITMAP>() as i32,
+                &mut bmp as *mut _ as *mut c_void,
+            )
+        };
+        if got == 0 {
+            return None;
+        }
+        let w = bmp.bmWidth;
+        let h = bmp.bmHeight;
+        if w <= 0 || h <= 0 || w > 512 || h > 512 {
+            return None;
+        }
+        let hdc: HDC = unsafe { GetDC(null_mut()) };
+        if hdc.is_null() {
+            return None;
+        }
+        let mut bi: BITMAPINFO = unsafe { zeroed() };
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        let lines = unsafe {
+            GetDIBits(
+                hdc,
+                color,
+                0,
+                h as u32,
+                buf.as_mut_ptr() as *mut c_void,
+                &mut bi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe { ReleaseDC(null_mut(), hdc) };
+        if lines == 0 {
+            return None;
+        }
+
+        let mut any_alpha = false;
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2); // BGRA -> RGBA
+            if px[3] != 0 {
+                any_alpha = true;
+            }
+        }
+        if !any_alpha {
+            // 32 位 BMP 图标没有 alpha 通道时，用 AND mask 还原透明区域。
+            if let Some(transparent) = unsafe { read_mask(mask, w, h) } {
+                for (i, px) in buf.chunks_exact_mut(4).enumerate() {
+                    px[3] = if transparent.get(i).copied().unwrap_or(false) {
+                        0
+                    } else {
+                        255
+                    };
+                }
+            } else {
+                for px in buf.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+        }
+        Some(RgbaIcon {
+            width: w as u32,
+            height: h as u32,
+            rgba: buf,
+        })
+    }
+
+    /// AND mask 中 1 表示透明（屏幕保持原样），0 表示绘制颜色。
+    unsafe fn read_mask(mask: HBITMAP, w: i32, h: i32) -> Option<Vec<bool>> {
+        if mask.is_null() {
+            return None;
+        }
+        let mut bmp: BITMAP = unsafe { zeroed() };
+        let got = unsafe {
+            GetObjectW(
+                mask,
+                size_of::<BITMAP>() as i32,
+                &mut bmp as *mut _ as *mut c_void,
+            )
+        };
+        if got == 0 {
+            return None;
+        }
+        let hdc = unsafe { GetDC(null_mut()) };
+        if hdc.is_null() {
+            return None;
+        }
+        let mut bi: BITMAPINFO = unsafe { zeroed() };
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 1;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let stride = (((w + 31) / 32) * 4) as usize;
+        let mut raw = vec![0u8; stride * h as usize];
+        let lines = unsafe {
+            GetDIBits(
+                hdc,
+                mask,
+                0,
+                h as u32,
+                raw.as_mut_ptr() as *mut c_void,
+                &mut bi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe { ReleaseDC(null_mut(), hdc) };
+        if lines == 0 {
+            return None;
+        }
+        let mut out = vec![false; (w as usize) * (h as usize)];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let byte = raw[y * stride + x / 8];
+                out[y * (w as usize) + x] = (byte >> (7 - (x % 8))) & 1 == 1;
+            }
+        }
+        Some(out)
+    }
+}

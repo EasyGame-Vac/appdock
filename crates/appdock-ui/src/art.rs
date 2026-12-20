@@ -708,7 +708,15 @@ pub fn hero_watermark(app: &AppItem, height: f32) -> El {
 }
 
 /// 应用图标方块：从应用图标渐变色到前景色 glyph。
-pub fn app_icon_tile(app: &AppItem, size: f32, radius: f32, glyph: f32) -> El {
+pub fn app_icon_tile(s: &crate::AppState, app: &AppItem, size: f32, radius: f32, glyph: f32) -> El {
+    if let Some(pixels) = s.icon_pixels(app) {
+        return el()
+            .size(size, size)
+            .radius(radius)
+            .clip_rounded(radius)
+            .shadow(size * 0.14, size * 0.32, theme::black(0.32))
+            .pixels(&pixels);
+    }
     let c1 = hex(app.icon[0]);
     let c2 = hex(app.icon[1]);
     el().size(size, size)

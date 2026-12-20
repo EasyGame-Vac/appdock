@@ -16,6 +16,15 @@ pub fn selected_accent(s: &AppState) -> (Color, Color) {
     }
 }
 
+/// 浅色主题里 accent 用作表面上的文字/图标颜色时略微压暗，保证对比度。
+pub fn accent_ink(c: Color) -> Color {
+    if crate::theme::is_dark() {
+        c
+    } else {
+        crate::theme::mix(c, hex(0x0b1a2b), 0.42)
+    }
+}
+
 pub fn app_accent(app: &AppItem) -> (Color, Color) {
     (hex(app.accent_a), hex(app.accent_b))
 }
@@ -78,7 +87,7 @@ pub fn ghost_button(
     danger: bool,
 ) -> El {
     let fg = if danger {
-        hex(DANGER_SOFT)
+        hex(ART_DANGER_SOFT)
     } else {
         white(0.88)
     };
@@ -99,8 +108,8 @@ pub fn ghost_button(
         .child(icon(ic, 14.0).color(fg))
         .child(text(label).font(T_GHOST).color(fg));
     if danger {
-        base.hover_fill(a(DANGER, 0.12))
-            .hover_border(a(DANGER, 0.45))
+        base.hover_fill(a(ART_DANGER, 0.12))
+            .hover_border(a(ART_DANGER, 0.45))
     } else {
         base.hover_fill(white(0.13))
             .hover_border(white(0.22))
@@ -116,7 +125,7 @@ pub fn ghost_disabled(
     danger: bool,
 ) -> El {
     let fg = if danger {
-        hex(DANGER_SOFT)
+        hex(ART_DANGER_SOFT)
     } else {
         white(0.88)
     };

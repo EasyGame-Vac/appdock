@@ -2,6 +2,16 @@
 //!
 //! 这里不包含任何示例软件数据；所有条目都由 [`crate::scan`] 从本机读取后构造。
 
+use std::sync::Arc;
+
+/// 从本机提取到的真实软件图标（直通 alpha 的 sRGB RGBA8）。
+#[derive(Clone, Debug)]
+pub struct IconImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub bg1: u32,
@@ -79,6 +89,10 @@ pub struct AppItem {
     pub size_mb: Option<u64>,
     pub launch: Option<Launch>,
     pub icon_source: String,
+    /// `DisplayIcon` / 快捷方式 `IconLocation` 里的图标资源索引。
+    pub icon_index: i32,
+    /// 从 `icon_source` / 启动目标 / AppsFolder 提取到的真实图标。
+    pub icon_image: Option<IconImage>,
     pub art: Palette,
     pub pattern: Pattern,
     pub accent_a: u32,
@@ -105,6 +119,8 @@ impl AppItem {
             size_mb: None,
             launch: None,
             icon_source: String::new(),
+            icon_index: 0,
+            icon_image: None,
             art: PRESETS[0].art,
             pattern: Pattern::Rings,
             accent_a: PRESETS[0].accent_a,

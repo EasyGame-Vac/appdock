@@ -4,7 +4,7 @@ use appdock_core::ToastKind;
 use rune::{El, col, el, icon, row, text};
 
 use crate::AppState;
-use crate::components::common::selected_accent;
+use crate::components::common::{accent_ink, selected_accent};
 use crate::icons;
 use crate::theme::*;
 
@@ -20,9 +20,9 @@ pub fn toasts_overlay(s: &AppState) -> El {
 
     for t in &dock.toasts {
         let (fg, bg) = match t.kind {
-            ToastKind::Ok => (hex(0x7ff0b0), a(OK, 0.16)),
-            ToastKind::Warn => (hex(WARN_SOFT), a(WARN, 0.16)),
-            ToastKind::Info => (accent, accent.alpha(0.16)),
+            ToastKind::Ok => (ok_soft(), ok_a(0.16)),
+            ToastKind::Warn => (warn_soft(), warn_a(0.16)),
+            ToastKind::Info => (accent_ink(accent), accent.alpha(0.16)),
         };
         stack = stack.child(
             row()
@@ -32,9 +32,13 @@ pub fn toasts_overlay(s: &AppState) -> El {
                 .h(42.0)
                 .px(15.0)
                 .radius(14.0)
-                .fill(a(TOAST_BG, 0.95))
-                .border(1.0, white(0.13))
-                .shadow(12.0, 32.0, black(0.45))
+                .fill(toast_bg())
+                .border(1.0, overlay(0.13))
+                .shadow(
+                    12.0,
+                    32.0,
+                    black(if crate::theme::is_dark() { 0.45 } else { 0.18 }),
+                )
                 .child(
                     el().size(22.0, 22.0)
                         .radius(11.0)
@@ -45,7 +49,7 @@ pub fn toasts_overlay(s: &AppState) -> El {
                 .child(
                     text(t.text.clone())
                         .font(T_TOAST)
-                        .color(hex(TEXT))
+                        .color(foreground())
                         .max_w(330.0),
                 ),
         );

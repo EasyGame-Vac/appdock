@@ -101,6 +101,11 @@ fn scene_toast(s: &mut AppState) {
 }
 
 fn main() {
+    // 窗口标题栏 / 任务栏 / Alt+Tab 图标（Windows 上读取内嵌 PNG）。
+    if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/icon.png").to_vec()) {
+        eprintln!("AppDock: 设置应用图标失败：{e}");
+    }
+
     let spec = AppSpec::<AppState> {
         families: (
             "Segoe UI, Microsoft YaHei UI, Microsoft YaHei",

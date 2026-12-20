@@ -109,7 +109,128 @@ try {
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| a.id.cmp(&b.id))
         });
+        apply_real_icons(&mut apps);
         Ok(apps)
+    }
+
+    /// 图标提取尺寸：卡片 30pt、Hero 80pt，96px 足够清晰且每张只占 ~36KB。
+    const ICON_PX: u32 = 96;
+
+    fn expand_env_path(path: &str) -> String {
+        if !path.contains('%') {
+            return path.to_string();
+        }
+        let mut out = String::with_capacity(path.len());
+        let mut rest = path;
+        while let Some(start) = rest.find('%') {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('%') else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            let var = &after[..end];
+            match std::env::var(var) {
+                Ok(val) => out.push_str(&val),
+                Err(_) => {
+                    out.push('%');
+                    out.push_str(var);
+                    out.push('%');
+                }
+            }
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn apply_real_icons(apps: &mut [AppItem]) {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 6);
+        if apps.len() < 24 || threads <= 1 {
+            apply_real_icons_chunk(apps);
+            return;
+        }
+        let chunk = apps.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            for slice in apps.chunks_mut(chunk) {
+                scope.spawn(move || apply_real_icons_chunk(slice));
+            }
+        });
+    }
+
+    fn apply_real_icons_chunk(apps: &mut [AppItem]) {
+        use std::collections::HashMap;
+
+        type Cached = Option<appdock_icons::RgbaIcon>;
+        let mut file_cache: HashMap<(String, i32), Cached> = HashMap::new();
+        let mut shell_cache: HashMap<String, Cached> = HashMap::new();
+
+        for app in apps.iter_mut() {
+            let mut icon: Cached = None;
+
+            // 1) DisplayIcon / 快捷方式 IconLocation
+            let icon_path = expand_env_path(app.icon_source.trim());
+            if !icon_path.is_empty() && Path::new(&icon_path).exists() {
+                let key = (icon_path.to_lowercase(), app.icon_index);
+                icon = match file_cache.get(&key) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let extracted =
+                            appdock_icons::extract_file_icon(&icon_path, app.icon_index, ICON_PX);
+                        file_cache.insert(key, extracted.clone());
+                        extracted
+                    }
+                };
+            }
+
+            // 2) 启动入口 exe 自带的图标
+            if icon.is_none()
+                && let Some(Launch::Exe { path, .. }) = &app.launch
+            {
+                let launch_path = expand_env_path(path.trim());
+                if Path::new(&launch_path).is_file() {
+                    let key = (launch_path.to_lowercase(), 0);
+                    icon = match file_cache.get(&key) {
+                        Some(cached) => cached.clone(),
+                        None => {
+                            let extracted =
+                                appdock_icons::extract_file_icon(&launch_path, 0, ICON_PX);
+                            file_cache.insert(key, extracted.clone());
+                            extracted
+                        }
+                    };
+                }
+            }
+
+            // 3) Store / UWP 等 AppsFolder 应用
+            if icon.is_none()
+                && let Some(Launch::ShellApp { app_id }) = &app.launch
+            {
+                icon = match shell_cache.get(app_id) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let extracted = appdock_icons::extract_shell_app_icon(app_id, ICON_PX);
+                        shell_cache.insert(app_id.clone(), extracted.clone());
+                        extracted
+                    }
+                };
+            }
+
+            if let Some(icon) = icon
+                && icon.width > 0
+                && icon.height > 0
+                && icon.rgba.len() == (icon.width as usize) * (icon.height as usize) * 4
+            {
+                app.icon_image = Some(crate::data::IconImage {
+                    width: icon.width,
+                    height: icon.height,
+                    rgba: icon.rgba.into(),
+                });
+            }
+        }
     }
 
     /* ---------------- 注册表 ---------------- */
@@ -190,7 +311,7 @@ try {
             .trim()
             .to_string();
         let icon_raw = get_str(sub, "DisplayIcon").unwrap_or_default();
-        let icon_path = clean_icon_path(&icon_raw);
+        let (icon_path, icon_index) = parse_icon_spec(&icon_raw);
         if uninstall.is_empty()
             && quiet.is_empty()
             && install_dir.is_empty()
@@ -229,6 +350,7 @@ try {
         item.size_mb = size_mb;
         item.launch = launch;
         item.icon_source = icon_path;
+        item.icon_index = icon_index;
         Some(item)
     }
 
@@ -297,20 +419,18 @@ try {
         })
     }
 
-    fn clean_icon_path(raw: &str) -> String {
+    /// 解析 `DisplayIcon` / `IconLocation`：返回（路径，图标索引），支持引号与 `,-123` 形式。
+    fn parse_icon_spec(raw: &str) -> (String, i32) {
         let mut s = raw.trim().trim_matches('"').trim();
+        let mut index = 0i32;
         if let Some(idx) = s.rfind(',') {
             let tail = s[idx + 1..].trim();
-            if !tail.is_empty()
-                && tail
-                    .trim_start_matches('-')
-                    .chars()
-                    .all(|c| c.is_ascii_digit())
-            {
+            if let Ok(n) = tail.parse::<i32>() {
+                index = n;
                 s = s[..idx].trim();
             }
         }
-        s.trim().trim_matches('"').trim().to_string()
+        (s.trim().trim_matches('"').trim().to_string(), index)
     }
 
     fn merge_app(dst: &mut AppItem, src: AppItem) {
@@ -327,7 +447,10 @@ try {
         fill!(uninstall);
         fill!(quiet_uninstall);
         fill!(install_date);
-        fill!(icon_source);
+        if dst.icon_source.is_empty() && !src.icon_source.is_empty() {
+            dst.icon_source = src.icon_source.clone();
+            dst.icon_index = src.icon_index;
+        }
         if dst.launch.is_none() {
             dst.launch = src.launch;
         }
@@ -515,7 +638,9 @@ try {
                         });
                     }
                     if app.icon_source.is_empty() && !sc.icon.is_empty() {
-                        app.icon_source = sc.icon.clone();
+                        let (icon_path, icon_index) = parse_icon_spec(&sc.icon);
+                        app.icon_source = icon_path;
+                        app.icon_index = icon_index;
                     }
                     consumed.insert(name_l);
                 }
@@ -545,11 +670,14 @@ try {
                 path: target.clone(),
                 args: sc.args.clone(),
             });
-            item.icon_source = if sc.icon.is_empty() {
-                target.clone()
+            if sc.icon.trim().is_empty() {
+                item.icon_source = target.clone();
+                item.icon_index = 0;
             } else {
-                sc.icon.clone()
-            };
+                let (icon_path, icon_index) = parse_icon_spec(&sc.icon);
+                item.icon_source = icon_path;
+                item.icon_index = icon_index;
+            }
             apps.push(item);
             targets.insert(target_l);
             names.insert(norm);

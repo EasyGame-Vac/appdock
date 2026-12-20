@@ -39,7 +39,7 @@ fn stat(label: &'static str, value: String) -> El {
     col()
         .gap(4.0)
         .child(text(label).font(T_STAT_LABEL).color(white(0.52)))
-        .child(text(value).font(T_STAT_VALUE).color(hex(TEXT)))
+        .child(text(value).font(T_STAT_VALUE).color(hex(ART_TEXT)))
 }
 
 fn hero_placeholder(s: &AppState) -> El {
@@ -69,11 +69,11 @@ fn hero_placeholder(s: &AppState) -> El {
         .border(1.0, white(0.12))
         .center()
         .gap(10.0)
-        .child(text(title).font(T_SECTION).color(hex(TEXT)))
+        .child(text(title).font(T_SECTION).color(hex(ART_TEXT)))
         .child(
             text(subtitle)
                 .font(T_SMALL)
-                .color(hex(MUTED))
+                .color(hex(ART_MUTED))
                 .align(rune::Align::Center)
                 .wrap()
                 .max_w(620.0),
@@ -148,17 +148,17 @@ pub fn hero(s: &AppState) -> El {
 
     /* ---------- 顶部状态 ---------- */
     let (state_label, state_color) = if uninstalling {
-        ("正在卸载", hex(WARN_SOFT))
+        ("正在卸载", hex(ART_WARN_SOFT))
     } else if updating || queued {
-        ("正在更新", hex(WARN_SOFT))
+        ("正在更新", hex(ART_WARN_SOFT))
     } else if launching {
-        ("启动中", hex(WARN_SOFT))
+        ("启动中", hex(ART_WARN_SOFT))
     } else if running {
-        ("运行中", hex(OK_SOFT))
+        ("运行中", hex(ART_OK_SOFT))
     } else if update.is_some() {
-        ("可更新", hex(WARN_SOFT))
+        ("可更新", hex(ART_WARN_SOFT))
     } else {
-        ("已安装", hex(OK_SOFT))
+        ("已安装", hex(ART_OK_SOFT))
     };
 
     let head = row()
@@ -217,7 +217,7 @@ pub fn hero(s: &AppState) -> El {
                     .fill(accent)
                     .linear_gradient(0.7, [(0.0, accent), (1.0, accent2)])
                     .center()
-                    .child(text(u.available_label()).font(T_VER).color(hex(INK))),
+                    .child(text(u.available_label()).font(T_VER).color(hex(ART_INK))),
             )
             .child(
                 text(if updating {
@@ -228,7 +228,7 @@ pub fn hero(s: &AppState) -> El {
                     "winget 可更新"
                 })
                 .font(T_NOTE)
-                .color(hex(WARN_SOFT)),
+                .color(hex(ART_WARN_SOFT)),
             )
             .child(
                 el().key("hero-details")
@@ -248,13 +248,13 @@ pub fn hero(s: &AppState) -> El {
 
     let title = text(app.name.clone())
         .font(T_HERO_TITLE)
-        .color(hex(TEXT))
+        .color(hex(ART_TEXT))
         .text_shadow(0.0, 4.0, 24.0, black(0.45));
 
     let ident = row()
         .gap(17.0)
         .items_center()
-        .child(app_icon_tile(app, 80.0, 23.0, 43.0))
+        .child(app_icon_tile(s, app, 80.0, 23.0, 43.0))
         .child(col().gap(8.0).min_w(0.0).child(title).child(subline));
 
     let desc = text(app.summary())
@@ -356,10 +356,10 @@ pub fn hero(s: &AppState) -> El {
             .label("正在卸载")
             .cursor(Cursor::Default)
             .fill(a(0x081410, 0.68))
-            .border(1.0, a(WARN, 0.38))
+            .border(1.0, a(ART_WARN, 0.38))
             .shadow(10.0, 30.0, black(0.30))
-            .child(icon(&icons::TRASH, 20.0).color(hex(WARN_SOFT)))
-            .child(text("正在卸载…").font(T_CTA).color(hex(WARN_SOFT)))
+            .child(icon(&icons::TRASH, 20.0).color(hex(ART_WARN_SOFT)))
+            .child(text("正在卸载…").font(T_CTA).color(hex(ART_WARN_SOFT)))
     } else if updating {
         let sweep = 0.14 + 0.68 * (((s.dock.clock as f32) * 0.9) % 1.0);
         cta_base()
@@ -374,8 +374,8 @@ pub fn hero(s: &AppState) -> El {
                     .radius(30.0)
                     .fill(white(0.28)),
             )
-            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(INK)))
-            .child(text("更新中…").font(T_CTA).color(hex(INK)))
+            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(ART_INK)))
+            .child(text("更新中…").font(T_CTA).color(hex(ART_INK)))
     } else if queued {
         cta_base()
             .label("排队更新中")
@@ -383,8 +383,8 @@ pub fn hero(s: &AppState) -> El {
             .fill(a(0x0b0f18, 0.72))
             .border(1.0, white(0.14))
             .shadow(10.0, 30.0, black(0.30))
-            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(MUTED)))
-            .child(text("排队更新中…").font(T_CTA).color(hex(MUTED)))
+            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(ART_MUTED)))
+            .child(text("排队更新中…").font(T_CTA).color(hex(ART_MUTED)))
     } else if launching {
         cta_base()
             .label("启动中")
@@ -392,8 +392,8 @@ pub fn hero(s: &AppState) -> El {
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
             .shadow(14.0, 36.0, accent.alpha(0.36))
-            .child(icon(&icons::REFRESH, 20.0).color(hex(INK)))
-            .child(text("启动中…").font(T_CTA).color(hex(INK)))
+            .child(icon(&icons::REFRESH, 20.0).color(hex(ART_INK)))
+            .child(text("启动中…").font(T_CTA).color(hex(ART_INK)))
     } else if running {
         let stop_id = id.clone();
         cta_base()
@@ -403,13 +403,13 @@ pub fn hero(s: &AppState) -> El {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .fill(a(0x081410, 0.68))
-            .border(1.0, a(OK, 0.38))
+            .border(1.0, a(ART_OK, 0.38))
             .shadow(10.0, 30.0, black(0.30))
             .hover_fill(a(0x0a1410, 0.80))
-            .hover_border(a(OK, 0.58))
+            .hover_border(a(ART_OK, 0.58))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.stop_app(&stop_id))
-            .child(icon(&icons::STOP, 20.0).color(hex(OK_SOFT)))
-            .child(text("结束运行").font(T_CTA).color(hex(OK_SOFT)))
+            .child(icon(&icons::STOP, 20.0).color(hex(ART_OK_SOFT)))
+            .child(text("结束运行").font(T_CTA).color(hex(ART_OK_SOFT)))
     } else if let Some(u) = &update {
         let wid = u.winget_id.clone();
         let available = u.available.clone();
@@ -425,12 +425,12 @@ pub fn hero(s: &AppState) -> El {
             .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.start_update(&wid))
-            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(INK)))
-            .child(text("更新").font(T_CTA).color(hex(INK)))
+            .child(icon(&icons::DOWNLOAD, 20.0).color(hex(ART_INK)))
+            .child(text("更新").font(T_CTA).color(hex(ART_INK)))
             .child(
                 text(format!("v{available} · winget"))
                     .font(T_CTA_SUB)
-                    .color(a(INK, 0.60)),
+                    .color(a(ART_INK, 0.60)),
             )
     } else if can_launch {
         let launch_id = id.clone();
@@ -446,16 +446,16 @@ pub fn hero(s: &AppState) -> El {
             .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.launch(&launch_id))
-            .child(icon(&icons::PLAY, 20.0).color(hex(INK)))
-            .child(text("启动").font(T_CTA).color(hex(INK)))
+            .child(icon(&icons::PLAY, 20.0).color(hex(ART_INK)))
+            .child(text("启动").font(T_CTA).color(hex(ART_INK)))
     } else {
         cta_base()
             .label("无启动入口")
             .cursor(Cursor::Default)
             .fill(white(0.08))
             .border(1.0, white(0.10))
-            .child(icon(&icons::PLAY, 20.0).color(hex(MUTED)))
-            .child(text("无启动入口").font(T_CTA).color(hex(MUTED)))
+            .child(icon(&icons::PLAY, 20.0).color(hex(ART_MUTED)))
+            .child(text("无启动入口").font(T_CTA).color(hex(ART_MUTED)))
     };
     actions = actions.child(cta);
 

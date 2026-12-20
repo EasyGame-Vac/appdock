@@ -1,29 +1,112 @@
-//! 设计 token：颜色、文字样式与通用数值。与 `index.html` 原型保持同一套视觉语言。
+//! 设计 token：颜色（深色 / 浅色两套调色板，默认跟随系统）、文字样式与通用数值。
+//!
+//! 组件通过 `text()` / `muted()` / `overlay(..)` 等函数读取当前生效的主题；根视图每帧
+//! 根据「主题模式 + 系统深浅色」调用 [`set_dark`] 切换。Hero 与软件卡片画在程序化封面
+//! 上，固定使用 `ART_*` 深色底文字/装饰色，不随页面主题翻转。
+
+use std::cell::Cell;
 
 use rune::Color;
 use rune::tok::TextStyle;
 
-/* ---------------- 颜色 ---------------- */
+/* ---------------- 调色板 ---------------- */
 
-pub const BG: u32 = 0x05070c;
-pub const BG_DEEP: u32 = 0x04060a;
-pub const TOPBAR: u32 = 0x080c14;
-pub const SIDEBAR: u32 = 0x070a10;
-pub const DRAWER_BG: u32 = 0x0a0e16;
-pub const DRAWER_BG_DEEP: u32 = 0x080b12;
-pub const MODAL_BG: u32 = 0x0f1522;
-pub const TOAST_BG: u32 = 0x0c111a;
-pub const TEXT: u32 = 0xeef2f8;
-pub const TEXT_2: u32 = 0xb3bdcd;
-pub const MUTED: u32 = 0x748094;
-pub const WARN: u32 = 0xffb44a;
-pub const WARN_SOFT: u32 = 0xffd08a;
-pub const OK: u32 = 0x5be39b;
-pub const OK_SOFT: u32 = 0x86efb4;
-pub const DANGER: u32 = 0xff6178;
-pub const DANGER_SOFT: u32 = 0xff9ba8;
-pub const INK: u32 = 0x06101a;
-pub const CLEAR: u32 = 0x000000;
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: u32,
+    pub topbar: u32,
+    pub sidebar: u32,
+    pub drawer_bg: u32,
+    pub drawer_bg_deep: u32,
+    pub modal_bg: u32,
+    pub modal_bg_deep: u32,
+    pub toast_bg: u32,
+    pub text: u32,
+    pub text_2: u32,
+    pub muted: u32,
+    pub ink: u32,
+    pub warn: u32,
+    pub warn_soft: u32,
+    pub ok: u32,
+    pub ok_soft: u32,
+    pub danger: u32,
+    pub danger_soft: u32,
+    /// 表面叠加色（深色主题为白色，浅色主题为墨色）。
+    pub overlay_rgb: u32,
+    pub overlay_gain: f32,
+    /// 覆盖层遮罩（抽屉/弹窗背景压暗）。
+    pub scrim: u32,
+    pub scrim_gain: f32,
+}
+
+pub const DARK: Palette = Palette {
+    bg: 0x05070c,
+    topbar: 0x080c14,
+    sidebar: 0x070a10,
+    drawer_bg: 0x0a0e16,
+    drawer_bg_deep: 0x080b12,
+    modal_bg: 0x121927,
+    modal_bg_deep: 0x0b1019,
+    toast_bg: 0x0c111a,
+    text: 0xeef2f8,
+    text_2: 0xb3bdcd,
+    muted: 0x748094,
+    ink: 0x06101a,
+    warn: 0xffb44a,
+    warn_soft: 0xffd08a,
+    ok: 0x5be39b,
+    ok_soft: 0x86efb4,
+    danger: 0xff6178,
+    danger_soft: 0xff9ba8,
+    overlay_rgb: 0xffffff,
+    overlay_gain: 1.0,
+    scrim: 0x020408,
+    scrim_gain: 1.0,
+};
+
+pub const LIGHT: Palette = Palette {
+    bg: 0xeef2f8,
+    topbar: 0xfbfcff,
+    sidebar: 0xf7f9fd,
+    drawer_bg: 0xfdfdff,
+    drawer_bg_deep: 0xf1f5fb,
+    modal_bg: 0xffffff,
+    modal_bg_deep: 0xf1f4fa,
+    toast_bg: 0xffffff,
+    text: 0x0f172a,
+    text_2: 0x374357,
+    muted: 0x647086,
+    ink: 0x06101a,
+    warn: 0xc9780b,
+    warn_soft: 0x915608,
+    ok: 0x149966,
+    ok_soft: 0x0c7450,
+    danger: 0xd93b54,
+    danger_soft: 0xb31d3a,
+    overlay_rgb: 0x0f172a,
+    overlay_gain: 1.35,
+    scrim: 0x0b1220,
+    scrim_gain: 0.55,
+};
+
+thread_local! {
+    static DARK_MODE: Cell<bool> = const { Cell::new(true) };
+}
+
+/// 切换当前线程渲染使用的调色板（根视图每帧调用一次）。
+pub fn set_dark(dark: bool) {
+    DARK_MODE.with(|c| c.set(dark));
+}
+
+pub fn is_dark() -> bool {
+    DARK_MODE.with(|c| c.get())
+}
+
+fn pal() -> &'static Palette {
+    if is_dark() { &DARK } else { &LIGHT }
+}
+
+/* ---------------- 基础工具 ---------------- */
 
 #[inline]
 pub fn hex(v: u32) -> Color {
@@ -35,6 +118,7 @@ pub fn a(v: u32, alpha: f32) -> Color {
     Color::srgb(v).alpha(alpha)
 }
 
+/// 纯白（用于封面/主视觉上的文字与装饰）。
 #[inline]
 pub fn white(alpha: f32) -> Color {
     Color::WHITE.alpha(alpha)
@@ -45,10 +129,122 @@ pub fn black(alpha: f32) -> Color {
     Color::BLACK.alpha(alpha)
 }
 
+/// 表面叠加色：深色主题为白色，浅色主题为墨色。
+#[inline]
+pub fn overlay(alpha: f32) -> Color {
+    let p = pal();
+    Color::srgb(p.overlay_rgb).alpha((alpha * p.overlay_gain).clamp(0.0, 1.0))
+}
+
+#[inline]
+pub fn scrim(alpha: f32) -> Color {
+    let p = pal();
+    Color::srgb(p.scrim).alpha((alpha * p.scrim_gain).clamp(0.0, 1.0))
+}
+
 #[inline]
 pub fn mix(a_c: Color, b_c: Color, t: f32) -> Color {
     a_c.mix(b_c, t)
 }
+
+/* ---------------- 语义色（随主题变化） ---------------- */
+
+pub fn bg() -> Color {
+    hex(pal().bg)
+}
+
+pub fn topbar_bg() -> Color {
+    hex(pal().topbar)
+}
+
+pub fn sidebar_bg() -> Color {
+    hex(pal().sidebar)
+}
+
+pub fn drawer_bg() -> Color {
+    hex(pal().drawer_bg)
+}
+
+pub fn drawer_bg_deep() -> Color {
+    hex(pal().drawer_bg_deep)
+}
+
+pub fn modal_bg() -> Color {
+    hex(pal().modal_bg)
+}
+
+pub fn modal_bg_deep() -> Color {
+    hex(pal().modal_bg_deep)
+}
+
+pub fn toast_bg() -> Color {
+    hex(pal().toast_bg)
+}
+
+pub fn foreground() -> Color {
+    hex(pal().text)
+}
+
+pub fn text2() -> Color {
+    hex(pal().text_2)
+}
+
+pub fn muted() -> Color {
+    hex(pal().muted)
+}
+
+pub fn ink() -> Color {
+    hex(pal().ink)
+}
+
+pub fn warn() -> Color {
+    hex(pal().warn)
+}
+
+pub fn warn_soft() -> Color {
+    hex(pal().warn_soft)
+}
+
+pub fn ok() -> Color {
+    hex(pal().ok)
+}
+
+pub fn ok_soft() -> Color {
+    hex(pal().ok_soft)
+}
+
+pub fn danger() -> Color {
+    hex(pal().danger)
+}
+
+pub fn danger_soft() -> Color {
+    hex(pal().danger_soft)
+}
+
+pub fn warn_a(alpha: f32) -> Color {
+    hex(pal().warn).alpha(alpha)
+}
+
+pub fn ok_a(alpha: f32) -> Color {
+    hex(pal().ok).alpha(alpha)
+}
+
+pub fn danger_a(alpha: f32) -> Color {
+    hex(pal().danger).alpha(alpha)
+}
+
+/* ---------------- 封面 / 卡片固定使用的深色系颜色 ---------------- */
+
+pub const ART_TEXT: u32 = 0xeef2f8;
+pub const ART_TEXT_2: u32 = 0xb3bdcd;
+pub const ART_MUTED: u32 = 0x8a96a8;
+pub const ART_INK: u32 = 0x06101a;
+pub const ART_WARN: u32 = 0xffb44a;
+pub const ART_WARN_SOFT: u32 = 0xffd08a;
+pub const ART_OK: u32 = 0x5be39b;
+pub const ART_OK_SOFT: u32 = 0x86efb4;
+pub const ART_DANGER: u32 = 0xff6178;
+pub const ART_DANGER_SOFT: u32 = 0xff9ba8;
 
 /* ---------------- 文字样式 ---------------- */
 

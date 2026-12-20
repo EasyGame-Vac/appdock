@@ -5,7 +5,7 @@ use rune::{Align, Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::art::{app_icon_tile, art_layers};
-use crate::components::common::{app_accent, dot, selected_accent};
+use crate::components::common::{accent_ink, app_accent, dot, selected_accent};
 use crate::icons;
 use crate::theme::*;
 
@@ -40,11 +40,15 @@ pub fn library(s: &AppState) -> El {
         .child(
             col()
                 .gap(4.0)
-                .child(text(dock.library_title()).font(T_SECTION).color(hex(TEXT)))
+                .child(
+                    text(dock.library_title())
+                        .font(T_SECTION)
+                        .color(foreground()),
+                )
                 .child(
                     text(dock.library_sub(matched))
                         .font(T_SECTION_SUB)
-                        .color(hex(MUTED)),
+                        .color(muted()),
                 ),
         )
         .child(
@@ -55,12 +59,12 @@ pub fn library(s: &AppState) -> El {
                     el().h(20.0)
                         .px(6.0)
                         .radius(6.0)
-                        .fill(white(0.05))
-                        .border(1.0, white(0.10))
+                        .fill(overlay(0.05))
+                        .border(1.0, overlay(0.10))
                         .center()
-                        .child(text("点击卡片").font(T_KBD).color(hex(MUTED))),
+                        .child(text("点击卡片").font(T_KBD).color(muted())),
                 )
-                .child(text("切换站台展示").font(T_HINT).color(hex(MUTED))),
+                .child(text("切换站台展示").font(T_HINT).color(muted())),
         );
 
     let grid = if visible.is_empty() {
@@ -86,22 +90,22 @@ pub fn library(s: &AppState) -> El {
                 .h(34.0)
                 .px(14.0)
                 .radius(17.0)
-                .fill(white(0.06))
-                .border(1.0, white(0.08))
-                .hover_fill(white(0.10))
+                .fill(overlay(0.06))
+                .border(1.0, overlay(0.08))
+                .hover_fill(overlay(0.10))
                 .center()
                 .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.prev_page())
-                .child(text("上一页").font(T_BTN).color(hex(TEXT)))
+                .child(text("上一页").font(T_BTN).color(foreground()))
         } else {
             el().key("page-prev")
                 .h(34.0)
                 .px(14.0)
                 .radius(17.0)
-                .fill(white(0.03))
-                .border(1.0, white(0.05))
+                .fill(overlay(0.03))
+                .border(1.0, overlay(0.05))
                 .opacity(0.38)
                 .center()
-                .child(text("上一页").font(T_BTN).color(hex(MUTED)))
+                .child(text("上一页").font(T_BTN).color(muted()))
         };
         let next_btn = if page + 1 < pages {
             el().key("page-next")
@@ -113,22 +117,22 @@ pub fn library(s: &AppState) -> El {
                 .h(34.0)
                 .px(14.0)
                 .radius(17.0)
-                .fill(white(0.06))
-                .border(1.0, white(0.08))
-                .hover_fill(white(0.10))
+                .fill(overlay(0.06))
+                .border(1.0, overlay(0.08))
+                .hover_fill(overlay(0.10))
                 .center()
                 .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.next_page())
-                .child(text("下一页").font(T_BTN).color(hex(TEXT)))
+                .child(text("下一页").font(T_BTN).color(foreground()))
         } else {
             el().key("page-next")
                 .h(34.0)
                 .px(14.0)
                 .radius(17.0)
-                .fill(white(0.03))
-                .border(1.0, white(0.05))
+                .fill(overlay(0.03))
+                .border(1.0, overlay(0.05))
                 .opacity(0.38)
                 .center()
-                .child(text("下一页").font(T_BTN).color(hex(MUTED)))
+                .child(text("下一页").font(T_BTN).color(muted()))
         };
         Some(
             row()
@@ -142,7 +146,7 @@ pub fn library(s: &AppState) -> El {
                 .child(
                     text(format!("第 {} / {} 页", page + 1, pages))
                         .font(T_HINT)
-                        .color(hex(MUTED)),
+                        .color(muted()),
                 )
                 .child(next_btn),
         )
@@ -153,7 +157,7 @@ pub fn library(s: &AppState) -> El {
     let footer = row().w_full().justify_center().pt(6.0).child(
         text("数据来自本机注册表卸载项、开始菜单与 Store 应用 · 更新由 winget 提供 · 所有操作均在本机执行")
             .font(T_MICRO)
-            .color(white(0.30)),
+            .color(overlay(0.30)),
     );
 
     let mut root = col()
@@ -263,20 +267,20 @@ fn empty_state(s: &AppState, accent: Color) -> El {
         .gap(9.0)
         .items_center()
         .radius(22.0)
-        .fill(white(0.018))
-        .border(1.0, white(0.14))
+        .fill(overlay(0.018))
+        .border(1.0, overlay(0.14))
         .child(
             el().size(54.0, 54.0)
                 .radius(27.0)
                 .fill(accent.alpha(0.10))
                 .center()
-                .child(icon(ic, 24.0).color(accent)),
+                .child(icon(ic, 24.0).color(accent_ink(accent))),
         )
-        .child(text(title).font(T_EMPTY_TITLE).color(hex(TEXT)))
+        .child(text(title).font(T_EMPTY_TITLE).color(foreground()))
         .child(
             text(desc)
                 .font(T_EMPTY_DESC)
-                .color(hex(MUTED))
+                .color(muted())
                 .align(Align::Center)
                 .wrap()
                 .max_w(440.0),
@@ -293,9 +297,9 @@ fn empty_state(s: &AppState, accent: Color) -> El {
                 .h(36.0)
                 .px(16.0)
                 .radius(18.0)
-                .fill(white(0.06))
-                .border(1.0, white(0.08))
-                .hover_fill(white(0.10))
+                .fill(overlay(0.06))
+                .border(1.0, overlay(0.08))
+                .hover_fill(overlay(0.10))
                 .center()
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| match act {
                     EmptyAction::ResetFilters => {
@@ -307,7 +311,7 @@ fn empty_state(s: &AppState, accent: Color) -> El {
                     EmptyAction::Recheck => s.dock.check_updates(),
                     EmptyAction::OpenDrawer => s.dock.open_drawer(),
                 })
-                .child(text(label).font(T_BTN).color(hex(TEXT))),
+                .child(text(label).font(T_BTN).color(foreground())),
         );
     }
 
@@ -453,7 +457,7 @@ fn app_card(s: &AppState, app: &AppItem) -> El {
         .pin(Some(12.0), None, Some(12.0), Some(11.0))
         .gap(9.0)
         .items_center()
-        .child(app_icon_tile(app, 30.0, 9.0, 17.0))
+        .child(app_icon_tile(s, app, 30.0, 9.0, 17.0))
         .child(
             col()
                 .min_w(0.0)
@@ -463,7 +467,7 @@ fn app_card(s: &AppState, app: &AppItem) -> El {
                 .child(
                     text(app.name.clone())
                         .font(T_CARD_NAME)
-                        .color(hex(TEXT))
+                        .color(hex(ART_TEXT))
                         .truncate()
                         .text_shadow(0.0, 2.0, 10.0, black(0.55)),
                 )
@@ -484,15 +488,15 @@ fn app_card(s: &AppState, app: &AppItem) -> El {
     if uninstalling {
         card = card.child(badge(
             "卸载中…".into(),
-            hex(WARN_SOFT),
+            hex(ART_WARN_SOFT),
             a(0x281a08, 0.68),
-            a(WARN, 0.38),
+            a(ART_WARN, 0.38),
             true,
         ));
     } else if updating {
         card = card.child(badge(
             "更新中…".into(),
-            hex(TEXT),
+            hex(ART_TEXT),
             a(0x060a11, 0.68),
             white(0.16),
             true,
@@ -500,33 +504,33 @@ fn app_card(s: &AppState, app: &AppItem) -> El {
     } else if queued {
         card = card.child(badge(
             "排队更新".into(),
-            hex(WARN_SOFT),
+            hex(ART_WARN_SOFT),
             a(0x281a08, 0.62),
-            a(WARN, 0.32),
+            a(ART_WARN, 0.32),
             true,
         ));
     } else if update.is_some() {
         card = card.child(badge(
             "可更新".into(),
-            hex(WARN_SOFT),
+            hex(ART_WARN_SOFT),
             a(0x281a08, 0.62),
-            a(WARN, 0.38),
+            a(ART_WARN, 0.38),
             false,
         ));
     } else if launching {
         card = card.child(badge(
             "启动中".into(),
-            hex(WARN_SOFT),
+            hex(ART_WARN_SOFT),
             a(0x281a08, 0.62),
-            a(WARN, 0.32),
+            a(ART_WARN, 0.32),
             true,
         ));
     } else if running {
         card = card.child(badge(
             "运行中".into(),
-            hex(OK_SOFT),
+            hex(ART_OK_SOFT),
             a(0x061810, 0.62),
-            a(OK, 0.34),
+            a(ART_OK, 0.34),
             true,
         ));
     }
