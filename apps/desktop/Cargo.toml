@@ -8,6 +8,17 @@ license.workspace = true
 appdock-core.workspace = true
 appdock-ui.workspace = true
 rune.workspace = true
+rune-notify.workspace = true
+rune-update.workspace = true
 
 [lints]
 workspace = true
+
+# `rune bundle` 打包元数据：`rune bundle -p appdock-desktop` 生成安装器与便携包。
+[package.metadata.rune.bundle]
+name = "AppDock"
+id = "com.easygame.appdock"
+icon = "../../assets/icon.ico"
+publisher = "EasyGame-Vac"
+shortcut_basename = "AppDock"
+formats = ["win-zip", "win-setup"]

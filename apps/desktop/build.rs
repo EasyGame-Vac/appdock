@@ -34,6 +34,10 @@ fn push_res_entry(out: &mut Vec<u8>, type_id: u32, name_id: u32, data: &[u8]) {
 
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/icon.ico");
+    // 非 MSVC 工具链（例如本地 GNU 检查）的链接器不识别 `.res`，仅保留运行时窗口图标。
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let ico_path = manifest.join("../../assets/icon.ico");
     let Ok(ico) = fs::read(&ico_path) else {

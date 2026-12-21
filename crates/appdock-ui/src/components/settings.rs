@@ -5,6 +5,7 @@ use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::ThemeMode;
+use crate::update;
 use crate::components::common::{accent_ink, selected_accent};
 use crate::icons;
 use crate::theme::*;
@@ -123,6 +124,92 @@ fn stat_chip(label: String) -> El {
         .border(1.0, overlay(0.08))
         .center()
         .child(text(label).font(T_BADGE).color(muted()))
+}
+
+fn app_update_section(s: &AppState, accent: Color) -> El {
+    use update::AppUpdateStatus;
+
+    let status = &s.update.status;
+    let (button_label, enabled, install_action) = match status {
+        AppUpdateStatus::Idle
+        | AppUpdateStatus::UpToDate
+        | AppUpdateStatus::Error(_)
+        | AppUpdateStatus::Installed { .. } => ("检查更新", true, false),
+        AppUpdateStatus::Checking => ("检查中…", false, false),
+        AppUpdateStatus::Downloading { .. } => ("下载中…", false, false),
+        AppUpdateStatus::Ready { .. } => ("重启并更新", true, true),
+        AppUpdateStatus::DownloadRequired { .. } => ("前往下载", true, true),
+        AppUpdateStatus::Installing { .. } => ("正在更新…", false, false),
+        AppUpdateStatus::Disabled => ("不可用", false, false),
+    };
+
+    let mut action_btn = surface_button("settings-app-update-action", button_label, enabled);
+    if enabled {
+        action_btn = if install_action {
+            action_btn.on_press(|s: &mut AppState, tx: &mut Tx| s.app_install_update(tx))
+        } else {
+            action_btn.on_press(|s: &mut AppState, tx: &mut Tx| s.app_check_updates(tx))
+        };
+    }
+
+    let is_error = matches!(status, AppUpdateStatus::Error(_));
+    let is_ready = matches!(
+        status,
+        AppUpdateStatus::Ready { .. } | AppUpdateStatus::DownloadRequired { .. }
+    );
+    let status_color = if is_error {
+        hex(0xff8f8f)
+    } else if is_ready {
+        accent
+    } else {
+        text2()
+    };
+
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(section_label("AppDock 更新"))
+        .child(
+            col()
+                .w_full()
+                .padding(14.0)
+                .gap(10.0)
+                .radius(16.0)
+                .fill(overlay(0.04))
+                .border(1.0, overlay(0.08))
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(3.0)
+                                .child(
+                                    text(format!("当前版本 v{}", update::CURRENT_VERSION))
+                                        .font(T_SIDE_ITEM)
+                                        .color(foreground()),
+                                )
+                                .child(
+                                    text(s.update.status_text())
+                                        .font(T_SMALL)
+                                        .color(status_color)
+                                        .wrap()
+                                        .max_lines(3),
+                                ),
+                        )
+                        .child(action_btn),
+                )
+                .child(
+                    text("自动检查 GitHub Releases 上经 Ed25519 签名的更新清单，下载校验后在退出时换包并重启。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap()
+                        .max_lines(2),
+                ),
+        )
 }
 
 pub fn settings_panel(s: &AppState) -> El {
@@ -303,6 +390,9 @@ pub fn settings_panel(s: &AppState) -> El {
         .child(section_label("立即操作"))
         .child(row().w_full().gap(8.0).child(scan_btn).child(check_btn));
 
+    /* ---------- AppDock 自身更新 ---------- */
+    let app_update = app_update_section(s, accent_fg);
+
     /* ---------- 关于 ---------- */
     let app_count = dock.active_count();
     let icon_count = dock.active().filter(|a| a.icon_image.is_some()).count();
@@ -397,7 +487,10 @@ pub fn settings_panel(s: &AppState) -> El {
                                         .color(foreground()),
                                 )
                                 .child(
-                                    text("版本 0.1.0 · Rust + Rune 原生界面")
+                                    text(format!(
+                                        "版本 {} · Rust + Rune 原生界面",
+                                        update::CURRENT_VERSION
+                                    ))
                                         .font(T_SMALL)
                                         .color(muted()),
                                 ),
@@ -448,6 +541,7 @@ pub fn settings_panel(s: &AppState) -> El {
         .child(appearance)
         .child(behavior)
         .child(actions)
+        .child(app_update)
         .child(about);
 
     let body_scroll = col()

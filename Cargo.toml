@@ -18,6 +18,11 @@ appdock-core = { path = "crates/appdock-core" }
 appdock-icons = { path = "crates/appdock-icons" }
 appdock-procs = { path = "crates/appdock-procs" }
 appdock-ui = { path = "crates/appdock-ui" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381af0bb019e2b6d19f865" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381af0bb019e2b6d19f865", features = [
+    "win-install",
+    "authenticode",
+] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381af0bb019e2b6d19f865", default-features = false, features = [
     "a11y-tree",
     "animated",

@@ -9,6 +9,7 @@ pub mod art;
 pub mod components;
 pub mod icons;
 pub mod theme;
+pub mod update;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use appdock_core::{AppItem, Dock, ToastIcon, ToastKind};
-use rune::{Pixels, TextEdit, Tx};
+use rune::{Pixels, TextEdit, Tx, Waker};
 
 pub use components::view;
 
@@ -250,6 +251,8 @@ pub struct AppState {
     pub search: TextEdit,
     pub prefs: Preferences,
     pub settings_open: bool,
+    pub update: update::AppUpdateUi,
+    updater: Option<update::AppUpdater>,
     icons: RefCell<IconCache>,
 }
 
@@ -265,12 +268,59 @@ impl Default for AppState {
             search: TextEdit::default(),
             prefs,
             settings_open: false,
+            update: update::AppUpdateUi::default(),
+            updater: None,
             icons: RefCell::new(IconCache::default()),
         }
     }
 }
 
 impl AppState {
+    /// 启动 AppDock 自更新服务（由 `AppSpec::setup` 在拿到 Rune `Waker` 后调用）。
+    pub fn start_updater(&mut self, waker: Waker) {
+        self.updater = update::AppUpdater::start(waker);
+    }
+
+    /// 每帧推进自更新状态机；返回 `true` 表示界面需要重绘。
+    pub fn poll_updater(&mut self, tx: &mut Tx) -> bool {
+        let Some(updater) = self.updater.as_mut() else {
+            return false;
+        };
+        let mut toasts = Vec::new();
+        let changed = updater.poll(&mut self.update, tx, &mut toasts);
+        for (kind, icon, text) in toasts {
+            self.dock.push_toast(kind, icon, text);
+        }
+        changed
+    }
+
+    /// 手动检查 AppDock 更新（检查通过后更新器会自动下载并校验）。
+    pub fn app_check_updates(&mut self, _tx: &mut Tx) {
+        let Some(updater) = self.updater.as_mut() else {
+            self.dock.push_toast(
+                ToastKind::Info,
+                ToastIcon::Info,
+                "当前运行模式未启动更新服务",
+            );
+            return;
+        };
+        updater.request_check(&mut self.update);
+    }
+
+    /// 安装已就绪的更新（Windows 上由 `--apply-update` 助手在退出后换包并重启）。
+    pub fn app_install_update(&mut self, _tx: &mut Tx) {
+        if let Some(updater) = self.updater.as_mut() {
+            updater.request_install(&mut self.update);
+        }
+    }
+
+    /// 应用退出时通知更新器（交由 `Drop` 完成收尾）。
+    pub fn on_app_quit(&mut self) {
+        if let Some(updater) = self.updater.as_mut() {
+            updater.on_quit();
+        }
+    }
+
     fn save_prefs(&mut self) {
         if let Err(e) = self.prefs.save() {
             self.dock.push_toast(

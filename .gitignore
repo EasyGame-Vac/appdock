@@ -3,6 +3,8 @@ target/
 .vscode/
 *.log
 *.local.json
+*.key
 .env
 .DS_Store
 Thumbs.db
+dist/

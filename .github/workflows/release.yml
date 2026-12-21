@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (must match workspace Cargo.toml version), e.g. 0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RUNE_REV: 0e5f8f964e8aec95c4381af0bb019e2b6d19f865
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc --version
+          cargo --version
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+.*)$') {
+            $version = $Matches[1]
+          } elseif ('${{ inputs.version }}' -ne '') {
+            $version = '${{ inputs.version }}'.TrimStart('v')
+          } else {
+            throw 'Cannot resolve release version from tag or workflow_dispatch input'
+          }
+          $toml = Get-Content Cargo.toml -Raw
+          if ($toml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'workspace version not found' }
+          $cargoVersion = $Matches[1]
+          if ($cargoVersion -ne $version) {
+            throw "Release version $version does not match workspace Cargo.toml version $cargoVersion; bump Cargo.toml before tagging"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Releasing AppDock v$version"
+
+      - name: Build Rune CLI and update manifest signer
+        shell: pwsh
+        run: |
+          git clone --filter=blob:none https://github.com/anomalyco/rune.git "$env:RUNNER_TEMP\rune"
+          git -C "$env:RUNNER_TEMP\rune" checkout $env:RUNE_REV
+          cargo build --release --manifest-path "$env:RUNNER_TEMP\rune\Cargo.toml" -p rune-cli --bin rune
+          cargo build --release --manifest-path "$env:RUNNER_TEMP\rune\Cargo.toml" -p rune-update --bin rune-update-sign --features manifest-sign
+          "$env:RUNNER_TEMP\rune\target\release" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Package AppDock (portable zip + Windows installer)
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          rune bundle -p appdock-desktop --format win-zip,win-setup --version $env:APP_VERSION --out-dir dist
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Sign update manifest
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          RUNE_UPDATE_SIGNING_KEY: ${{ secrets.RUNE_UPDATE_SIGNING_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RUNE_UPDATE_SIGNING_KEY)) {
+            throw 'Missing repository secret RUNE_UPDATE_SIGNING_KEY (base64 Ed25519 signing seed from `rune-update-sign keygen`)'
+          }
+          $receipt = (Get-ChildItem dist -Filter '*.bundle.json' | Select-Object -First 1).FullName
+          rune-update-sign manifest `
+            --app appdock `
+            --artifact desktop `
+            --channel stable `
+            --version $env:APP_VERSION `
+            --sequence ${{ github.run_number }} `
+            --from-bundle $receipt `
+            --key-env RUNE_UPDATE_SIGNING_KEY `
+            --notes "AppDock v$env:APP_VERSION" `
+            -o dist\latest.json
+          Get-Content dist\latest.json
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $assets = Get-ChildItem dist -File | ForEach-Object { $_.FullName }
+          if (-not ($assets | Where-Object { $_ -like '*latest.json' })) { throw 'latest.json missing' }
+          gh release view $env:RELEASE_TAG 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:RELEASE_TAG @assets --clobber
+          } else {
+            gh release create $env:RELEASE_TAG @assets --title "AppDock v$env:APP_VERSION" --generate-notes
+          }
