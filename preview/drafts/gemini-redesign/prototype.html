@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AppDock — Windows 原生软件管理工具原型</title>
+  <style>
+    :root {
+      --bg-app: #0f1115;
+      --bg-surface: #171a21;
+      --bg-surface-hover: #1e222b;
+      --bg-elevated: #222631;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-primary: #f2f4f8;
+      --text-secondary: #8e95a5;
+      --text-muted: #5c6375;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.45);
+      --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.55);
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --bg-app: #f3f4f6;
+      --bg-surface: #ffffff;
+      --bg-surface-hover: #f9fafb;
+      --bg-elevated: #f3f4f6;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.16);
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #9ca3af;
+      --shadow-drawer: -12px 0 40px rgba(15, 23, 42, 0.12);
+      --shadow-modal: 0 20px 60px rgba(15, 23, 42, 0.18);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    button, input { font-family: inherit; color: inherit; }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* Sidebar */
+    .sidebar {
+      width: 232px;
+      flex-shrink: 0;
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 18px 14px;
+      gap: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 6px;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .brand-name { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-ver { font-size: 11px; color: var(--text-muted); margin-left: auto; }
+
+    .nav-group { display: flex; flex-direction: column; gap: 2px; }
+    .nav-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 0 10px 6px;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      background: transparent;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+      text-align: left;
+    }
+    .nav-item:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+    .nav-item.active {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+    .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.85; }
+    .nav-count {
+      margin-left: auto;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: rgba(128,128,128,0.12);
+      color: var(--text-secondary);
+    }
+    .nav-count.green { background: rgba(16, 185, 129, 0.16); color: var(--green); }
+    .nav-count.amber { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
+
+    .storage-box {
+      margin-top: auto;
+      padding: 12px;
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+    .storage-title {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+    .storage-bar {
+      height: 6px;
+      background: var(--bg-elevated);
+      border-radius: 99px;
+      overflow: hidden;
+      display: flex;
+      gap: 2px;
+    }
+    .storage-seg { height: 100%; transition: width 0.3s ease; }
+
+    /* Main Area */
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      height: 100vh;
+    }
+
+    /* Topbar */
+    .topbar {
+      height: 60px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-surface);
+    }
+    .search-wrap {
+      position: relative;
+      flex: 1;
+      max-width: 440px;
+    }
+    .search-wrap svg {
+      position: absolute;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 15px;
+      height: 15px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      height: 36px;
+      padding: 0 58px 0 36px;
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .search-kbd {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 11px;
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 4px;
+      pointer-events: none;
+    }
+    .topbar-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      font-size: 13px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, transform 0.08s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--bg-surface-hover); border-color: var(--border-strong); }
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn svg { width: 15px; height: 15px; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-amber { background: var(--amber); border-color: var(--amber); color: #111; font-weight: 600; }
+    .btn-amber:hover:not(:disabled) { filter: brightness(1.06); }
+    .btn-danger { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.35); color: var(--red); }
+    .btn-danger:hover:not(:disabled) { background: var(--red); color: #fff; }
+
+    .badge-dot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--amber);
+      color: #111;
+    }
+
+    /* Scrollable Content */
+    .content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .content::-webkit-scrollbar { width: 8px; }
+    .content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+
+    /* Hero Panel */
+    .hero {
+      position: relative;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border);
+      padding: 26px 28px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      min-height: 188px;
+      background: var(--bg-surface);
+    }
+    .hero-bg {
+      position: absolute;
+      inset: 0;
+      opacity: 0.22;
+      pointer-events: none;
+      transition: background 0.35s ease;
+    }
+    html[data-theme="light"] .hero-bg { opacity: 0.14; }
+    .hero-pattern {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(255,255,255,0.18) 1px, transparent 1px);
+      background-size: 20px 20px;
+      mask-image: linear-gradient(to left, black, transparent 70%);
+      -webkit-mask-image: linear-gradient(to left, black, transparent 70%);
+      pointer-events: none;
+    }
+    html[data-theme="light"] .hero-pattern {
+      background-image: radial-gradient(rgba(0,0,0,0.12) 1px, transparent 1px);
+    }
+    .hero-icon {
+      position: relative;
+      z-index: 1;
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      display: grid;
+      place-items: center;
+      font-size: 32px;
+      font-weight: 700;
+      color: #fff;
+      flex-shrink: 0;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.28);
+    }
+    .hero-info { position: relative; z-index: 1; flex: 1; min-width: 0; }
+    .hero-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .hero-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 99px;
+    }
+    .status-pill.running { background: rgba(16,185,129,0.16); color: var(--green); }
+    .status-pill.update { background: rgba(245,158,11,0.18); color: var(--amber); }
+    .status-pill.source { background: rgba(128,128,128,0.14); color: var(--text-secondary); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .hero-meta {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .hero-actions {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .hero-btn-row { display: flex; gap: 8px; align-items: center; }
+    .btn-hero { height: 40px; padding: 0 22px; font-size: 14px; font-weight: 600; }
+    .hero-progress {
+      width: 220px;
+      height: 6px;
+      border-radius: 99px;
+      background: var(--bg-elevated);
+      overflow: hidden;
+    }
+    .hero-progress-fill { height: 100%; background: var(--amber); transition: width 0.2s linear; }
+
+    /* Section Header & Grid */
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .section-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+    .section-sub { font-size: 12px; color: var(--text-muted); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      position: relative;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: transform 0.12s, border-color 0.15s, background 0.15s;
+    }
+    .card:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); transform: translateY(-2px); }
+    .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .card-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+    .card-badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+    .mini-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    .card-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card-sub {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+    .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Empty State */
+    .empty {
+      padding: 64px 20px;
+      text-align: center;
+      color: var(--text-secondary);
+      background: var(--bg-surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
+    }
+    .empty h3 { font-size: 15px; color: var(--text-primary); margin-bottom: 6px; }
+    .empty p { font-size: 13px; margin-bottom: 14px; }
+
+    /* Drawers */
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      z-index: 40;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .backdrop.open { opacity: 1; pointer-events: auto; }
+
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 440px;
+      max-width: 92vw;
+      background: var(--bg-surface);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow-drawer);
+      z-index: 50;
+      transform: translateX(100%);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-head {
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .drawer-head h2 { font-size: 16px; font-weight: 700; }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
+
+    .update-item {
+      padding: 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .update-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .update-ver { font-size: 12px; color: var(--text-secondary); }
+    .update-ver b { color: var(--amber); font-weight: 600; }
+    .progress-bar { height: 5px; background: var(--bg-elevated); border-radius: 99px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--amber); transition: width 0.2s linear; }
+
+    /* Settings */
+    .set-group {
+      padding: 14px;
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .set-group-title { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+    .set-desc { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+    .seg-control {
+      display: inline-flex;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      color: var(--text-secondary);
+    }
+    .seg-btn.active { background: var(--bg-elevated); color: var(--text-primary); font-weight: 600; }
+
+    /* Toggle Switch */
+    .switch {
+      position: relative;
+      width: 38px;
+      height: 22px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 99px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.15s;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.15s;
+    }
+    .switch.on { background: var(--accent); border-color: var(--accent); }
+    .switch.on::after { transform: translateX(16px); }
+
+    /* Modal */
+    .modal-wrap {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      z-index: 60;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    .modal-wrap.open { opacity: 1; pointer-events: auto; }
+    .modal {
+      width: 400px;
+      max-width: 90vw;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-modal);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .modal h3 { font-size: 16px; font-weight: 700; }
+    .modal p { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+
+    /* Toast */
+    .toast-container {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 80;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      min-width: 240px;
+      max-width: 360px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      font-size: 13px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.35);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      animation: toastIn 0.18s ease;
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .spin { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">A</div>
+      <div class="brand-name">AppDock</div>
+      <div class="brand-ver tabular">v0.1.0</div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">视图</div>
+      <button class="nav-item active" data-filter="all">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        全部软件 <span class="nav-count tabular" id="cnt-all">0</span>
+      </button>
+      <button class="nav-item" data-filter="running">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+        运行中 <span class="nav-count green tabular" id="cnt-running">0</span>
+      </button>
+      <button class="nav-item" data-filter="updatable">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        可更新 <span class="nav-count amber tabular" id="cnt-updatable">0</span>
+      </button>
+    </div>
+
+    <div class="nav-group" id="cat-nav">
+      <div class="nav-label">分类</div>
+      <!-- Populated by JS -->
+    </div>
+
+    <div class="storage-box">
+      <div class="storage-title">
+        <span>总占用空间</span>
+        <span class="tabular" id="total-size">0 GB</span>
+      </div>
+      <div class="storage-bar" id="storage-bar"></div>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <div class="main">
+    <header class="topbar">
+      <div class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="search-input" class="search-input" type="text" placeholder="搜索已安装软件、发布者或关键词…" />
+        <span class="search-kbd">Ctrl+K</span>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn" id="btn-scan">
+          <svg id="scan-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          扫描本机
+        </button>
+        <button class="btn" id="btn-updates">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v14m0 0l-4-4m4 4l4-4M4 20h16"/></svg>
+          更新中心
+          <span class="badge-dot tabular" id="top-update-badge">0</span>
+        </button>
+        <button class="btn" id="btn-settings" aria-label="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          设置
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- Hero Spotlight -->
+      <section class="hero" id="hero"></section>
+
+      <!-- Card Grid -->
+      <div class="section-head">
+        <div class="section-title" id="grid-title">全部软件</div>
+        <div class="section-sub tabular" id="grid-sub">0 个项目</div>
+      </div>
+      <div class="grid" id="grid"></div>
+      <div id="empty-state" class="empty" style="display:none;">
+        <h3>未找到匹配的软件</h3>
+        <p>尝试调整搜索关键词或切换左侧分类筛选。</p>
+        <button class="btn" id="btn-reset-filter">重置筛选</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- Backdrop -->
+  <div class="backdrop" id="backdrop"></div>
+
+  <!-- Update Center Drawer -->
+  <aside class="drawer" id="drawer-updates">
+    <div class="drawer-head">
+      <h2>更新中心 (winget)</h2>
+      <button class="btn" data-close>关闭 (Esc)</button>
+    </div>
+    <div class="drawer-body">
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-amber" id="btn-update-all" style="flex:1; justify-content:center;">全部更新</button>
+        <button class="btn" id="btn-check-winget">检查更新</button>
+      </div>
+      <div id="update-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="updated-history" style="display:none; margin-top:8px;">
+        <div class="nav-label" style="padding:0 0 8px;">本次会话已更新</div>
+        <div id="updated-history-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Settings Drawer -->
+  <aside class="drawer" id="drawer-settings">
+    <div class="drawer-head">
+      <h2>设置</h2>
+      <button class="btn" data-close>关闭 (Esc)</button>
+    </div>
+    <div class="drawer-body">
+      <div class="set-group">
+        <div class="set-group-title">外观</div>
+        <div class="set-row">
+          <div>主题模式</div>
+          <div class="seg-control">
+            <button class="seg-btn" data-theme-set="system">跟随系统</button>
+            <button class="seg-btn" data-theme-set="light">浅色</button>
+            <button class="seg-btn active" data-theme-set="dark">深色</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-group-title">扫描与监控</div>
+        <div class="set-row">
+          <div>
+            <div>自动检查更新</div>
+            <div class="set-desc">扫描完成后通过 winget 检查可用更新</div>
+          </div>
+          <div class="switch on" data-toggle="autoUpdate"></div>
+        </div>
+        <div class="set-row">
+          <div>
+            <div>检测运行中的软件</div>
+            <div class="set-desc">每 1.5 秒枚举系统进程以同步状态</div>
+          </div>
+          <div class="switch on" data-toggle="detectRunning"></div>
+        </div>
+        <div class="set-row">
+          <div>
+            <div>显示 Store / UWP 应用</div>
+            <div class="set-desc">包含 Microsoft Store 安装的包</div>
+          </div>
+          <div class="switch on" data-toggle="showUwp"></div>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-group-title">AppDock 自身更新</div>
+        <div class="set-row">
+          <div>
+            <div>当前版本 <b class="tabular">v0.1.0</b></div>
+            <div class="set-desc" id="self-update-status">GitHub Releases · 签名校验已启用</div>
+          </div>
+          <button class="btn" id="btn-self-update">检查更新</button>
+        </div>
+        <div id="self-update-progress-wrap" style="display:none;">
+          <div class="progress-bar"><div class="progress-fill" id="self-update-fill" style="width:0%; background:var(--accent);"></div></div>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-group-title">关于与统计</div>
+        <div class="set-row"><span>已发现软件 / 真实图标</span><b class="tabular" id="stat-apps">0 / 0</b></div>
+        <div class="set-row"><span>运行中 / 可更新</span><b class="tabular" id="stat-state">0 / 0</b></div>
+        <div class="set-row" style="font-size:12px; color:var(--text-muted); word-break:break-all;">
+          %APPDATA%\AppDock\config.toml
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn" style="flex:1; justify-content:center;" id="btn-open-cfg">打开配置目录</button>
+          <button class="btn" style="flex:1; justify-content:center;" id="btn-open-gh">GitHub 仓库</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Uninstall Confirm Modal -->
+  <div class="modal-wrap" id="modal-uninstall">
+    <div class="modal">
+      <h3 id="uninstall-title">确认卸载软件</h3>
+      <p id="uninstall-desc">此操作将调用该软件的真实卸载程序，完成后会自动重新扫描并刷新列表。</p>
+      <div class="modal-actions">
+        <button class="btn" data-close>取消</button>
+        <button class="btn btn-danger" id="btn-confirm-uninstall">确认卸载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toasts"></div>
+
+  <script>
+    const CATEGORIES = ['游戏娱乐', '影音视听', '开发工具', '设计创作', '系统常用'];
+    const CAT_COLORS = {
+      '游戏娱乐': '#8b5cf6',
+      '影音视听': '#ec4899',
+      '开发工具': '#3b82f6',
+      '设计创作': '#f59e0b',
+      '系统常用': '#10b981'
+    };
+
+    let apps = [
+      { id: 'vscode', name: 'Visual Studio Code', short: 'VS', color: '#007ACC', publisher: 'Microsoft', version: '1.95.3', latestVersion: '1.96.1', sizeMB: 382, category: '开发工具', source: '注册表', running: true, updating: false, progress: 0 },
+      { id: 'steam', name: 'Steam', short: 'ST', color: '#1b2838', publisher: 'Valve Corporation', version: '2.10.91', latestVersion: null, sizeMB: 1240, category: '游戏娱乐', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'blender', name: 'Blender', short: 'BL', color: '#ea7600', publisher: 'Blender Foundation', version: '4.2.3', latestVersion: '4.3.0', sizeMB: 1080, category: '设计创作', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'wechat', name: '微信', short: '微', color: '#07C160', publisher: 'Tencent', version: '3.9.12', latestVersion: null, sizeMB: 690, category: '系统常用', source: '注册表', running: true, updating: false, progress: 0 },
+      { id: 'chrome', name: 'Google Chrome', short: 'CH', color: '#4285F4', publisher: 'Google LLC', version: '131.0.6778', latestVersion: '132.0.6834', sizeMB: 410, category: '系统常用', source: '注册表', running: true, updating: false, progress: 0 },
+      { id: 'qqmusic', name: 'QQ音乐', short: 'QQ', color: '#12B7F5', publisher: 'Tencent', version: '20.45', latestVersion: null, sizeMB: 310, category: '影音视听', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'git', name: 'Git for Windows', short: 'GT', color: '#F05032', publisher: 'The Git Dev Team', version: '2.46.0', latestVersion: '2.47.1', sizeMB: 190, category: '开发工具', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'bandizip', name: 'Bandizip', short: 'BZ', color: '#2563EB', publisher: 'Bandisoft', version: '7.35', latestVersion: null, sizeMB: 48, category: '系统常用', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'dingtalk', name: '钉钉', short: '钉', color: '#0089FF', publisher: 'Alibaba Group', version: '7.6.10', latestVersion: null, sizeMB: 720, category: '系统常用', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'potplayer', name: 'PotPlayer', short: 'PP', color: '#D97706', publisher: 'Kakao Corp.', version: '1.7.223', latestVersion: null, sizeMB: 96, category: '影音视听', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'figma', name: 'Figma Desktop', short: 'FG', color: '#A259FF', publisher: 'Figma, Inc.', version: '124.5.2', latestVersion: '124.6.0', sizeMB: 295, category: '设计创作', source: 'Store/UWP', running: false, updating: false, progress: 0 },
+      { id: 'terminal', name: 'Windows Terminal', short: 'WT', color: '#4B5563', publisher: 'Microsoft', version: '1.21.2911', latestVersion: null, sizeMB: 62, category: '开发工具', source: 'Store/UWP', running: true, updating: false, progress: 0 },
+      { id: 'obs', name: 'OBS Studio', short: 'OB', color: '#302E31', publisher: 'OBS Project', version: '30.2.3', latestVersion: null, sizeMB: 460, category: '影音视听', source: '注册表', running: false, updating: false, progress: 0 },
+      { id: 'epic', name: 'Epic Games Launcher', short: 'EP', color: '#313131', publisher: 'Epic Games', version: '16.12.1', latestVersion: null, sizeMB: 890, category: '游戏娱乐', source: '注册表', running: false, updating: false, progress: 0 }
+    ];
+
+    let state = {
+      filter: 'all',
+      search: '',
+      selectedId: 'vscode',
+      showUwp: true,
+      autoUpdate: true,
+      detectRunning: true,
+      updatedHistory: [],
+      pendingUninstallId: null
+    };
+
+    const $ = (s) => document.querySelector(s);
+    const toast = (msg) => {
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = msg;
+      $('#toasts').appendChild(el);
+      setTimeout(() => el.remove(), 2800);
+    };
+
+    function formatSize(mb) {
+      return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : mb + ' MB';
+    }
+
+    function visibleApps() {
+      return apps.filter(a => state.showUwp || a.source !== 'Store/UWP');
+    }
+
+    function filteredApps() {
+      const q = state.search.trim().toLowerCase();
+      return visibleApps().filter(a => {
+        if (state.filter === 'running' && !a.running) return false;
+        if (state.filter === 'updatable' && !a.latestVersion) return false;
+        if (CATEGORIES.includes(state.filter) && a.category !== state.filter) return false;
+        if (q && !(a.name.toLowerCase().includes(q) || a.publisher.toLowerCase().includes(q) || a.category.includes(q))) return false;
+        return true;
+      });
+    }
+
+    function renderSidebar() {
+      const vis = visibleApps();
+      $('#cnt-all').textContent = vis.length;
+      const runCnt = vis.filter(a => a.running).length;
+      const updCnt = vis.filter(a => a.latestVersion).length;
+      $('#cnt-running').textContent = runCnt;
+      $('#cnt-updatable').textContent = updCnt;
+      $('#top-update-badge').textContent = updCnt;
+      $('#top-update-badge').style.display = updCnt ? 'inline-flex' : 'none';
+
+      $('#stat-apps').textContent = `${vis.length} / ${vis.length}`;
+      $('#stat-state').textContent = `${runCnt} / ${updCnt}`;
+
+      const catNav = $('#cat-nav');
+      catNav.innerHTML = '<div class="nav-label">分类</div>' + CATEGORIES.map(cat => {
+        const cnt = vis.filter(a => a.category === cat).length;
+        return `<button class="nav-item ${state.filter === cat ? 'active' : ''}" data-filter="${cat}">
+          <span class="dot" style="background:${CAT_COLORS[cat]}; width:8px; height:8px;"></span>
+          ${cat}<span class="nav-count tabular">${cnt}</span>
+        </button>`;
+      }).join('');
+
+      document.querySelectorAll('.nav-item[data-filter]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.filter === state.filter);
+        btn.onclick = () => { state.filter = btn.dataset.filter; render(); };
+      });
+
+      const totalMB = vis.reduce((s, a) => s + a.sizeMB, 0);
+      $('#total-size').textContent = formatSize(totalMB);
+      $('#storage-bar').innerHTML = CATEGORIES.map(cat => {
+        const mb = vis.filter(a => a.category === cat).reduce((s, a) => s + a.sizeMB, 0);
+        const pct = totalMB ? (mb / totalMB) * 100 : 0;
+        return `<div class="storage-seg" style="width:${pct}%; background:${CAT_COLORS[cat]}"></div>`;
+      }).join('');
+    }
+
+    function renderHero() {
+      const vis = visibleApps();
+      const app = vis.find(a => a.id === state.selectedId) || vis[0];
+      if (!app) { $('#hero').style.display = 'none'; return; }
+      $('#hero').style.display = 'flex';
+      state.selectedId = app.id;
+
+      let primaryBtn = '';
+      if (app.updating) {
+        primaryBtn = `<div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
+          <div style="font-size:12px; color:var(--amber); font-weight:600;" class="tabular">正在更新… ${app.progress}%</div>
+          <div class="hero-progress"><div class="hero-progress-fill" style="width:${app.progress}%"></div></div>
+        </div>`;
+      } else if (app.latestVersion) {
+        primaryBtn = `<button class="btn btn-amber btn-hero" id="hero-update-btn">更新至 ${app.latestVersion}</button>
+                      <button class="btn btn-hero" id="hero-launch-btn">${app.running ? '结束运行' : '直接启动'}</button>`;
+      } else if (app.launching) {
+        primaryBtn = `<button class="btn btn-primary btn-hero" disabled>启动中…</button>`;
+      } else if (app.running) {
+        primaryBtn = `<button class="btn btn-danger btn-hero" id="hero-stop-btn">结束运行</button>`;
+      } else {
+        primaryBtn = `<button class="btn btn-primary btn-hero" id="hero-launch-btn">启动</button>`;
+      }
+
+      $('#hero').innerHTML = `
+        <div class="hero-bg" style="background: radial-gradient(circle at 20% 50%, ${app.color}, transparent 68%), linear-gradient(120deg, ${app.color}88, transparent);"></div>
+        <div class="hero-pattern"></div>
+        <div class="hero-icon" style="background:${app.color}">${app.short}</div>
+        <div class="hero-info">
+          <div class="hero-title-row">
+            <h1 class="hero-title">${app.name}</h1>
+            ${app.running ? '<span class="status-pill running"><span class="dot"></span>运行中</span>' : ''}
+            ${app.latestVersion ? `<span class="status-pill update">可更新 ${app.latestVersion}</span>` : ''}
+            <span class="status-pill source">${app.source}</span>
+          </div>
+          <div class="hero-meta tabular">
+            <span>发布者：${app.publisher}</span>
+            <span>版本：v${app.version}</span>
+            <span>分类：${app.category}</span>
+            <span>占用：${formatSize(app.sizeMB)}</span>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <div class="hero-btn-row">${primaryBtn}</div>
+          <div class="hero-btn-row">
+            <button class="btn" id="hero-open-dir">打开目录</button>
+            <button class="btn" id="hero-uninstall">卸载</button>
+          </div>
+        </div>
+      `;
+
+      const launchBtn = $('#hero-launch-btn');
+      if (launchBtn) launchBtn.onclick = () => app.running ? stopApp(app) : launchApp(app);
+      const stopBtn = $('#hero-stop-btn');
+      if (stopBtn) stopBtn.onclick = () => stopApp(app);
+      const updBtn = $('#hero-update-btn');
+      if (updBtn) updBtn.onclick = () => runUpdate(app);
+      $('#hero-open-dir').onclick = () => toast(`已打开 ${app.name} 安装目录`);
+      $('#hero-uninstall').onclick = () => openUninstall(app);
+    }
+
+    function renderGrid() {
+      const list = filteredApps();
+      const titleMap = { all: '全部软件', running: '运行中', updatable: '可更新' };
+      $('#grid-title').textContent = titleMap[state.filter] || state.filter;
+      $('#grid-sub').textContent = `${list.length} 个项目`;
+
+      if (!list.length) {
+        $('#grid').innerHTML = '';
+        $('#empty-state').style.display = 'block';
+        return;
+      }
+      $('#empty-state').style.display = 'none';
+      $('#grid').innerHTML = list.map(a => `
+        <article class="card ${a.id === state.selectedId ? 'selected' : ''}" data-id="${a.id}">
+          <div class="card-top">
+            <div class="card-icon" style="background:${a.color}">${a.short}</div>
+            <div class="card-badges">
+              ${a.running ? '<span class="mini-dot" style="background:var(--green)" title="运行中"></span>' : ''}
+              ${a.latestVersion ? '<span class="mini-dot" style="background:var(--amber)" title="可更新"></span>' : ''}
+            </div>
+          </div>
+          <div>
+            <div class="card-name">${a.name}</div>
+            <div class="card-sub tabular"><span>v${a.version}</span><span>${formatSize(a.sizeMB)}</span></div>
+          </div>
+          <div class="card-footer">
+            <span>${a.category}</span>
+            <span>${a.updating ? `更新中 ${a.progress}%` : a.running ? '运行中' : a.latestVersion ? '有更新' : a.source}</span>
+          </div>
+        </article>
+      `).join('');
+
+      document.querySelectorAll('.card').forEach(el => {
+        el.onclick = () => { state.selectedId = el.dataset.id; renderHero(); renderGrid(); };
+      });
+    }
+
+    function renderUpdatesDrawer() {
+      const list = visibleApps().filter(a => a.latestVersion || a.updating);
+      const wrap = $('#update-list');
+      if (!list.length) {
+        wrap.innerHTML = '<div class="empty" style="padding:36px 16px;"><h3>全部软件已是最新版本</h3><p>当前未检测到来自 winget 的可用更新。</p></div>';
+        $('#btn-update-all').disabled = true;
+      } else {
+        $('#btn-update-all').disabled = false;
+        wrap.innerHTML = list.map(a => `
+          <div class="update-item">
+            <div class="update-row">
+              <strong>${a.name}</strong>
+              <button class="btn ${a.updating ? '' : 'btn-amber'}" data-upd="${a.id}" ${a.updating ? 'disabled' : ''}>
+                ${a.updating ? `${a.progress}%` : '更新'}
+              </button>
+            </div>
+            <div class="update-ver tabular">v${a.version} → <b>v${a.latestVersion}</b> · winget</div>
+            ${a.updating ? `<div class="progress-bar"><div class="progress-fill" style="width:${a.progress}%"></div></div>` : ''}
+          </div>
+        `).join('');
+        wrap.querySelectorAll('[data-upd]').forEach(btn => {
+          btn.onclick = () => {
+            const app = apps.find(x => x.id === btn.dataset.upd);
+            if (app) runUpdate(app);
+          };
+        });
+      }
+
+      if (state.updatedHistory.length) {
+        $('#updated-history').style.display = 'block';
+        $('#updated-history-list').innerHTML = state.updatedHistory.map(h =>
+          `<div style="font-size:12px; color:var(--text-secondary); display:flex; justify-content:space-between;"><span>✓ ${h.name}</span><span class="tabular">v${h.ver}</span></div>`
+        ).join('');
+      }
+    }
+
+    function launchApp(app) {
+      app.launching = true;
+      render();
+      setTimeout(() => {
+        app.launching = false;
+        app.running = true;
+        toast(`已启动 ${app.name}`);
+        render();
+      }, 650);
+    }
+
+    function stopApp(app) {
+      app.running = false;
+      toast(`已结束 ${app.name} 进程树`);
+      render();
+    }
+
+    function runUpdate(app) {
+      if (app.updating || !app.latestVersion) return;
+      app.updating = true;
+      app.progress = 8;
+      render();
+      const timer = setInterval(() => {
+        app.progress = Math.min(100, app.progress + 18);
+        render();
+        if (app.progress >= 100) {
+          clearInterval(timer);
+          app.updating = false;
+          app.version = app.latestVersion;
+          state.updatedHistory.unshift({ name: app.name, ver: app.version });
+          app.latestVersion = null;
+          toast(`更新完成：${app.name} 已升至 v${app.version}`);
+          render();
+        }
+      }, 220);
+    }
+
+    function openDrawer(id) {
+      closeAll();
+      $('#backdrop').classList.add('open');
+      $(id).classList.add('open');
+    }
+
+    function openUninstall(app) {
+      state.pendingUninstallId = app.id;
+      $('#uninstall-title').textContent = `卸载「${app.name}」？`;
+      $('#uninstall-desc').textContent = `将调用真实卸载程序移除 ${app.name}（v${app.version}），完成后自动重新扫描。`;
+      $('#backdrop').classList.add('open');
+      $('#modal-uninstall').classList.add('open');
+    }
+
+    function closeAll() {
+      $('#backdrop').classList.remove('open');
+      document.querySelectorAll('.drawer, .modal-wrap').forEach(el => el.classList.remove('open'));
+    }
+
+    function render() {
+      renderSidebar();
+      renderHero();
+      renderGrid();
+      renderUpdatesDrawer();
+    }
+
+    // Bind events
+    $('#search-input').oninput = (e) => { state.search = e.target.value; renderGrid(); };
+    $('#btn-reset-filter').onclick = () => { state.filter = 'all'; state.search = ''; $('#search-input').value = ''; render(); };
+    $('#btn-updates').onclick = () => openDrawer('#drawer-updates');
+    $('#btn-settings').onclick = () => openDrawer('#drawer-settings');
+    $('#backdrop').onclick = closeAll;
+    document.querySelectorAll('[data-close]').forEach(b => b.onclick = closeAll);
+
+    $('#btn-scan').onclick = () => {
+      const icon = $('#scan-icon');
+      icon.classList.add('spin');
+      $('#btn-scan').disabled = true;
+      setTimeout(() => {
+        icon.classList.remove('spin');
+        $('#btn-scan').disabled = false;
+        toast(`扫描完成：发现 ${visibleApps().length} 个已安装软件`);
+      }, 900);
+    };
+
+    $('#btn-check-winget').onclick = () => {
+      const cnt = visibleApps().filter(a => a.latestVersion).length;
+      toast(`检查完成：发现 ${cnt} 个可用更新`);
+    };
+
+    $('#btn-update-all').onclick = () => {
+      visibleApps().filter(a => a.latestVersion && !a.updating).forEach(runUpdate);
+    };
+
+    $('#btn-confirm-uninstall').onclick = () => {
+      const id = state.pendingUninstallId;
+      const app = apps.find(a => a.id === id);
+      apps = apps.filter(a => a.id !== id);
+      closeAll();
+      toast(`已卸载 ${app ? app.name : '软件'} 并重新扫描`);
+      render();
+    };
+
+    document.querySelectorAll('[data-theme-set]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('[data-theme-set]').forEach(x => x.classList.remove('active'));
+        btn.classList.add('active');
+        const mode = btn.dataset.themeSet;
+        const resolved = mode === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : mode;
+        document.documentElement.setAttribute('data-theme', resolved);
+      };
+    });
+
+    document.querySelectorAll('[data-toggle]').forEach(sw => {
+      sw.onclick = () => {
+        sw.classList.toggle('on');
+        const key = sw.dataset.toggle;
+        state[key] = sw.classList.contains('on');
+        render();
+      };
+    });
+
+    $('#btn-self-update').onclick = (e) => {
+      const btn = e.currentTarget;
+      if (btn.dataset.ready) { toast('正在重启并更新至 AppDock v0.2.0…'); return; }
+      btn.disabled = true;
+      $('#self-update-status').textContent = '正在从 GitHub Releases 下载并校验签名…';
+      $('#self-update-progress-wrap').style.display = 'block';
+      let p = 0;
+      const t = setInterval(() => {
+        p = Math.min(100, p + 25);
+        $('#self-update-fill').style.width = p + '%';
+        if (p >= 100) {
+          clearInterval(t);
+          btn.disabled = false;
+          btn.dataset.ready = '1';
+          btn.textContent = '重启并更新';
+          btn.classList.add('btn-primary');
+          $('#self-update-status').textContent = '新版本 v0.2.0 已就绪（签名校验通过）';
+          toast('AppDock v0.2.0 已下载，可随时重启更新');
+        }
+      }, 250);
+    };
+
+    $('#btn-open-cfg').onclick = () => toast('已打开 %APPDATA%\\AppDock');
+    $('#btn-open-gh').onclick = () => toast('已打开 AppDock GitHub Releases');
+
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        $('#search-input').focus();
+      } else if (e.key === 'Escape') {
+        closeAll();
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>

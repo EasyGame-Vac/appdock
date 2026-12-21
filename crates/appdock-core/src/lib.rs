@@ -5,6 +5,8 @@
 pub mod actions;
 pub mod data;
 pub mod dock;
+pub mod github;
+pub mod plugins;
 pub mod running;
 pub mod scan;
 pub mod winget;

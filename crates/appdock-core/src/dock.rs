@@ -106,6 +106,8 @@ pub struct Dock {
     pub watch_running: bool,
     pub show_store_apps: bool,
     pub launching: Option<String>,
+    /// 最近通过 AppDock 启动过的软件 ID（最新在前），供控制台「常用软件」组件使用。
+    pub recent_launches: Vec<String>,
     launch_child: Option<Child>,
     launch_done_at: f64,
     pub updated_log: Vec<UpdatedEntry>,
@@ -185,6 +187,7 @@ impl Dock {
             watch_running: true,
             show_store_apps: true,
             launching: None,
+            recent_launches: Vec::new(),
             launch_child: None,
             launch_done_at: 0.0,
             updated_log: Vec::new(),
@@ -645,6 +648,8 @@ impl Dock {
         }
         self.running
             .retain(|id, _| self.items.iter().any(|a| a.id == *id));
+        self.recent_launches
+            .retain(|id| self.items.iter().any(|a| a.id == *id));
         let mut updates = std::mem::take(&mut self.updates);
         winget::assign_app_ids(&self.items, &mut updates);
         self.updates = updates;
@@ -708,11 +713,13 @@ impl Dock {
         }
         match actions::spawn_launch(app) {
             Ok(Launched::Tracked(child)) => {
+                self.record_launch(id);
                 self.launching = Some(id.to_string());
                 self.launch_child = Some(child);
                 self.launch_done_at = self.clock + LAUNCH_DELAY;
             }
             Ok(Launched::Detached) => {
+                self.record_launch(id);
                 self.push_toast(ToastKind::Ok, ToastIcon::Play, format!("已启动 {name}"));
                 self.request_running_rescan();
             }
@@ -758,6 +765,12 @@ impl Dock {
                 wake();
             }
         });
+    }
+
+    fn record_launch(&mut self, id: &str) {
+        self.recent_launches.retain(|item| item != id);
+        self.recent_launches.insert(0, id.to_string());
+        self.recent_launches.truncate(12);
     }
 
     fn handle_stopped(&mut self, name: String, killed: usize, error: Option<String>) -> bool {

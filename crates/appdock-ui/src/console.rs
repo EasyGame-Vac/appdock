@@ -1,0 +1,1838 @@
+//! 控制台（Console）状态模型：手机桌面式统一网格（系统功能 / 小组件 / AppIcon / 文件夹）、
+//! 文件夹组合、布局持久化、笔记与本地音乐播放。
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rune::{AudioClip, AudioClipPlayer, AudioOutputState, TextEdit};
+
+/// 桌面小组件类型。系统功能是独立的内置桌面项，不在此枚举中。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetKind {
+    DevProjects,
+    Notes,
+    Music,
+}
+
+impl WidgetKind {
+    pub const ALL: [WidgetKind; 3] = [
+        WidgetKind::DevProjects,
+        WidgetKind::Notes,
+        WidgetKind::Music,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            WidgetKind::DevProjects => "dev_projects",
+            WidgetKind::Notes => "notes",
+            WidgetKind::Music => "music",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            WidgetKind::DevProjects => "本地项目",
+            WidgetKind::Notes => "笔记",
+            WidgetKind::Music => "音乐",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            WidgetKind::DevProjects => "devctl 本地项目启停、重启、日志与端口总览",
+            WidgetKind::Notes => "多行随手记，每个实例独立保存到本机",
+            WidgetKind::Music => "本地音频播放器：播放列表、进度、音量与切歌",
+        }
+    }
+
+    pub fn min_size(self) -> (u8, u8) {
+        match self {
+            WidgetKind::DevProjects => (3, 2),
+            WidgetKind::Notes => (2, 2),
+            WidgetKind::Music => (3, 2),
+        }
+    }
+
+    pub fn default_size(self) -> (u8, u8) {
+        match self {
+            WidgetKind::DevProjects => (4, 2),
+            WidgetKind::Notes => (3, 2),
+            WidgetKind::Music => (4, 2),
+        }
+    }
+}
+
+pub const SYSTEM_MIN_SIZE: (u8, u8) = (3, 2);
+pub const SYSTEM_DEFAULT_SIZE: (u8, u8) = (3, 2);
+/// 插件组件的通用最小尺寸（更具体的尺寸由插件清单在添加时决定，加载时按此下限兜底）。
+pub const PLUGIN_MIN_SIZE: (u8, u8) = (2, 2);
+pub const MAX_WIDGET_W: u8 = 8;
+pub const MAX_WIDGET_H: u8 = 6;
+pub const MAX_ICON_LEVEL: u8 = 3;
+
+/// 桌面元素种类（桌面上只允许：系统功能、小组件、AppIcon、文件夹）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeskItemKind {
+    /// 系统功能：默认存在、不可移除，内部固定 6 个功能键。
+    System,
+    /// 内置小组件：本地项目 / 笔记 / 音乐，尺寸为任意 n×m。
+    Widget(WidgetKind),
+    /// 插件提供的小组件：由 plugin_id + widget_id 定位。
+    Plugin { plugin_id: String, widget_id: String },
+    /// 本机软件图标：1×1 / 2×2 / 3×3。
+    App { app_id: String },
+    /// 多个 AppIcon 合并成的文件夹：1×1 / 2×2 / 3×3，可自定义名称。
+    Folder { name: String, apps: Vec<String> },
+}
+
+/// 桌面上一个占格元素。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeskItem {
+    pub id: u64,
+    pub kind: DeskItemKind,
+    pub w: u8,
+    pub h: u8,
+}
+
+impl DeskItem {
+    pub fn is_app(&self) -> bool {
+        matches!(self.kind, DeskItemKind::App { .. })
+    }
+
+    pub fn is_folder(&self) -> bool {
+        matches!(self.kind, DeskItemKind::Folder { .. })
+    }
+
+    pub fn is_system(&self) -> bool {
+        matches!(self.kind, DeskItemKind::System)
+    }
+
+    pub fn is_square(&self) -> bool {
+        self.is_app() || self.is_folder()
+    }
+
+    pub fn size_level(&self) -> u8 {
+        self.w.clamp(1, MAX_ICON_LEVEL)
+    }
+
+    pub fn title(&self) -> String {
+        match &self.kind {
+            DeskItemKind::System => "系统功能".into(),
+            DeskItemKind::Widget(kind) => kind.title().into(),
+            DeskItemKind::Plugin { widget_id, .. } => widget_id.clone(),
+            DeskItemKind::App { .. } => "应用".into(),
+            DeskItemKind::Folder { name, .. } => {
+                if name.trim().is_empty() {
+                    "文件夹".into()
+                } else {
+                    name.clone()
+                }
+            }
+        }
+    }
+
+    /// 按元素类型修正尺寸：App/文件夹保持 1~3 的方形档位；小组件/系统功能保持 n×m 范围。
+    pub fn clamp_size(&mut self) {
+        match self.kind {
+            DeskItemKind::App { .. } | DeskItemKind::Folder { .. } => {
+                let s = self.w.clamp(1, MAX_ICON_LEVEL);
+                self.w = s;
+                self.h = s;
+            }
+            DeskItemKind::System => {
+                self.w = self.w.clamp(SYSTEM_MIN_SIZE.0, MAX_WIDGET_W);
+                self.h = self.h.clamp(SYSTEM_MIN_SIZE.1, MAX_WIDGET_H);
+            }
+            DeskItemKind::Widget(kind) => {
+                let (min_w, min_h) = kind.min_size();
+                self.w = self.w.clamp(min_w, MAX_WIDGET_W);
+                self.h = self.h.clamp(min_h, MAX_WIDGET_H);
+            }
+            DeskItemKind::Plugin { .. } => {
+                self.w = self.w.clamp(PLUGIN_MIN_SIZE.0, MAX_WIDGET_W);
+                self.h = self.h.clamp(PLUGIN_MIN_SIZE.1, MAX_WIDGET_H);
+            }
+        }
+    }
+}
+
+/// 网格度量与分页。
+#[derive(Clone, Copy, Debug)]
+pub struct DeskMetrics {
+    pub cols: usize,
+    pub rows: usize,
+    pub cell: f32,
+    pub gap: f32,
+    pub grid_w: f32,
+    pub grid_h: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlacedItem {
+    pub item_index: usize,
+    pub item_id: u64,
+    pub page: usize,
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeskLayout {
+    pub root: [f32; 4],
+    pub metrics: DeskMetrics,
+    pub grid_x: f32,
+    pub grid_y: f32,
+    pub page_w: f32,
+    pub pages: Vec<Vec<PlacedItem>>,
+}
+
+impl DeskLayout {
+    pub fn item_rect(&self, p: &PlacedItem) -> [f32; 4] {
+        let pitch = self.metrics.cell + self.metrics.gap;
+        let x = self.grid_x + p.x as f32 * pitch;
+        let y = self.grid_y + p.y as f32 * pitch;
+        let w = p.w as f32 * self.metrics.cell + p.w.saturating_sub(1) as f32 * self.metrics.gap;
+        let h = p.h as f32 * self.metrics.cell + p.h.saturating_sub(1) as f32 * self.metrics.gap;
+        [x, y, w, h]
+    }
+
+    pub fn placed(&self, item_id: u64) -> Option<&PlacedItem> {
+        self.pages.iter().flatten().find(|p| p.item_id == item_id)
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len().max(1)
+    }
+
+    pub fn hit_test(&self, page: usize, wx: f32, wy: f32, exclude: Option<u64>) -> Option<&PlacedItem> {
+        let entries = self.pages.get(page)?;
+        entries.iter().find(|p| {
+            if Some(p.item_id) == exclude {
+                return false;
+            }
+            let [x, y, w, h] = self.item_rect(p);
+            wx >= x - 4.0 && wx <= x + w + 4.0 && wy >= y - 4.0 && wy <= y + h + 4.0
+        })
+    }
+}
+
+/// 长按 App 弹出的操作小窗口状态。
+#[derive(Clone, Debug)]
+pub struct AppMenuState {
+    pub app_id: String,
+    pub item_id: u64,
+}
+
+/// 桌面拖拽状态（排序 / 合并文件夹）。
+#[derive(Clone, Debug)]
+pub struct DeskDrag {
+    pub item_id: u64,
+    pub active: bool,
+    pub snapshot: Vec<DeskItem>,
+    pub pointer: [f32; 2],
+    pub merge_target: Option<u64>,
+    pub drop_target: Option<u64>,
+    pub drop_after: bool,
+}
+
+/// 桌面项调整大小状态。
+#[derive(Clone, Debug)]
+pub struct DeskResize {
+    pub item_id: u64,
+    pub start_pointer: [f32; 2],
+    pub start_w: u8,
+    pub start_h: u8,
+    pub snapshot_item: DeskItem,
+    pub changed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerTab {
+    Recommended,
+    Quick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerCategory {
+    All,
+    Tools,
+    Life,
+    AddApps,
+}
+
+#[derive(Clone, Debug)]
+pub struct MusicTrack {
+    pub path: String,
+    pub title: String,
+}
+
+impl MusicTrack {
+    pub fn from_path(path: &str) -> Self {
+        let title = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("未知曲目")
+            .to_string();
+        Self {
+            path: path.to_string(),
+            title,
+        }
+    }
+}
+
+/// 当前已解码并打开的曲目（播放 / 暂停由 [`AudioClipPlayer`] 管理）。
+pub struct ActiveMusic {
+    pub player: AudioClipPlayer,
+    pub track_index: usize,
+    pub title: String,
+    pub duration_secs: f64,
+    pub position_secs: f64,
+}
+
+pub struct ConsoleState {
+    pub items: Vec<DeskItem>,
+    pub next_item_id: u64,
+    pub picker_open: bool,
+    pub picker_tab: PickerTab,
+    pub picker_category: PickerCategory,
+    pub page: usize,
+    pub edit_mode: bool,
+    pub wallpaper_variant: u8,
+    pub wallpaper_soft: bool,
+    /// 控制台内容区域在窗口中的实际矩形（由 console-root 的 on_layout 写入）。
+    pub root_rect: [f32; 4],
+    pub pinned_apps: Vec<String>,
+    pub drag: Option<DeskDrag>,
+    pub resize: Option<DeskResize>,
+    pub app_menu: Option<AppMenuState>,
+    /// 弹窗打开时点到桌面 App 的意图：该次按压用于关闭弹窗并拖拽 / 抑制启动。
+    pub menu_dismiss_item: Option<u64>,
+    pub folder_panel: Option<u64>,
+    pub rename_folder: Option<u64>,
+    pub rename_input: TextEdit,
+    /// 每个笔记小组件实例各自一个多行输入状态（按桌面项 id 区分）。
+    pub notes: HashMap<u64, TextEdit>,
+    pub note_error: Option<String>,
+    pub music_tracks: Vec<MusicTrack>,
+    pub current_track: Option<usize>,
+    pub music_player: Option<ActiveMusic>,
+    pub music_volume: f32,
+    pub music_muted: bool,
+    pub music_error: Option<String>,
+}
+
+fn config_path() -> PathBuf {
+    crate::config_dir().join("console.ini")
+}
+
+fn playlist_path() -> PathBuf {
+    crate::config_dir().join("music-playlist.txt")
+}
+
+pub fn note_file_path(id: u64) -> PathBuf {
+    crate::config_dir().join(format!("note-{id}.txt"))
+}
+
+impl Default for ConsoleState {
+    fn default() -> Self {
+        Self::load()
+    }
+}
+
+fn default_widget_id(kind: WidgetKind) -> u64 {
+    match kind {
+        WidgetKind::DevProjects => 2,
+        WidgetKind::Notes => 3,
+        WidgetKind::Music => 4,
+    }
+}
+
+fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
+    let note_id = note_id.unwrap_or_else(|| default_widget_id(WidgetKind::Notes));
+    vec![
+        DeskItem {
+            id: 1,
+            kind: DeskItemKind::System,
+            w: SYSTEM_DEFAULT_SIZE.0,
+            h: SYSTEM_DEFAULT_SIZE.1,
+        },
+        DeskItem {
+            id: default_widget_id(WidgetKind::DevProjects),
+            kind: DeskItemKind::Widget(WidgetKind::DevProjects),
+            w: WidgetKind::DevProjects.default_size().0,
+            h: WidgetKind::DevProjects.default_size().1,
+        },
+        DeskItem {
+            id: note_id,
+            kind: DeskItemKind::Widget(WidgetKind::Notes),
+            w: WidgetKind::Notes.default_size().0,
+            h: WidgetKind::Notes.default_size().1,
+        },
+        DeskItem {
+            id: default_widget_id(WidgetKind::Music),
+            kind: DeskItemKind::Widget(WidgetKind::Music),
+            w: WidgetKind::Music.default_size().0,
+            h: WidgetKind::Music.default_size().1,
+        },
+    ]
+}
+
+fn sanitize_items(raw: Vec<DeskItem>) -> Vec<DeskItem> {
+    let mut used_ids: HashSet<u64> = HashSet::new();
+    let mut used_apps: HashSet<String> = HashSet::new();
+    let mut out: Vec<DeskItem> = Vec::new();
+    let mut has_system = false;
+    for mut item in raw {
+        if item.id == 0 || used_ids.contains(&item.id) {
+            item.id = used_ids.iter().copied().max().unwrap_or(0).saturating_add(1);
+        }
+        match item.kind.clone() {
+            DeskItemKind::System => {
+                if has_system {
+                    continue;
+                }
+                has_system = true;
+                item.kind = DeskItemKind::System;
+                item.clamp_size();
+                used_ids.insert(item.id);
+                out.push(item);
+            }
+            DeskItemKind::Widget(kind) => {
+                item.kind = DeskItemKind::Widget(kind);
+                item.clamp_size();
+                used_ids.insert(item.id);
+                out.push(item);
+            }
+            DeskItemKind::Plugin {
+                plugin_id,
+                widget_id,
+            } => {
+                let plugin_id = plugin_id.trim().to_string();
+                let widget_id = widget_id.trim().to_string();
+                if plugin_id.is_empty() || widget_id.is_empty() {
+                    continue;
+                }
+                item.kind = DeskItemKind::Plugin {
+                    plugin_id,
+                    widget_id,
+                };
+                item.clamp_size();
+                used_ids.insert(item.id);
+                out.push(item);
+            }
+            DeskItemKind::App { app_id } => {
+                let app_id = app_id.trim().to_string();
+                if app_id.is_empty() || !used_apps.insert(app_id.clone()) {
+                    continue;
+                }
+                item.kind = DeskItemKind::App { app_id };
+                item.clamp_size();
+                used_ids.insert(item.id);
+                out.push(item);
+            }
+            DeskItemKind::Folder { name, apps } => {
+                let mut members: Vec<String> = Vec::new();
+                for id in apps {
+                    let id = id.trim().to_string();
+                    if id.is_empty() || !used_apps.insert(id.clone()) {
+                        continue;
+                    }
+                    members.push(id);
+                }
+                let clean_name = {
+                    let trimmed = name.trim();
+                    if trimmed.is_empty() {
+                        "文件夹".to_string()
+                    } else {
+                        trimmed.chars().take(24).collect()
+                    }
+                };
+                if members.len() >= 2 {
+                    item.kind = DeskItemKind::Folder {
+                        name: clean_name,
+                        apps: members,
+                    };
+                    item.clamp_size();
+                    used_ids.insert(item.id);
+                    out.push(item);
+                } else if members.len() == 1 {
+                    item.kind = DeskItemKind::App {
+                        app_id: members.remove(0),
+                    };
+                    item.clamp_size();
+                    used_ids.insert(item.id);
+                    out.push(item);
+                }
+            }
+        }
+    }
+    if !has_system {
+        let id = used_ids.iter().copied().max().unwrap_or(0).saturating_add(1);
+        out.insert(
+            0,
+            DeskItem {
+                id,
+                kind: DeskItemKind::System,
+                w: SYSTEM_DEFAULT_SIZE.0,
+                h: SYSTEM_DEFAULT_SIZE.1,
+            },
+        );
+    }
+    out
+}
+
+impl ConsoleState {
+    pub fn load() -> Self {
+        let mut state = Self {
+            items: Vec::new(),
+            next_item_id: 1,
+            picker_open: false,
+            picker_tab: PickerTab::Recommended,
+            picker_category: PickerCategory::All,
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            resize: None,
+            app_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Self::load_playlist(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        };
+
+        let mut loaded = false;
+        if let Ok(text) = std::fs::read_to_string(config_path())
+            && let Some(parsed) = Self::parse_config(&text)
+        {
+            state.items = sanitize_items(parsed.items);
+            state.pinned_apps = parsed.pinned_apps;
+            state.music_volume = parsed.music_volume.clamp(0.0, 1.0);
+            state.music_muted = parsed.music_muted;
+            loaded = true;
+        }
+        if !loaded {
+            state.items = default_items(None);
+        }
+        state.next_item_id = state
+            .items
+            .iter()
+            .map(|w| w.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        for item in state.items.clone() {
+            if matches!(item.kind, DeskItemKind::Widget(WidgetKind::Notes)) {
+                state.ensure_note(item.id);
+            }
+        }
+        state
+    }
+
+    fn load_playlist() -> Vec<MusicTrack> {
+        let Ok(text) = std::fs::read_to_string(playlist_path()) else {
+            return Vec::new();
+        };
+        let mut tracks: Vec<MusicTrack> = Vec::new();
+        for line in text.lines() {
+            let path = line.trim();
+            if path.is_empty() {
+                continue;
+            }
+            if tracks.iter().any(|t| t.path == path) {
+                continue;
+            }
+            tracks.push(MusicTrack::from_path(path));
+        }
+        tracks
+    }
+
+    fn parse_config(text: &str) -> Option<ParsedConfig> {
+        let mut version: Option<u32> = None;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=')
+                && key.trim() == "version"
+            {
+                version = value.trim().parse().ok();
+                break;
+            }
+        }
+        match version? {
+            1 => Self::parse_legacy_config(text),
+            2 => Self::parse_v2_config(text),
+            _ => None,
+        }
+    }
+
+    /// 旧版（version=1，卡片式控制台）迁移：保留音乐设置、固定列表与笔记文件 ID。
+    fn parse_legacy_config(text: &str) -> Option<ParsedConfig> {
+        let mut pinned = Vec::new();
+        let mut note_id: Option<u64> = None;
+        let mut music_volume = 0.8f32;
+        let mut music_muted = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                "widget" => {
+                    if let Some((id, kind)) = value.split_once(':')
+                        && kind.trim() == "notes"
+                        && let Ok(id) = id.trim().parse::<u64>()
+                    {
+                        note_id.get_or_insert(id);
+                    }
+                }
+                "pin" => {
+                    let id = value.trim();
+                    if !id.is_empty() && !pinned.iter().any(|p: &String| p == id) {
+                        pinned.push(id.to_string());
+                    }
+                }
+                "music_volume" => {
+                    if let Ok(v) = value.trim().parse::<f32>() {
+                        music_volume = v;
+                    }
+                }
+                "music_muted" => {
+                    music_muted = matches!(value.trim(), "1" | "true" | "yes" | "on");
+                }
+                _ => {}
+            }
+        }
+        Some(ParsedConfig {
+            items: default_items(note_id),
+            pinned_apps: pinned,
+            music_volume,
+            music_muted,
+        })
+    }
+
+    fn parse_v2_config(text: &str) -> Option<ParsedConfig> {
+        let mut items: Vec<DeskItem> = Vec::new();
+        let mut pinned_apps: Vec<String> = Vec::new();
+        let mut music_volume = 0.8f32;
+        let mut music_muted = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                "system" => {
+                    let mut it = value.splitn(3, ':');
+                    let (Some(id), Some(w), Some(h)) = (it.next(), it.next(), it.next()) else {
+                        continue;
+                    };
+                    if let (Ok(id), Ok(w), Ok(h)) = (
+                        id.trim().parse::<u64>(),
+                        w.trim().parse::<u8>(),
+                        h.trim().parse::<u8>(),
+                    ) {
+                        items.push(DeskItem {
+                            id,
+                            kind: DeskItemKind::System,
+                            w,
+                            h,
+                        });
+                    }
+                }
+                "widget" => {
+                    let mut it = value.splitn(4, ':');
+                    let (Some(id), Some(kind), Some(w), Some(h)) =
+                        (it.next(), it.next(), it.next(), it.next())
+                    else {
+                        continue;
+                    };
+                    let Some(kind) = WidgetKind::from_key(kind.trim()) else {
+                        continue;
+                    };
+                    if let (Ok(id), Ok(w), Ok(h)) = (
+                        id.trim().parse::<u64>(),
+                        w.trim().parse::<u8>(),
+                        h.trim().parse::<u8>(),
+                    ) {
+                        items.push(DeskItem {
+                            id,
+                            kind: DeskItemKind::Widget(kind),
+                            w,
+                            h,
+                        });
+                    }
+                }
+                "plugin" => {
+                    let mut it = value.splitn(5, ':');
+                    let (Some(id), Some(w), Some(h), Some(plugin_id), Some(widget_id)) =
+                        (it.next(), it.next(), it.next(), it.next(), it.next())
+                    else {
+                        continue;
+                    };
+                    if let (Ok(id), Ok(w), Ok(h)) = (
+                        id.trim().parse::<u64>(),
+                        w.trim().parse::<u8>(),
+                        h.trim().parse::<u8>(),
+                    ) {
+                        let plugin_id = plugin_id.trim();
+                        let widget_id = widget_id.trim();
+                        if !plugin_id.is_empty() && !widget_id.is_empty() {
+                            items.push(DeskItem {
+                                id,
+                                kind: DeskItemKind::Plugin {
+                                    plugin_id: plugin_id.to_string(),
+                                    widget_id: widget_id.to_string(),
+                                },
+                                w,
+                                h,
+                            });
+                        }
+                    }
+                }
+                "app" => {
+                    let mut it = value.splitn(4, ':');
+                    let (Some(id), Some(w), Some(h), Some(app_id)) =
+                        (it.next(), it.next(), it.next(), it.next())
+                    else {
+                        continue;
+                    };
+                    if let (Ok(id), Ok(w), Ok(h)) = (
+                        id.trim().parse::<u64>(),
+                        w.trim().parse::<u8>(),
+                        h.trim().parse::<u8>(),
+                    ) {
+                        let app_id = app_id.trim();
+                        if !app_id.is_empty() {
+                            items.push(DeskItem {
+                                id,
+                                kind: DeskItemKind::App {
+                                    app_id: app_id.to_string(),
+                                },
+                                w,
+                                h,
+                            });
+                        }
+                    }
+                }
+                "folder" => {
+                    let mut it = value.splitn(4, ':');
+                    let (Some(id), Some(w), Some(h), Some(name)) =
+                        (it.next(), it.next(), it.next(), it.next())
+                    else {
+                        continue;
+                    };
+                    if let (Ok(id), Ok(w), Ok(h)) = (
+                        id.trim().parse::<u64>(),
+                        w.trim().parse::<u8>(),
+                        h.trim().parse::<u8>(),
+                    ) {
+                        items.push(DeskItem {
+                            id,
+                            kind: DeskItemKind::Folder {
+                                name: name.trim().to_string(),
+                                apps: Vec::new(),
+                            },
+                            w,
+                            h,
+                        });
+                    }
+                }
+                "folder_app" => {
+                    if let Some((folder_id, app_id)) = value.split_once(':')
+                        && let Ok(folder_id) = folder_id.trim().parse::<u64>()
+                        && let Some(item) = items.iter_mut().find(|i| i.id == folder_id)
+                        && let DeskItemKind::Folder { apps, .. } = &mut item.kind
+                    {
+                        let app_id = app_id.trim();
+                        if !app_id.is_empty() && !apps.iter().any(|a| a == app_id) {
+                            apps.push(app_id.to_string());
+                        }
+                    }
+                }
+                "hidden" => {
+                    // 旧版 v2 配置的已隐藏列表：桌面 App 改为用户手动添加后不再使用该字段。
+                }
+                "pin" => {
+                    let id = value.trim();
+                    if !id.is_empty() && !pinned_apps.iter().any(|a| a == id) {
+                        pinned_apps.push(id.to_string());
+                    }
+                }
+                "music_volume" => {
+                    if let Ok(v) = value.trim().parse::<f32>() {
+                        music_volume = v;
+                    }
+                }
+                "music_muted" => {
+                    music_muted = matches!(value.trim(), "1" | "true" | "yes" | "on");
+                }
+                _ => {}
+            }
+        }
+        let items = sanitize_items(items);
+        Some(ParsedConfig {
+            items,
+            pinned_apps,
+            music_volume,
+            music_muted,
+        })
+    }
+
+    pub fn save_config(&self) -> Result<(), String> {
+        let dir = crate::config_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+        let mut out = String::from("version=2\n");
+        for item in &self.items {
+            match &item.kind {
+                DeskItemKind::System => {
+                    out.push_str(&format!("system={}:{}:{}\n", item.id, item.w, item.h));
+                }
+                DeskItemKind::Widget(kind) => {
+                    out.push_str(&format!(
+                        "widget={}:{}:{}:{}\n",
+                        item.id,
+                        kind.key(),
+                        item.w,
+                        item.h
+                    ));
+                }
+                DeskItemKind::Plugin {
+                    plugin_id,
+                    widget_id,
+                } => {
+                    out.push_str(&format!(
+                        "plugin={}:{}:{}:{}:{}\n",
+                        item.id, item.w, item.h, plugin_id, widget_id
+                    ));
+                }
+                DeskItemKind::App { app_id } => {
+                    out.push_str(&format!("app={}:{}:{}:{}\n", item.id, item.w, item.h, app_id));
+                }
+                DeskItemKind::Folder { name, apps } => {
+                    out.push_str(&format!(
+                        "folder={}:{}:{}:{}\n",
+                        item.id, item.w, item.h, name
+                    ));
+                    for app in apps {
+                        out.push_str(&format!("folder_app={}:{}\n", item.id, app));
+                    }
+                }
+            }
+        }
+        for app in &self.pinned_apps {
+            out.push_str(&format!("pin={app}\n"));
+        }
+        out.push_str(&format!("music_volume={:.2}\n", self.music_volume));
+        out.push_str(&format!("music_muted={}\n", u8::from(self.music_muted)));
+        let path = config_path();
+        std::fs::write(&path, out).map_err(|e| format!("无法写入 {}：{e}", path.display()))
+    }
+
+    pub fn save_playlist(&self) -> Result<(), String> {
+        let dir = crate::config_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+        let mut out = String::new();
+        for track in &self.music_tracks {
+            out.push_str(&track.path);
+            out.push('\n');
+        }
+        let path = playlist_path();
+        std::fs::write(&path, out).map_err(|e| format!("无法写入 {}：{e}", path.display()))
+    }
+
+    /* ---------------- 网格布局 ---------------- */
+
+    pub fn metrics(&self) -> DeskMetrics {
+        const ROOT_TOP: f32 = 12.0;
+        const ROOT_BOTTOM: f32 = 12.0;
+        const HEADER_H: f32 = 62.0;
+        const DOTS_H: f32 = 24.0;
+        const DOCK_H: f32 = 88.0;
+        const PAGE_PAD_V: f32 = 8.0;
+        let root_w = self.root_rect[2].max(360.0);
+        let root_h = self.root_rect[3].max(320.0);
+        let pager_h = (root_h - ROOT_TOP - ROOT_BOTTOM - HEADER_H - DOTS_H - DOCK_H).max(220.0);
+        let avail_w = (root_w - 56.0).max(320.0);
+        let gap = if avail_w < 900.0 { 12.0 } else { 16.0 };
+        let cols = (((avail_w + gap) / (98.0 + gap)).floor() as usize).clamp(4, 14);
+        let cell = (avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32;
+        let inner_h = (pager_h - PAGE_PAD_V).max(160.0);
+        let rows = (((inner_h + gap) / (cell + gap)).floor() as usize).clamp(2, 12);
+        let grid_w = cols as f32 * cell + (cols - 1) as f32 * gap;
+        let grid_h = rows as f32 * cell + (rows - 1) as f32 * gap;
+        DeskMetrics {
+            cols,
+            rows,
+            cell,
+            gap,
+            grid_w,
+            grid_h,
+        }
+    }
+
+    pub fn layout(&self) -> DeskLayout {
+        let metrics = self.metrics();
+        let root = self.root_rect;
+        let cols = metrics.cols;
+        let rows = metrics.rows;
+        let mut pages: Vec<Vec<PlacedItem>> = vec![Vec::new()];
+        let mut occ: Vec<HashSet<(usize, usize)>> = vec![HashSet::new()];
+        for (index, item) in self.items.iter().enumerate() {
+            let (mut w, mut h) = (
+                (item.w as usize).clamp(1, cols),
+                (item.h as usize).clamp(1, rows),
+            );
+            let mut pi = 0usize;
+            loop {
+                if pi >= pages.len() {
+                    pages.push(Vec::new());
+                    occ.push(HashSet::new());
+                }
+                let mut spot: Option<(usize, usize)> = None;
+                'search: for y in 0..=rows.saturating_sub(h) {
+                    for x in 0..=cols.saturating_sub(w) {
+                        let mut fits = true;
+                        for dy in 0..h {
+                            for dx in 0..w {
+                                if occ[pi].contains(&(x + dx, y + dy)) {
+                                    fits = false;
+                                    break;
+                                }
+                            }
+                            if !fits {
+                                break;
+                            }
+                        }
+                        if fits {
+                            spot = Some((x, y));
+                            break 'search;
+                        }
+                    }
+                }
+                if let Some((x, y)) = spot {
+                    for dy in 0..h {
+                        for dx in 0..w {
+                            occ[pi].insert((x + dx, y + dy));
+                        }
+                    }
+                    pages[pi].push(PlacedItem {
+                        item_index: index,
+                        item_id: item.id,
+                        page: pi,
+                        x,
+                        y,
+                        w,
+                        h,
+                    });
+                    break;
+                }
+                pi += 1;
+                if pi > 200 {
+                    // 兜底：把放不下的元素强制缩小到单格，避免死循环。
+                    w = 1;
+                    h = 1;
+                    pi = 0;
+                }
+            }
+        }
+        let page_h = (root[3] - 24.0 - 62.0 - 24.0 - 88.0).max(220.0);
+        let pager_y = root[1] + 12.0 + 62.0;
+        let grid_x = root[0] + (root[2] - metrics.grid_w) / 2.0;
+        let grid_y = pager_y + (page_h - metrics.grid_h) / 2.0;
+        DeskLayout {
+            root,
+            metrics,
+            grid_x,
+            grid_y,
+            page_w: root[2].max(360.0),
+            pages,
+        }
+    }
+
+    pub fn set_window_rect(&mut self, rect: [f32; 4]) -> bool {
+        let changed = (self.root_rect[0] - rect[0]).abs() > 0.5
+            || (self.root_rect[1] - rect[1]).abs() > 0.5
+            || (self.root_rect[2] - rect[2]).abs() > 0.5
+            || (self.root_rect[3] - rect[3]).abs() > 0.5;
+        if changed {
+            self.root_rect = rect;
+        }
+        changed
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.layout().page_count()
+    }
+
+    pub fn clamp_page(&mut self) -> usize {
+        let pages = self.page_count();
+        if self.page >= pages {
+            self.page = pages.saturating_sub(1);
+        }
+        self.page
+    }
+
+    /* ---------------- 桌面项管理 ---------------- */
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_item_id.max(1);
+        self.next_item_id = id.saturating_add(1);
+        id
+    }
+
+    pub fn item(&self, id: u64) -> Option<&DeskItem> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    pub fn item_mut(&mut self, id: u64) -> Option<&mut DeskItem> {
+        self.items.iter_mut().find(|i| i.id == id)
+    }
+
+    pub fn has_kind(&self, kind: WidgetKind) -> bool {
+        self.items
+            .iter()
+            .any(|i| matches!(i.kind, DeskItemKind::Widget(k) if k == kind))
+    }
+
+    pub fn add_widget(&mut self, kind: WidgetKind) -> u64 {
+        let id = self.alloc_id();
+        let (w, h) = kind.default_size();
+        self.items.push(DeskItem {
+            id,
+            kind: DeskItemKind::Widget(kind),
+            w,
+            h,
+        });
+        if kind == WidgetKind::Notes {
+            self.ensure_note(id);
+        }
+        id
+    }
+
+    pub fn add_plugin_widget(
+        &mut self,
+        plugin_id: &str,
+        widget_id: &str,
+        default_w: u8,
+        default_h: u8,
+    ) -> u64 {
+        let id = self.alloc_id();
+        let w = default_w.clamp(PLUGIN_MIN_SIZE.0, MAX_WIDGET_W);
+        let h = default_h.clamp(PLUGIN_MIN_SIZE.1, MAX_WIDGET_H);
+        let item = DeskItem {
+            id,
+            kind: DeskItemKind::Plugin {
+                plugin_id: plugin_id.to_string(),
+                widget_id: widget_id.to_string(),
+            },
+            w,
+            h,
+        };
+        // 新插件组件插在普通 App 图标之前，避免添加后落到最后几页看不到。
+        let insert_at = self
+            .items
+            .iter()
+            .position(|i| matches!(i.kind, DeskItemKind::App { .. } | DeskItemKind::Folder { .. }))
+            .unwrap_or(self.items.len());
+        self.items.insert(insert_at, item);
+        id
+    }
+
+    pub fn remove_item(&mut self, id: u64) -> Option<DeskItemKind> {
+        let idx = self.items.iter().position(|i| i.id == id)?;
+        let item = self.items.remove(idx);
+        if matches!(item.kind, DeskItemKind::Widget(WidgetKind::Notes)) {
+            self.notes.remove(&id);
+        }
+        if self.app_menu.as_ref().is_some_and(|m| m.item_id == id) {
+            self.app_menu = None;
+        }
+        if self.folder_panel == Some(id) {
+            self.folder_panel = None;
+        }
+        if self.rename_folder == Some(id) {
+            self.rename_folder = None;
+        }
+        Some(item.kind)
+    }
+
+    pub fn app_item_status(&self, app_id: &str) -> Option<(u64, bool)> {
+        // (item_id, in_folder)
+        for item in &self.items {
+            match &item.kind {
+                DeskItemKind::App { app_id: id } if id == app_id => return Some((item.id, false)),
+                DeskItemKind::Folder { apps, .. } if apps.iter().any(|id| id == app_id) => {
+                    return Some((item.id, true));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn app_on_desktop(&self, app_id: &str) -> bool {
+        self.app_item_status(app_id).is_some()
+    }
+
+    /// 从桌面移除 App（可随时从软件库详情或「添加小部件 → 添加应用」重新添加）。
+    /// 不删除 App 本身，也允许之后再次手动添加到桌面。
+    pub fn hide_app(&mut self, app_id: &str) -> bool {
+        let mut changed = false;
+        let mut out: Vec<DeskItem> = Vec::new();
+        for mut item in self.items.drain(..) {
+            match item.kind.clone() {
+                DeskItemKind::App { app_id: id } if id == app_id => {
+                    changed = true;
+                    if self.app_menu.as_ref().is_some_and(|m| m.item_id == item.id) {
+                        self.app_menu = None;
+                    }
+                }
+                DeskItemKind::Folder { name, apps } if apps.iter().any(|id| id == app_id) => {
+                    changed = true;
+                    if self.folder_panel == Some(item.id) {
+                        self.folder_panel = None;
+                    }
+                    let rest: Vec<String> = apps.into_iter().filter(|id| id != app_id).collect();
+                    if rest.len() >= 2 {
+                        item.kind = DeskItemKind::Folder { name, apps: rest };
+                        out.push(item);
+                    } else if rest.len() == 1 {
+                        item.kind = DeskItemKind::App {
+                            app_id: rest.into_iter().next().unwrap(),
+                        };
+                        out.push(item);
+                    }
+                }
+                _ => out.push(item),
+            }
+        }
+        self.items = out;
+        changed
+    }
+
+    pub fn restore_app(&mut self, app_id: &str) -> bool {
+        if self.app_on_desktop(app_id) {
+            return false;
+        }
+        let id = self.alloc_id();
+        self.items.push(DeskItem {
+            id,
+            kind: DeskItemKind::App {
+                app_id: app_id.to_string(),
+            },
+            w: 1,
+            h: 1,
+        });
+        true
+    }
+
+    pub fn ensure_app_on_desktop(&mut self, app_id: &str) {
+        let _ = self.restore_app(app_id);
+    }
+
+    /// 与 Dock 扫描结果同步：只移除已经卸载、不再存在的 App，不会自动添加新软件。
+    /// 桌面 AppIcon 由用户从软件库详情或「添加小部件 → 添加应用」手动添加。
+    pub fn sync_apps(&mut self, present: &[String]) -> bool {
+        let present_set: HashSet<&str> = present.iter().map(|s| s.as_str()).collect();
+        let mut changed = false;
+        let mut out: Vec<DeskItem> = Vec::new();
+        for mut item in self.items.drain(..) {
+            match item.kind.clone() {
+                DeskItemKind::App { app_id } => {
+                    if present_set.contains(app_id.as_str()) {
+                        out.push(item);
+                    } else {
+                        changed = true;
+                    }
+                }
+                DeskItemKind::Folder { name, apps } => {
+                    let rest: Vec<String> = apps
+                        .iter()
+                        .filter(|id| present_set.contains(id.as_str()))
+                        .cloned()
+                        .collect();
+                    if rest.len() != apps.len() || rest.len() < 2 {
+                        changed = true;
+                    }
+                    if rest.len() >= 2 {
+                        item.kind = DeskItemKind::Folder { name, apps: rest };
+                        out.push(item);
+                    } else if rest.len() == 1 {
+                        item.kind = DeskItemKind::App {
+                            app_id: rest.into_iter().next().unwrap(),
+                        };
+                        out.push(item);
+                    }
+                }
+                _ => out.push(item),
+            }
+        }
+        self.items = out;
+        if !self.items.iter().any(|i| i.is_system()) {
+            let id = self.alloc_id();
+            self.items.insert(
+                0,
+                DeskItem {
+                    id,
+                    kind: DeskItemKind::System,
+                    w: SYSTEM_DEFAULT_SIZE.0,
+                    h: SYSTEM_DEFAULT_SIZE.1,
+                },
+            );
+            changed = true;
+        }
+        changed
+    }
+
+    /// 软件被卸载后，从桌面与文件夹中彻底移除。
+    pub fn remove_app_everywhere(&mut self, app_id: &str) {
+        let _ = self.hide_app(app_id);
+        if self.app_menu.as_ref().is_some_and(|m| m.app_id == app_id) {
+            self.app_menu = None;
+        }
+    }
+
+    pub fn merge_apps_to_folder(&mut self, target_id: u64, dragged_id: u64) -> Option<u64> {
+        if target_id == dragged_id {
+            return None;
+        }
+        let target_idx = self.items.iter().position(|i| i.id == target_id)?;
+        let dragged_idx = self.items.iter().position(|i| i.id == dragged_id)?;
+        let (target_app, target_level) = match &self.items[target_idx].kind {
+            DeskItemKind::App { app_id } => (app_id.clone(), self.items[target_idx].size_level()),
+            _ => return None,
+        };
+        let dragged_app = match &self.items[dragged_idx].kind {
+            DeskItemKind::App { app_id } => app_id.clone(),
+            _ => return None,
+        };
+        let folder_id = self.alloc_id();
+        let folder = DeskItem {
+            id: folder_id,
+            kind: DeskItemKind::Folder {
+                name: "文件夹".into(),
+                apps: vec![target_app, dragged_app],
+            },
+            w: target_level,
+            h: target_level,
+        };
+        self.items[target_idx] = folder;
+        self.items.remove(dragged_idx);
+        Some(folder_id)
+    }
+
+    pub fn add_app_to_folder(&mut self, folder_id: u64, app_item_id: u64) -> bool {
+        let Some(folder_idx) = self.items.iter().position(|i| i.id == folder_id) else {
+            return false;
+        };
+        if !self.items[folder_idx].is_folder() {
+            return false;
+        }
+        let Some(app_idx) = self.items.iter().position(|i| i.id == app_item_id) else {
+            return false;
+        };
+        let DeskItemKind::App { app_id } = self.items[app_idx].kind.clone() else {
+            return false;
+        };
+        if let DeskItemKind::Folder { apps, .. } = &mut self.items[folder_idx].kind
+            && !apps.iter().any(|id| id == &app_id)
+        {
+            apps.push(app_id);
+        }
+        self.items.remove(app_idx);
+        true
+    }
+
+    pub fn dissolve_folder(&mut self, folder_id: u64) -> bool {
+        let Some(idx) = self.items.iter().position(|i| i.id == folder_id) else {
+            return false;
+        };
+        let item = self.items.remove(idx);
+        let DeskItemKind::Folder { apps, .. } = item.kind else {
+            self.items.insert(idx, item);
+            return false;
+        };
+        let mut insert_at = idx;
+        for app_id in apps {
+            let id = self.alloc_id();
+            self.items.insert(
+                insert_at,
+                DeskItem {
+                    id,
+                    kind: DeskItemKind::App { app_id },
+                    w: 1,
+                    h: 1,
+                },
+            );
+            insert_at += 1;
+        }
+        if self.folder_panel == Some(folder_id) {
+            self.folder_panel = None;
+        }
+        if self.rename_folder == Some(folder_id) {
+            self.rename_folder = None;
+        }
+        true
+    }
+
+    /// 文件夹面板里把某个 App 移回桌面；文件夹只剩 1 个时自动解散为 AppIcon。
+    pub fn remove_app_from_folder(&mut self, folder_id: u64, app_id: &str) -> bool {
+        let Some(idx) = self.items.iter().position(|i| i.id == folder_id) else {
+            return false;
+        };
+        let folder_level;
+        if let DeskItemKind::Folder { apps, .. } = &mut self.items[idx].kind {
+            if !apps.iter().any(|id| id == app_id) {
+                return false;
+            }
+            apps.retain(|id| id != app_id);
+            folder_level = self.items[idx].size_level();
+        } else {
+            return false;
+        }
+        let out_id = self.alloc_id();
+        self.items.insert(
+            idx + 1,
+            DeskItem {
+                id: out_id,
+                kind: DeskItemKind::App {
+                    app_id: app_id.to_string(),
+                },
+                w: 1,
+                h: 1,
+            },
+        );
+        let remaining = match &self.items[idx].kind {
+            DeskItemKind::Folder { apps, .. } => apps.clone(),
+            _ => Vec::new(),
+        };
+        if remaining.len() <= 1 {
+            let mut insert_at = idx;
+            let folder_kind = self.items[idx].kind.clone();
+            if let DeskItemKind::Folder { apps, .. } = folder_kind {
+                for id in apps {
+                    let new_id = self.alloc_id();
+                    self.items.insert(
+                        insert_at,
+                        DeskItem {
+                            id: new_id,
+                            kind: DeskItemKind::App { app_id: id },
+                            w: folder_level,
+                            h: folder_level,
+                        },
+                    );
+                    insert_at += 1;
+                }
+            }
+            self.items.remove(insert_at);
+            if self.folder_panel == Some(folder_id) {
+                self.folder_panel = None;
+            }
+        }
+        true
+    }
+
+    pub fn rename_folder(&mut self, folder_id: u64, name: &str) -> bool {
+        let trimmed: String = name.trim().chars().take(24).collect();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(item) = self.items.iter_mut().find(|i| i.id == folder_id) else {
+            return false;
+        };
+        if let DeskItemKind::Folder { name: n, .. } = &mut item.kind {
+            *n = trimmed;
+            true
+        } else {
+            false
+        }
+    }
+
+    /* ---------------- 固定 / 笔记 / 音乐 ---------------- */
+
+    pub fn is_pinned(&self, app_id: &str) -> bool {
+        self.pinned_apps.iter().any(|id| id == app_id)
+    }
+
+    pub fn toggle_pin(&mut self, app_id: &str) -> bool {
+        if let Some(pos) = self.pinned_apps.iter().position(|id| id == app_id) {
+            self.pinned_apps.remove(pos);
+            false
+        } else {
+            self.pinned_apps.push(app_id.to_string());
+            true
+        }
+    }
+
+    pub fn ensure_note(&mut self, id: u64) {
+        if !self.notes.contains_key(&id) {
+            let text = std::fs::read_to_string(note_file_path(id)).unwrap_or_default();
+            self.notes.insert(id, TextEdit::new(text));
+        }
+    }
+
+    pub fn note(&self, id: u64) -> Option<&TextEdit> {
+        self.notes.get(&id)
+    }
+
+    pub fn note_edit_mut(&mut self, id: u64) -> &mut TextEdit {
+        self.ensure_note(id);
+        self.notes
+            .get_mut(&id)
+            .expect("笔记编辑状态在 ensure_note 后必然存在")
+    }
+
+    pub fn save_note(&mut self, id: u64) -> Result<(), String> {
+        let text = self.notes.get(&id).map(|e| e.text.clone()).unwrap_or_default();
+        let dir = crate::config_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+        let path = note_file_path(id);
+        std::fs::write(&path, text).map_err(|e| format!("无法写入 {}：{e}", path.display()))
+    }
+
+    pub fn music_add_paths(&mut self, paths: &[PathBuf]) -> usize {
+        let mut added = 0usize;
+        for path in paths {
+            let Some(text) = path.to_str() else { continue };
+            if text.trim().is_empty() || self.music_tracks.iter().any(|t| t.path == text) {
+                continue;
+            }
+            self.music_tracks.push(MusicTrack::from_path(text));
+            added += 1;
+        }
+        if added > 0 && self.current_track.is_none() && !self.music_tracks.is_empty() {
+            self.current_track = Some(0);
+        }
+        added
+    }
+
+    fn set_output_gain(&self, player: &AudioClipPlayer) {
+        player.set_volume(self.music_volume);
+        player.set_muted(self.music_muted);
+    }
+
+    pub fn music_play_index(&mut self, index: usize) -> Result<(), String> {
+        let Some(track) = self.music_tracks.get(index).cloned() else {
+            return Err("播放列表里没有这首歌".into());
+        };
+        if let Some(old) = self.music_player.take() {
+            old.player.stop();
+        }
+        self.music_error = None;
+        let clip = AudioClip::from_file(&track.path)
+            .map_err(|e| format!("无法解码「{}」：{e}", track.title))?;
+        let player = AudioClipPlayer::open(clip)
+            .map_err(|e| format!("无法打开音频输出设备：{e}"))?;
+        self.set_output_gain(&player);
+        let duration_secs = player.duration().as_secs_f64();
+        player.play();
+        self.current_track = Some(index);
+        self.music_player = Some(ActiveMusic {
+            player,
+            track_index: index,
+            title: track.title,
+            duration_secs,
+            position_secs: 0.0,
+        });
+        Ok(())
+    }
+
+    pub fn music_toggle(&mut self) -> Result<(), String> {
+        if let Some(active) = self.music_player.as_ref() {
+            if active.player.is_playing() {
+                active.player.pause();
+            } else {
+                active.player.play();
+            }
+            return Ok(());
+        }
+        if self.music_tracks.is_empty() {
+            return Err("播放列表为空，请先添加本地音乐".into());
+        }
+        let index = self
+            .current_track
+            .filter(|i| *i < self.music_tracks.len())
+            .unwrap_or(0);
+        self.music_play_index(index)
+    }
+
+    pub fn music_next(&mut self) -> Result<(), String> {
+        if self.music_tracks.is_empty() {
+            return Err("播放列表为空，请先添加本地音乐".into());
+        }
+        let cur = self
+            .music_player
+            .as_ref()
+            .map(|a| a.track_index)
+            .or(self.current_track)
+            .unwrap_or(0);
+        let next = (cur + 1) % self.music_tracks.len();
+        self.music_play_index(next)
+    }
+
+    pub fn music_prev(&mut self) -> Result<(), String> {
+        if self.music_tracks.is_empty() {
+            return Err("播放列表为空，请先添加本地音乐".into());
+        }
+        let cur = self
+            .music_player
+            .as_ref()
+            .map(|a| a.track_index)
+            .or(self.current_track)
+            .unwrap_or(0);
+        let len = self.music_tracks.len();
+        let prev = (cur + len - 1) % len;
+        self.music_play_index(prev)
+    }
+
+    pub fn music_stop(&mut self) {
+        if let Some(active) = self.music_player.take() {
+            active.player.stop();
+        }
+    }
+
+    pub fn music_remove_track(&mut self, index: usize) {
+        if index >= self.music_tracks.len() {
+            return;
+        }
+        let active_index = self.music_player.as_ref().map(|a| a.track_index);
+        let remove_active = active_index == Some(index);
+        if remove_active {
+            self.music_stop();
+            self.current_track = None;
+        } else {
+            if let Some(active) = self.music_player.as_mut()
+                && active.track_index > index
+            {
+                active.track_index -= 1;
+            }
+            self.current_track = match self.current_track {
+                Some(cur) if cur == index => None,
+                Some(cur) if cur > index => Some(cur - 1),
+                other => other,
+            };
+        }
+        self.music_tracks.remove(index);
+        if let Some(cur) = self.current_track
+            && cur >= self.music_tracks.len()
+        {
+            self.current_track = if self.music_tracks.is_empty() {
+                None
+            } else {
+                Some(self.music_tracks.len() - 1)
+            };
+        }
+        if self.music_tracks.is_empty() {
+            self.current_track = None;
+        }
+    }
+
+    pub fn music_adjust_volume(&mut self, delta: f32) {
+        self.music_volume = (self.music_volume + delta).clamp(0.0, 1.0);
+        if let Some(active) = self.music_player.as_ref() {
+            active.player.set_volume(self.music_volume);
+        }
+    }
+
+    pub fn music_toggle_mute(&mut self) {
+        self.music_muted = !self.music_muted;
+        if let Some(active) = self.music_player.as_ref() {
+            active.player.set_muted(self.music_muted);
+        }
+    }
+
+    pub fn music_is_playing(&self) -> bool {
+        self.music_player
+            .as_ref()
+            .is_some_and(|active| active.player.is_playing())
+    }
+
+    pub fn poll_music(&mut self) -> bool {
+        let mut ended = false;
+        let mut device_lost: Option<String> = None;
+        let mut playing = false;
+        if let Some(active) = self.music_player.as_mut() {
+            let rate = active.player.sample_rate().max(1) as f64;
+            active.position_secs = (active.player.frame_position() as f64 / rate)
+                .clamp(0.0, active.duration_secs.max(0.0));
+            if active.player.is_playing() {
+                playing = true;
+            }
+            match active.player.state() {
+                AudioOutputState::Ended => ended = true,
+                AudioOutputState::DeviceLost(err) => device_lost = Some(err),
+                _ => {}
+            }
+        }
+        if let Some(err) = device_lost {
+            self.music_player = None;
+            self.music_error = Some(format!("音频输出设备不可用：{err}"));
+            return true;
+        }
+        if ended {
+            let count = self.music_tracks.len();
+            if count == 0 {
+                self.music_player = None;
+            } else {
+                let cur = self
+                    .music_player
+                    .as_ref()
+                    .map(|a| a.track_index)
+                    .unwrap_or(0);
+                let next = (cur + 1) % count;
+                if let Err(e) = self.music_play_index(next) {
+                    self.music_error = Some(e);
+                }
+            }
+            return true;
+        }
+        playing
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct ParsedConfig {
+    items: Vec<DeskItem>,
+    pinned_apps: Vec<String>,
+    music_volume: f32,
+    music_muted: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_kind_roundtrip() {
+        for kind in WidgetKind::ALL {
+            assert_eq!(WidgetKind::from_key(kind.key()), Some(kind));
+        }
+        assert_eq!(WidgetKind::from_key("quick_apps"), None);
+    }
+
+    #[test]
+    fn parse_legacy_config_migrates_defaults_and_settings() {
+        let parsed = ConsoleState::parse_config(
+            "version=1\nwidget=3:notes\npin=reg-a\nmusic_volume=0.5\nmusic_muted=1\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.items.len(), 4);
+        assert!(parsed
+            .items
+            .iter()
+            .any(|i| matches!(i.kind, DeskItemKind::Widget(WidgetKind::Notes)) && i.id == 3));
+        assert!(parsed.pinned_apps.contains(&"reg-a".to_string()));
+        assert!(parsed.music_muted);
+        assert_eq!(ConsoleState::parse_config("garbage"), None);
+    }
+
+    #[test]
+    fn parse_v2_reads_all_item_kinds_and_preserves_folder_name() {
+        let text = "version=2\n\
+            system=1:3:2\n\
+            widget=2:dev_projects:4:2\n\
+            widget=3:notes:3:2\n\
+            widget=4:music:4:2\n\
+            folder=9:2:2:开发:工具\n\
+            folder_app=9:wechat\n\
+            folder_app=9:vscode\n\
+            app=10:2:2:chrome\n\
+            hidden=old-app\n\
+            music_volume=0.4\n\
+            music_muted=1\n";
+        let parsed = ConsoleState::parse_v2_config(text).unwrap();
+        assert_eq!(parsed.items.len(), 6);
+        let folder = parsed
+            .items
+            .iter()
+            .find(|i| i.id == 9)
+            .expect("folder exists");
+        assert_eq!(
+            folder.kind,
+            DeskItemKind::Folder {
+                name: "开发:工具".into(),
+                apps: vec!["wechat".into(), "vscode".into()]
+            }
+        );
+        assert_eq!((folder.w, folder.h), (2, 2));
+        let app = parsed.items.iter().find(|i| i.id == 10).unwrap();
+        assert_eq!((app.w, app.h), (2, 2));
+        assert_eq!(parsed.music_volume, 0.4);
+        assert!(parsed.music_muted);
+    }
+
+    #[test]
+    fn sanitize_converts_small_folders_and_ensures_system() {
+        let items = sanitize_items(vec![
+            DeskItem {
+                id: 5,
+                kind: DeskItemKind::Folder {
+                    name: "开发".into(),
+                    apps: vec!["wechat".into(), "wechat".into()],
+                },
+                w: 2,
+                h: 2,
+            },
+            DeskItem {
+                id: 6,
+                kind: DeskItemKind::App {
+                    app_id: "wechat".into(),
+                },
+                w: 3,
+                h: 1,
+            },
+        ]);
+        assert!(items[0].is_system(), "missing system inserted first");
+        assert_eq!(
+            items[1].kind,
+            DeskItemKind::App {
+                app_id: "wechat".into()
+            }
+        );
+        assert_eq!((items[1].w, items[1].h), (2, 2));
+        // 重复的 App 项会被丢弃
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn layout_packs_default_desktop_with_12_cols_and_5_rows() {
+        let mut state = ConsoleState {
+            items: default_items(Some(3)),
+            next_item_id: 5,
+            picker_open: false,
+            picker_tab: PickerTab::Recommended,
+            picker_category: PickerCategory::All,
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            resize: None,
+            app_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        };
+        let layout = state.layout();
+        assert_eq!(layout.metrics.cols, 12);
+        assert_eq!(layout.metrics.rows, 5);
+        assert_eq!(layout.pages.len(), 1);
+        let sys = layout.pages[0].iter().find(|p| p.item_id == 1).unwrap();
+        assert_eq!((sys.x, sys.y, sys.w, sys.h), (0, 0, 3, 2));
+        let projects = layout.pages[0].iter().find(|p| p.item_id == 2).unwrap();
+        assert_eq!((projects.x, projects.y, projects.w, projects.h), (3, 0, 4, 2));
+        let music = layout.pages[0].iter().find(|p| p.item_id == 4).unwrap();
+        assert_eq!((music.x, music.y), (0, 2));
+        // 默认桌面不自动展示所有软件，sync_apps 只清理已不存在的 App。
+        let present: Vec<String> = ["wechat", "vscode", "chrome"].map(String::from).to_vec();
+        assert!(!state.sync_apps(&present));
+        assert!(!state.app_on_desktop("wechat"));
+        assert!(state.restore_app("wechat"));
+        assert!(state.restore_app("vscode"));
+        assert!(state.app_on_desktop("wechat"));
+        assert!(state.hide_app("vscode"));
+        assert!(!state.app_on_desktop("vscode"));
+        assert!(state.restore_app("vscode"));
+        assert!(state.app_on_desktop("vscode"));
+    }
+
+    #[test]
+    fn merge_and_dissolve_folder_and_sizes() {
+        let mut state = ConsoleState {
+            items: default_items(Some(3)),
+            next_item_id: 5,
+            picker_open: false,
+            picker_tab: PickerTab::Recommended,
+            picker_category: PickerCategory::All,
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            resize: None,
+            app_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        };
+        state.restore_app("wechat");
+        state.restore_app("vscode");
+        state.restore_app("chrome");
+        let wechat = state.app_item_status("wechat").unwrap().0;
+        let vscode = state.app_item_status("vscode").unwrap().0;
+        let chrome = state.app_item_status("chrome").unwrap().0;
+        let folder_id = state.merge_apps_to_folder(vscode, wechat).unwrap();
+        assert!(state.item(folder_id).unwrap().is_folder());
+        assert!(state.app_item_status("wechat").unwrap().1);
+        assert!(state.add_app_to_folder(folder_id, chrome));
+        if let DeskItemKind::Folder { apps, .. } = &state.item(folder_id).unwrap().kind {
+            assert_eq!(apps.len(), 3);
+        } else {
+            panic!("folder missing");
+        }
+        assert!(state.rename_folder(folder_id, "开发工具"));
+        assert_eq!(state.item(folder_id).unwrap().title(), "开发工具");
+        assert!(state.remove_app_from_folder(folder_id, "chrome"));
+        assert!(state.app_on_desktop("chrome"));
+        assert!(state.dissolve_folder(folder_id));
+        assert!(state.app_on_desktop("wechat"));
+        assert!(state.app_on_desktop("vscode"));
+    }
+
+    #[test]
+    fn music_track_title_uses_file_stem() {
+        let track = MusicTrack::from_path(r"C:\Music\夜的第七章.mp3");
+        assert_eq!(track.title, "夜的第七章");
+    }
+}

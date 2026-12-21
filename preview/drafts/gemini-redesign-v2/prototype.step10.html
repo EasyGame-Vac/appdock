@@ -1,0 +1,1800 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AppDock — 本机软件管理工具</title>
+<style>
+  :root {
+    --font-sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --topbar-h: 56px;
+
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --accent-soft: rgba(59, 130, 246, 0.14);
+    --success: #10b981;
+    --success-soft: rgba(16, 185, 129, 0.14);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.14);
+  }
+
+  [data-theme="dark"] {
+    --bg: #0f1115;
+    --bg-elev: #151820;
+    --surface: #181c24;
+    --surface-hover: #1f242f;
+    --surface-active: #252b38;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f3f5f8;
+    --text-2: #a0a8b8;
+    --text-3: #6e7787;
+    --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.25);
+    --backdrop: rgba(6, 8, 12, 0.65);
+
+    --desk-surface: rgba(24, 29, 40, 0.78);
+    --desk-head: rgba(29, 35, 48, 0.72);
+    --desk-tile: rgba(15, 18, 25, 0.64);
+    --desk-wallpaper:
+      radial-gradient(920px 520px at 14% 8%, rgba(59, 130, 246, 0.15), transparent 62%),
+      radial-gradient(780px 540px at 88% 18%, rgba(139, 92, 246, 0.12), transparent 60%),
+      radial-gradient(840px 520px at 56% 96%, rgba(16, 185, 129, 0.08), transparent 62%),
+      linear-gradient(to right, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+  }
+
+  [data-theme="light"] {
+    --bg: #f3f5f8;
+    --bg-elev: #ffffff;
+    --surface: #ffffff;
+    --surface-hover: #f7f9fc;
+    --surface-active: #edf1f7;
+    --border: rgba(15, 23, 42, 0.08);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #8a94a6;
+    --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+    --backdrop: rgba(15, 23, 42, 0.35);
+
+    --desk-surface: rgba(255, 255, 255, 0.82);
+    --desk-head: rgba(248, 250, 253, 0.78);
+    --desk-tile: rgba(243, 246, 250, 0.86);
+    --desk-wallpaper:
+      radial-gradient(920px 520px at 14% 8%, rgba(59, 130, 246, 0.13), transparent 62%),
+      radial-gradient(780px 540px at 88% 18%, rgba(99, 102, 241, 0.10), transparent 60%),
+      radial-gradient(840px 520px at 56% 96%, rgba(16, 185, 129, 0.08), transparent 62%),
+      linear-gradient(to right, rgba(15, 23, 42, 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(15, 23, 42, 0.032) 1px, transparent 1px);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13.5px;
+    line-height: 1.45;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.is-dragging,
+  body.is-dragging * {
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    cursor: grabbing !important;
+  }
+
+  button, input, textarea, select {
+    font-family: inherit;
+    color: inherit;
+    background: none;
+    border: none;
+    outline: none;
+  }
+  button { cursor: pointer; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .tnum { font-variant-numeric: tabular-nums; }
+
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 99px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: var(--text-3); }
+
+  .app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+  /* 顶部全局栏 */
+  .topbar {
+    height: var(--topbar-h); min-height: var(--topbar-h);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 18px; background: var(--bg-elev); border-bottom: 1px solid var(--border);
+    gap: 16px; z-index: 40;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 18px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; user-select: none; }
+  .brand-logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #3b82f6, #6366f1); display: grid; place-items: center; color: #fff; box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35); }
+  .nav-tabs { display: flex; align-items: center; gap: 4px; background: var(--bg); padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
+  .nav-tab { display: flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 7px; font-size: 13px; font-weight: 500; color: var(--text-2); transition: all 0.16s var(--ease); }
+  .nav-tab:hover { color: var(--text); }
+  .nav-tab.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+  .nav-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--success-soft); color: var(--success); font-size: 11px; font-weight: 700; display: inline-grid; place-items: center; font-variant-numeric: tabular-nums; }
+  .nav-tab.active .nav-badge { background: var(--success); color: #fff; }
+  .nav-badge.zero { background: var(--surface-active); color: var(--text-3); }
+
+  .search-wrap { flex: 1; max-width: 380px; position: relative; display: flex; align-items: center; }
+  .search-wrap svg { position: absolute; left: 11px; color: var(--text-3); pointer-events: none; }
+  .search-input { width: 100%; height: 34px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 0 58px 0 34px; font-size: 13px; transition: border-color 0.15s, box-shadow 0.15s; }
+  .search-input::placeholder { color: var(--text-3); }
+  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .kbd { position: absolute; right: 8px; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); background: var(--surface); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; pointer-events: none; }
+
+  .topbar-right { display: flex; align-items: center; gap: 6px; }
+  .icon-btn { height: 34px; padding: 0 10px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12.5px; font-weight: 500; border: 1px solid transparent; transition: all 0.15s var(--ease); position: relative; }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .icon-btn.bordered { border-color: var(--border); background: var(--surface); }
+  .icon-btn.bordered:hover { border-color: var(--border-strong); }
+  .badge-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--warn); color: #111827; font-size: 11px; font-weight: 700; display: inline-grid; place-items: center; font-variant-numeric: tabular-nums; }
+  .badge-count.zero { display: none; }
+
+  /* 主体布局：仅在软件库或独立详情页显示左侧筛选栏 */
+  .main { flex: 1; display: flex; overflow: hidden; min-height: 0; }
+  .lib-sidebar { width: 228px; min-width: 228px; background: var(--bg-elev); border-right: 1px solid var(--border); padding: 16px 12px; display: none; flex-direction: column; justify-content: space-between; overflow-y: auto; z-index: 15; }
+  .app.has-sidebar .lib-sidebar { display: flex; }
+  .side-group { margin-bottom: 18px; }
+  .side-label { font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; padding: 0 10px 6px; }
+  .filter-item { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 8px; font-size: 13px; color: var(--text-2); transition: all 0.14s; margin-bottom: 2px; }
+  .filter-item:hover { background: var(--surface-hover); color: var(--text); }
+  .filter-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .filter-count { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .filter-item.active .filter-count { color: var(--accent); }
+  .storage-box { padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; }
+  .storage-box .big { font-size: 18px; font-weight: 700; margin: 2px 0; }
+  .storage-box .sub { color: var(--text-3); font-size: 11.5px; }
+
+  .right-pane { flex: 1; position: relative; overflow: hidden; min-width: 0; }
+  .view { position: absolute; inset: 0; overflow-y: auto; display: none; }
+  .view.active { display: block; }
+
+  /* 通用按钮与徽章 */
+  .page-header { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 20px; gap: 16px; flex-wrap: wrap; }
+  .page-header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .page-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .page-sub { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+
+  .size-seg { display: inline-flex; align-items: center; background: var(--desk-surface); backdrop-filter: blur(12px); border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; height: 34px; }
+  .size-seg-btn { height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--text-2); display: inline-flex; align-items: center; gap: 5px; transition: all 0.15s var(--ease); white-space: nowrap; }
+  .size-seg-btn:hover { color: var(--text); background: var(--surface-hover); }
+  .size-seg-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35); }
+
+  .btn { height: 34px; padding: 0 14px; border-radius: 9px; font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); transition: all 0.15s var(--ease); white-space: nowrap; }
+  .btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-success { background: var(--success); border-color: var(--success); color: #fff; }
+  .btn-warn { background: var(--warn); border-color: var(--warn); color: #111827; }
+  .btn-danger { background: var(--danger-soft); border-color: rgba(239, 68, 68, 0.35); color: var(--danger); }
+  .btn-danger:hover { background: var(--danger); color: #fff; }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+  .btn-xs { height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 7px; }
+
+  .app-icon {
+    display: grid; place-items: center; font-weight: 700; color: #fff; flex-shrink: 0;
+    border-radius: 26%; user-select: none; position: relative; overflow: hidden;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  }
+  .app-icon::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0) 58%); pointer-events: none; }
+  .status-line { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-3); }
+  .dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--text-3); flex-shrink: 0; }
+  .dot.running { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+  .dot.update { background: var(--warn); }
+  .dot.updating, .dot.launching { background: var(--accent); animation: pulse 1.1s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+
+  .pill { font-size: 11px; padding: 2px 7px; border-radius: 99px; font-weight: 500; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .pill-green { background: var(--success-soft); color: var(--success); }
+  .pill-gray { background: var(--surface-active); color: var(--text-2); }
+  .pill-warn { background: var(--warn-soft); color: var(--warn); }
+  .pill-blue { background: var(--accent-soft); color: var(--accent); }
+  .pill-red { background: var(--danger-soft); color: var(--danger); }
+
+  .console-empty { padding: 64px 24px; text-align: center; border: 1px dashed var(--border-strong); border-radius: 26px; color: var(--text-2); background: var(--desk-surface); backdrop-filter: blur(14px); }
+  .console-empty h3 { font-size: 16px; color: var(--text); margin-bottom: 6px; }
+  .console-empty p { font-size: 13px; margin-bottom: 16px; }
+
+  /* ===== 控制台专属：桌面壁纸氛围 + Squircle 图标网格 + Desktop Widget 卡片 ===== */
+  #view-console {
+    background-color: var(--bg);
+    background-image: var(--desk-wallpaper);
+    background-size: auto, auto, auto, 32px 32px, 32px 32px;
+  }
+  .console-inner { max-width: 1380px; margin: 0 auto; padding: 24px 32px 48px; }
+
+  .bento-grid {
+    --grid-cols: 3; --row-h: 408px; --grid-gap: 18px; --card-radius: 26px;
+    --head-pad: 12px 16px; --head-font: 13.5px; --body-pad: 14px 16px 16px;
+    --content-font: 13px; --desk-cols: 4; --desk-icon: 54px; --desk-icon-font: 16px;
+    display: grid; grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr));
+    grid-auto-rows: var(--row-h); gap: var(--grid-gap); position: relative;
+  }
+  .bento-grid[data-card-size="small"] {
+    --grid-cols: 4; --row-h: 312px; --grid-gap: 14px; --card-radius: 22px;
+    --head-pad: 9px 12px; --head-font: 12.5px; --body-pad: 10px 12px 12px;
+    --content-font: 12px; --desk-cols: 4; --desk-icon: 42px; --desk-icon-font: 13px;
+  }
+  @media (max-width: 1280px) { .bento-grid[data-card-size="small"] { --grid-cols: 3; } }
+  @media (max-width: 960px) { .bento-grid[data-card-size="small"] { --grid-cols: 2; } }
+
+  .bento-grid[data-card-size="medium"] { --grid-cols: 3; --row-h: 408px; --grid-gap: 18px; --card-radius: 26px; }
+  @media (max-width: 1120px) { .bento-grid[data-card-size="medium"] { --grid-cols: 2; } }
+
+  .bento-grid[data-card-size="large"] {
+    --grid-cols: 2; --row-h: 540px; --grid-gap: 22px; --card-radius: 28px;
+    --head-pad: 15px 20px; --head-font: 15px; --body-pad: 18px 20px 20px;
+    --content-font: 14px; --desk-cols: 4; --desk-icon: 68px; --desk-icon-font: 20px;
+  }
+  @media (max-width: 720px) {
+    .bento-grid, .bento-grid[data-card-size="small"], .bento-grid[data-card-size="medium"], .bento-grid[data-card-size="large"] { --grid-cols: 1; }
+    .console-inner { padding: 18px 16px 36px; }
+  }
+
+  .widget {
+    background: var(--desk-surface); backdrop-filter: blur(16px) saturate(1.15);
+    border: 1px solid var(--border-strong); border-radius: var(--card-radius);
+    display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;
+    box-shadow: var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), opacity 0.16s var(--ease), transform 0.22s var(--ease);
+    position: relative;
+  }
+  .widget:hover { border-color: var(--accent); box-shadow: var(--shadow-lg), 0 0 0 1px rgba(59, 130, 246, 0.14); }
+  .widget.is-source-placeholder { opacity: 0.35; border-style: dashed; border-color: var(--accent); background: var(--accent-soft); transform: scale(0.985); }
+  .widget.drop-before::before, .widget.drop-after::after { content: ""; position: absolute; left: 12px; right: 12px; height: 3px; border-radius: 99px; background: var(--accent); box-shadow: 0 0 12px var(--accent); z-index: 6; pointer-events: none; }
+  .widget.drop-before::before { top: -9px; }
+  .widget.drop-after::after { bottom: -9px; }
+  .widget.drop-side-left { box-shadow: -4px 0 0 var(--accent), var(--shadow-sm); }
+  .widget.drop-side-right { box-shadow: 4px 0 0 var(--accent), var(--shadow-sm); }
+
+  .widget-head { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: var(--head-pad); background: var(--desk-head); border-bottom: 1px solid var(--border); gap: 8px; }
+  .widget-head-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .drag-handle { width: 24px; height: 26px; border-radius: 7px; display: inline-grid; place-items: center; color: var(--text-3); cursor: grab; touch-action: none; flex-shrink: 0; transition: background 0.14s, color 0.14s; }
+  .drag-handle:hover { background: var(--surface-hover); color: var(--text); }
+  .drag-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; color: var(--accent); background: var(--accent-soft); }
+  .drag-handle:active { cursor: grabbing; }
+  .widget-title-wrap { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: var(--head-font); min-width: 0; }
+  .widget-icon { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: #fff; flex-shrink: 0; }
+  .widget-close { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--text-3); transition: all 0.14s; flex-shrink: 0; }
+  .widget-close:hover { background: var(--danger-soft); color: var(--danger); }
+  .widget-body { flex: 1; min-height: 0; padding: var(--body-pad); display: flex; flex-direction: column; overflow: hidden; }
+  .bento-grid[data-card-size="small"] .widget-icon { width: 22px; height: 22px; border-radius: 7px; }
+  .bento-grid[data-card-size="large"] .widget-icon { width: 30px; height: 30px; border-radius: 9px; }
+
+  .drag-ghost {
+    position: fixed; z-index: 120; pointer-events: none;
+    border-radius: var(--card-radius, 26px); background: var(--desk-surface); backdrop-filter: blur(16px);
+    border: 1px solid var(--accent); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(59, 130, 246, 0.35);
+    opacity: 0.95; transform: scale(1.02); overflow: hidden; will-change: left, top;
+  }
+
+  /* 「常用软件」手机桌面应用图标网格 + 编辑抖动 + 拖拽排序 */
+  @keyframes iconJiggleA {
+    0%, 100% { transform: rotate(-1.6deg) translateY(0); }
+    50% { transform: rotate(1.6deg) translateY(-1px); }
+  }
+  @keyframes iconJiggleB {
+    0%, 100% { transform: rotate(1.6deg) translateY(-1px); }
+    50% { transform: rotate(-1.6deg) translateY(0); }
+  }
+
+  .desk-app-grid {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: grid; grid-template-columns: repeat(var(--desk-cols), minmax(0, 1fr));
+    align-content: start; gap: 10px 8px; padding: 4px 2px 2px;
+  }
+  .desk-app-tile {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 6px 4px; border-radius: 16px; cursor: pointer; position: relative;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    transition: background 0.14s var(--ease), transform 0.16s var(--ease), box-shadow 0.16s var(--ease), opacity 0.16s var(--ease);
+  }
+  .desk-app-tile:hover, .desk-app-tile:focus-visible { background: rgba(255, 255, 255, 0.06); transform: translateY(-1px); }
+  [data-theme="light"] .desk-app-tile:hover, [data-theme="light"] .desk-app-tile:focus-visible { background: rgba(15, 23, 42, 0.05); }
+
+  .desk-app-grid.is-jiggling .desk-app-tile:not(.is-app-source) {
+    animation: iconJiggleA 0.34s ease-in-out infinite;
+    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.25);
+  }
+  .desk-app-grid.is-jiggling .desk-app-tile:nth-child(even):not(.is-app-source) {
+    animation-name: iconJiggleB;
+    animation-delay: -0.14s;
+  }
+  .desk-app-tile.is-app-source {
+    opacity: 0.28;
+    border: 1px dashed var(--accent);
+    background: var(--accent-soft);
+    animation: none !important;
+  }
+  .desk-app-tile.app-drop-target {
+    box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px var(--accent-soft);
+    background: var(--accent-soft);
+  }
+
+  .desk-app-ghost {
+    position: fixed; z-index: 135; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 8px 6px; border-radius: 18px;
+    background: var(--desk-surface); backdrop-filter: blur(16px);
+    border: 1px solid var(--accent);
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45), 0 0 0 2px rgba(59, 130, 246, 0.28);
+    transform: translate(-50%, -50%) scale(1.14);
+    will-change: left, top;
+  }
+  .desk-app-ghost .desk-icon-shell { width: var(--desk-icon); height: var(--desk-icon); }
+  .desk-app-ghost .desk-app-name { max-width: 88px; font-size: 11.5px; font-weight: 600; color: var(--text); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .desk-icon-shell { position: relative; width: var(--desk-icon); height: var(--desk-icon); flex-shrink: 0; }
+  .desk-icon-shell .app-icon { width: 100%; height: 100%; font-size: var(--desk-icon-font); border-radius: 26%; }
+  .desk-badge-dot { position: absolute; top: -3px; right: -3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 99px; border: 2px solid var(--desk-surface); font-size: 9px; font-weight: 700; display: grid; place-items: center; z-index: 2; }
+  .desk-badge-dot.running { background: var(--success); color: #fff; }
+  .desk-badge-dot.update { background: var(--warn); color: #111827; }
+  .desk-badge-dot.busy { background: var(--accent); color: #fff; animation: pulse 1.1s infinite; }
+
+  .desk-quick-btn {
+    position: absolute; bottom: -4px; right: -4px; width: 22px; height: 22px; border-radius: 99px;
+    background: var(--bg-elev); border: 1px solid var(--border-strong); color: var(--text);
+    display: grid; place-items: center; box-shadow: var(--shadow-sm);
+    opacity: 0; transform: scale(0.85);
+    transition: opacity 0.14s, transform 0.14s, background 0.14s, color 0.14s; z-index: 3;
+  }
+  .desk-app-tile:hover .desk-quick-btn, .desk-app-tile:focus-within .desk-quick-btn, .desk-quick-btn.busy { opacity: 1; transform: scale(1); }
+  .desk-app-grid.is-jiggling .desk-quick-btn { opacity: 0 !important; pointer-events: none; }
+  .desk-quick-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .desk-quick-btn.stop:hover { border-color: var(--danger); color: var(--danger); }
+  .desk-app-name { width: 100%; text-align: center; font-size: calc(var(--content-font) - 1px); font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+
+  /* 「常用功能」系统工具 Squircle 图标网格 */
+  .desk-tool-grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start; gap: 10px 8px; padding: 4px 2px 2px; }
+  .bento-grid[data-card-size="small"] .desk-tool-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .bento-grid[data-card-size="large"] .desk-tool-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 12px; }
+  .desk-tool-tile { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding: 8px 6px; border-radius: 16px; transition: background 0.14s var(--ease), transform 0.14s var(--ease); }
+  .desk-tool-tile:hover { background: rgba(255, 255, 255, 0.06); transform: translateY(-1px); }
+  [data-theme="light"] .desk-tool-tile:hover { background: rgba(15, 23, 42, 0.05); }
+  .desk-tool-icon { position: relative; width: var(--desk-icon); height: var(--desk-icon); border-radius: 26%; display: grid; place-items: center; color: #fff; font-size: calc(var(--desk-icon-font) + 2px); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.28); }
+  .desk-tool-badge { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--warn); color: #111827; font-size: 10.5px; font-weight: 700; display: grid; place-items: center; border: 2px solid var(--desk-surface); }
+  .desk-tool-badge.busy { background: var(--accent); color: #fff; animation: pulse 1.1s infinite; }
+  .desk-tool-label { font-size: calc(var(--content-font) - 0.5px); font-weight: 500; color: var(--text); }
+  .desk-tool-meta { font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+  /* 「本地项目」「笔记」「音乐」桌面 Widget 内部样式 */
+  .proj-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+  .proj-card { background: var(--desk-tile); border: 1px solid var(--border); border-radius: 16px; padding: 10px 12px; flex-shrink: 0; }
+  .proj-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .proj-name { font-weight: 600; font-size: var(--content-font); display: flex; align-items: center; gap: 7px; }
+  .proj-meta { font-size: 11.5px; color: var(--text-3); margin: 4px 0 7px; font-family: var(--font-mono); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .proj-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .widget-foot { flex-shrink: 0; margin-top: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-3); }
+  .note-area { flex: 1; min-height: 0; width: 100%; resize: none; overflow-y: auto; background: var(--desk-tile); border: 1px solid var(--border); border-radius: 16px; padding: 12px 14px; font-size: var(--content-font); line-height: 1.55; transition: border-color 0.15s; }
+  .note-area:focus { border-color: var(--accent); }
+  .music-now { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; flex-shrink: 0; }
+  .music-cover { width: 46px; height: 46px; border-radius: 14px; background: linear-gradient(135deg, #0ea5e9, #8b5cf6); display: grid; place-items: center; color: #fff; flex-shrink: 0; box-shadow: 0 6px 16px rgba(14, 165, 233, 0.25); }
+  .music-progress { width: 100%; height: 5px; border-radius: 99px; background: var(--surface-active); overflow: hidden; cursor: pointer; margin: 6px 0 4px; flex-shrink: 0; }
+  .music-bar { height: 100%; background: var(--accent); width: 32%; transition: width 0.25s linear; }
+  .music-controls { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 8px; flex-shrink: 0; gap: 6px; flex-wrap: wrap; }
+  .music-btns { display: flex; align-items: center; gap: 6px; }
+  .playlist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding-right: 2px; }
+  .track-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-radius: 10px; font-size: calc(var(--content-font) - 0.5px); cursor: pointer; flex-shrink: 0; }
+  .track-row:hover { background: var(--desk-tile); }
+  .track-row.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+
+  /* ===== 软件库多行顶部筛选区与卡片墙 ===== */
+  .lib-main { padding: 18px 24px 36px; }
+  .lib-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; }
+  .filter-bar { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px 12px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .filter-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+  .filter-row + .filter-row { padding-top: 8px; border-top: 1px solid var(--border); }
+  .filter-clusters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+  .filter-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .filter-group-label { font-size: 11.5px; color: var(--text-3); font-weight: 500; user-select: none; }
+  .seg-bar { display: inline-flex; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg-pill { height: 25px; padding: 0 9px; border-radius: 6px; font-size: 12px; color: var(--text-2); display: inline-flex; align-items: center; gap: 4px; transition: all 0.14s var(--ease); white-space: nowrap; }
+  .seg-pill:hover { color: var(--text); background: var(--surface-hover); }
+  .seg-pill.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .seg-pill .cnt { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .seg-pill.active .cnt { color: var(--accent); }
+  .chip-toggle { height: 26px; padding: 0 10px; border-radius: 99px; font-size: 12px; color: var(--text-2); background: var(--bg); border: 1px solid var(--border); display: inline-flex; align-items: center; gap: 5px; transition: all 0.14s var(--ease); white-space: nowrap; }
+  .chip-toggle:hover { border-color: var(--border-strong); color: var(--text); }
+  .chip-toggle.active { background: var(--accent-soft); border-color: rgba(59, 130, 246, 0.4); color: var(--accent); font-weight: 600; }
+  .sort-select { height: 27px; padding: 0 10px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; color: var(--text); cursor: pointer; }
+  .sort-select:focus { border-color: var(--accent); }
+  .filter-summary { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .filter-summary strong { color: var(--text-2); font-weight: 600; }
+
+  .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 14px; }
+  .app-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px; display: flex; flex-direction: column; gap: 12px; cursor: pointer; transition: all 0.16s var(--ease); position: relative; }
+  .app-card:hover { border-color: var(--border-strong); background: var(--surface-hover); transform: translateY(-2px); box-shadow: var(--shadow-sm); }
+  .app-card-top { display: flex; align-items: flex-start; gap: 11px; }
+  .app-card-title { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+  .app-card-meta { font-size: 11.5px; color: var(--text-3); }
+  .app-card-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+  .app-card-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--text-3); }
+  .pagination { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); }
+
+  /* ===== 「运行中」实时监控舞台 ===== */
+  .runtime-stage { max-width: 1380px; margin: 0 auto; padding: 24px 32px 44px; }
+  .runtime-hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 18px; flex-wrap: wrap; }
+  .runtime-live-chip { display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 99px; background: var(--success-soft); color: var(--success); font-size: 11.5px; font-weight: 600; margin-bottom: 8px; }
+  .runtime-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .telemetry-strip { display: grid; grid-template-columns: 1.1fr 1.1fr 1.9fr; gap: 14px; margin-bottom: 22px; }
+  .telemetry-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 15px 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+  .telemetry-label { font-size: 11.5px; color: var(--text-3); font-weight: 600; letter-spacing: 0.03em; }
+  .telemetry-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .telemetry-sub { font-size: 12px; color: var(--text-2); }
+  .dist-bars { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+  .dist-row { display: grid; grid-template-columns: 74px 1fr 28px; align-items: center; gap: 10px; font-size: 11.5px; }
+  .dist-track { height: 6px; border-radius: 99px; background: var(--bg); overflow: hidden; border: 1px solid var(--border); }
+  .dist-fill { height: 100%; border-radius: 99px; background: var(--success); transition: width 0.25s var(--ease); }
+
+  .lane-section { margin-bottom: 22px; }
+  .lane-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; padding: 0 2px; }
+  .lane-title { font-size: 12.5px; font-weight: 700; color: var(--text-2); letter-spacing: 0.03em; display: flex; align-items: center; gap: 8px; }
+  .lane-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(410px, 1fr)); gap: 14px; }
+  .cluster-track { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; position: relative; overflow: hidden; transition: border-color 0.16s var(--ease), transform 0.16s var(--ease); }
+  .cluster-track::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--cluster-accent, var(--success)); }
+  .cluster-track:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+  .cluster-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .cluster-identity { display: flex; align-items: center; gap: 13px; min-width: 0; }
+  .cluster-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .cluster-meta { font-size: 12px; color: var(--text-3); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 6px 10px; }
+  .heartbeat-svg { width: 78px; height: 26px; color: var(--success); flex-shrink: 0; opacity: 0.85; }
+  .heartbeat-path { stroke-dasharray: 140; stroke-dashoffset: 140; animation: ecgFlow 2.2s linear infinite; }
+  @keyframes ecgFlow { 0% { stroke-dashoffset: 140; opacity: 0.45; } 50% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: -140; opacity: 0.45; } }
+  .pid-cluster { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; }
+  .pid-cluster-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-3); }
+  .pid-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pid-chip { font-family: var(--font-mono); font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); }
+  .cluster-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 2px; }
+  .cluster-actions { display: flex; align-items: center; gap: 8px; }
+
+  /* 独立软件详情页（保留左侧筛选栏） */
+  .detail-view { position: absolute; inset: 0; background: var(--bg); z-index: 20; overflow-y: auto; display: none; animation: fadeIn 0.18s var(--ease); }
+  .detail-view.open { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  .detail-inner { max-width: 1040px; margin: 0 auto; padding: 18px 24px 42px; }
+  .detail-nav { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; font-size: 13px; color: var(--text-2); }
+  .detail-hero { border-radius: var(--radius-xl); padding: 28px; color: #fff; position: relative; overflow: hidden; border: 1px solid rgba(255,255,255,0.12); margin-bottom: 16px; }
+  .detail-hero-pattern { position: absolute; inset: 0; background-image: radial-gradient(circle at 88% 20%, rgba(255,255,255,0.18), transparent 42%), radial-gradient(rgba(255,255,255,0.12) 1px, transparent 1px); background-size: auto, 22px 22px; pointer-events: none; }
+  .detail-hero-content { position: relative; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+  .detail-hero-left { display: flex; align-items: center; gap: 20px; }
+  .hero-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .hero-pill { font-size: 11.5px; padding: 3px 9px; border-radius: 99px; background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.18); color: #fff; backdrop-filter: blur(8px); }
+  .hero-title { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+  .hero-sub { font-size: 13.5px; opacity: 0.88; margin-top: 4px; }
+  .hero-meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; font-size: 12px; opacity: 0.92; }
+  .hero-meta-row span { background: rgba(255,255,255,0.14); padding: 3px 9px; border-radius: 6px; }
+  .detail-update-card { background: var(--warn-soft); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; }
+  .detail-actions-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .btn-shimmer { position: relative; overflow: hidden; background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn-shimmer::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.28), transparent); animation: shimmer 1.2s infinite; }
+  @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  .info-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px 20px; }
+  .info-card h3 { font-size: 14px; font-weight: 600; margin-bottom: 14px; }
+  .info-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 28px; }
+  .info-item { display: flex; justify-content: space-between; gap: 16px; padding-bottom: 9px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .info-item .k { color: var(--text-3); flex-shrink: 0; }
+  .info-item .v { text-align: right; word-break: break-all; }
+
+  /* 抽屉 & 弹窗（支持动态层级叠放） */
+  .backdrop { position: fixed; inset: 0; background: var(--backdrop); z-index: 60; opacity: 0; pointer-events: none; transition: opacity 0.2s var(--ease); backdrop-filter: blur(3px); }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92vw; background: var(--bg-elev); border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); z-index: 70; transform: translateX(100%); transition: transform 0.24s var(--ease); display: flex; flex-direction: column; }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head { padding: 16px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  .drawer-head h2 { font-size: 15.5px; font-weight: 700; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+
+  .modal { position: fixed; inset: 0; display: none; place-items: center; z-index: 80; padding: 20px; pointer-events: none; }
+  .modal.open { display: grid; pointer-events: auto; }
+  .modal-card { width: 100%; max-width: 560px; background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); overflow: hidden; animation: fadeIn 0.16s var(--ease); }
+  .modal-card.app-detail-card { max-width: 888px; border-radius: 26px; }
+  .modal-head { padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  .modal-head h3 { font-size: 15px; font-weight: 700; }
+  .modal-body { padding: 18px 20px; max-height: 76vh; overflow-y: auto; }
+  .modal-foot { padding: 12px 20px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+  .picker-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .picker-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; }
+  .picker-left { display: flex; align-items: center; gap: 12px; }
+  .picker-desc { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .log-box { background: #090b0f; color: #d1d5db; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; padding: 12px; border-radius: 10px; height: 290px; overflow-y: auto; white-space: pre-wrap; border: 1px solid var(--border); }
+
+  .setting-section { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .setting-section h4 { font-size: 12px; color: var(--text-3); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .seg-control { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 2px; }
+  .seg-btn { padding: 6px; border-radius: 6px; font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+  .seg-btn.active { background: var(--surface-active); color: var(--text); }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+  .switch { width: 38px; height: 22px; border-radius: 99px; background: var(--surface-active); position: relative; transition: background 0.18s; border: 1px solid var(--border); }
+  .switch::after { content: ""; width: 16px; height: 16px; border-radius: 50%; background: #fff; position: absolute; top: 2px; left: 2px; transition: transform 0.18s var(--ease); }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { transform: translateX(16px); }
+  .progress-bar { height: 6px; border-radius: 99px; background: var(--surface-active); overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--accent); transition: width 0.2s linear; }
+  .update-item { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+
+  .toast-wrap { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 160; pointer-events: none; }
+  .toast { background: var(--bg-elev); border: 1px solid var(--border-strong); color: var(--text); padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow-lg); font-size: 13px; display: flex; align-items: center; gap: 8px; animation: toastIn 0.2s var(--ease); pointer-events: auto; max-width: 360px; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+</style>
+</head>
+<body>
+<div id="appShell" class="app">
+  <!-- 顶部全局栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </div>
+        <span>AppDock</span>
+      </div>
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-nav="console" onclick="switchView('console')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+          控制台
+        </button>
+        <button class="nav-tab" data-nav="library" onclick="switchView('library')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          软件库
+        </button>
+        <button class="nav-tab" data-nav="running" onclick="switchView('running')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          运行中
+          <span id="runningBadge" class="nav-badge">0</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="search-wrap">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="globalSearch" class="search-input" placeholder="搜索已安装软件、分类或来源..." autocomplete="off" />
+      <span class="kbd">Ctrl K</span>
+    </div>
+
+    <div class="topbar-right">
+      <button class="icon-btn bordered" onclick="openDrawer('updates')">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        更新中心
+        <span id="updateBadge" class="badge-count">0</span>
+      </button>
+      <button class="icon-btn" title="立即扫描本机软件" onclick="scanSoftware()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+      </button>
+      <button class="icon-btn" title="切换浅色/深色主题" onclick="toggleThemeQuick()">
+        <svg id="themeIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+      <button class="icon-btn" title="设置" onclick="openDrawer('settings')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06-.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="main">
+    <!-- 左侧筛选栏（仅在软件库或独立详情页显示；控制台与运行中全宽） -->
+    <aside class="lib-sidebar">
+      <div>
+        <div class="side-group">
+          <div class="side-label">浏览</div>
+          <div id="libFilters"></div>
+        </div>
+      </div>
+      <div class="storage-box">
+        <div class="sub">当前视图总占用空间</div>
+        <div class="big tnum" id="libTotalSize">0 GB</div>
+        <div class="sub" id="libUnknownCount">含 0 个未知大小</div>
+      </div>
+    </aside>
+
+    <!-- 右侧内容区 -->
+    <div class="right-pane">
+      <!-- 控制台全宽视图 -->
+      <section id="view-console" class="view active">
+        <div class="console-inner">
+          <div class="page-header">
+            <div>
+              <div class="page-title">控制台</div>
+              <div class="page-sub" id="consoleSub">桌面图标网格与小组件 · 按住六点手柄拖拽或方向键排序 · 中（3 列 · 408px 行高）</div>
+            </div>
+            <div class="page-header-actions">
+              <div class="size-seg" role="group" aria-label="控制台卡片大小">
+                <button class="size-seg-btn" data-card-size="small" onclick="setCardSize('small')" title="小：紧凑多列（312px 行高）">小</button>
+                <button class="size-seg-btn active" data-card-size="medium" onclick="setCardSize('medium')" title="中：默认基准（408px 行高）">中</button>
+                <button class="size-seg-btn" data-card-size="large" onclick="setCardSize('large')" title="大：舒展双列（540px 行高）">大</button>
+              </div>
+              <button class="btn btn-primary" onclick="openModal('picker')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
+                添加组件
+              </button>
+            </div>
+          </div>
+          <div id="consoleGrid" class="bento-grid" data-card-size="medium"></div>
+        </div>
+      </section>
+
+      <!-- 软件库视图 -->
+      <section id="view-library" class="view">
+        <div class="lib-main">
+          <div class="lib-toolbar">
+            <div>
+              <span style="font-size:18px;font-weight:700" id="libTitle">全部软件</span>
+              <span style="font-size:12.5px;color:var(--text-3);margin-left:8px" id="libSubtitle"></span>
+            </div>
+            <button class="btn btn-sm" onclick="clearSearchAndFilters()">重置筛选</button>
+          </div>
+          <div id="topFilterBar" class="filter-bar"></div>
+          <div id="cardGrid" class="card-grid"></div>
+          <div id="paginationBar" class="pagination"></div>
+        </div>
+      </section>
+
+      <!-- 全宽独立视图：「运行中」实时监控舞台 -->
+      <section id="view-running" class="view">
+        <div class="runtime-stage">
+          <div class="runtime-hero">
+            <div>
+              <div class="runtime-live-chip">
+                <span class="dot running"></span>
+                <span id="runtimePollLabel">实时检测 · 每 1.5 秒自动刷新</span>
+              </div>
+              <div class="page-title">运行中监控台</div>
+              <div class="page-sub">按分类编排的活跃进程簇，快速核对 PID 拓扑、结束异常进程或进入详情</div>
+            </div>
+            <div class="runtime-controls">
+              <span class="mono" style="font-size:11.5px;color:var(--text-3)" id="runtimeStamp">采样 #0</span>
+              <button class="btn btn-sm" onclick="redetectRunning()">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                重新检测
+              </button>
+              <button class="btn btn-sm btn-danger" id="stopAllBtn" onclick="stopAllRunning()">全部结束</button>
+            </div>
+          </div>
+          <div class="telemetry-strip">
+            <div class="telemetry-card">
+              <div class="telemetry-label">运行中软件</div>
+              <div class="telemetry-val" id="runtimeAppCount">0</div>
+              <div class="telemetry-sub" id="runtimeFootprint">占用空间 0 GB</div>
+            </div>
+            <div class="telemetry-card">
+              <div class="telemetry-label">活跃进程总数</div>
+              <div class="telemetry-val" id="runtimePidCount">0</div>
+              <div class="telemetry-sub" id="runtimeAvgPid">平均每款 0 个 PID</div>
+            </div>
+            <div class="telemetry-card">
+              <div class="telemetry-label">分类进程分布</div>
+              <div class="dist-bars" id="runtimeDistBars"></div>
+            </div>
+          </div>
+          <div id="runtimeStageBody"></div>
+        </div>
+      </section>
+
+      <!-- 独立软件详情页（保留左侧筛选栏） -->
+      <section id="detailView" class="detail-view">
+        <div class="detail-inner" id="detailContent"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 遮罩与抽屉/弹窗 -->
+<div id="backdrop" class="backdrop" onclick="handleBackdropClick()"></div>
+
+<aside id="drawer-updates" class="drawer">
+  <div class="drawer-head">
+    <h2>更新中心</h2>
+    <button class="widget-close" onclick="closeDrawer('updates')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="drawer-body" id="updatesBody"></div>
+</aside>
+
+<aside id="drawer-settings" class="drawer">
+  <div class="drawer-head">
+    <h2>设置</h2>
+    <button class="widget-close" onclick="closeDrawer('settings')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="drawer-body" id="settingsBody"></div>
+</aside>
+
+<!-- 控制台独立 App 详情弹窗 -->
+<div id="modal-app-detail" class="modal">
+  <div class="modal-card app-detail-card">
+    <div class="modal-head">
+      <h3 id="appDetailModalTitle">软件详情</h3>
+      <button class="widget-close" onclick="closeModal('app-detail')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="modal-body" id="appDetailModalBody"></div>
+  </div>
+</div>
+
+<div id="modal-picker" class="modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>添加控制台组件</h3>
+      <button class="widget-close" onclick="closeModal('picker')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="modal-body" id="pickerBody"></div>
+  </div>
+</div>
+
+<div id="modal-uninstall" class="modal">
+  <div class="modal-card" style="max-width:440px">
+    <div class="modal-head">
+      <h3>确认卸载软件</h3>
+      <button class="widget-close" onclick="closeModal('uninstall')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="modal-body" id="uninstallBody"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('uninstall')">取消</button>
+      <button class="btn btn-danger" id="confirmUninstallBtn">确认卸载</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-logs" class="modal">
+  <div class="modal-card" style="max-width:680px">
+    <div class="modal-head">
+      <h3 id="logModalTitle">项目日志</h3>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn btn-xs" onclick="refreshLogs()">刷新</button>
+        <button class="widget-close" onclick="closeModal('logs')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+    </div>
+    <div class="modal-body"><div id="logBox" class="log-box"></div></div>
+  </div>
+</div>
+
+<div id="toastWrap" class="toast-wrap"></div>
+
+<script>
+const CATEGORIES = ["游戏娱乐", "影音视听", "开发工具", "设计创作", "系统常用"];
+const CONSOLE_INI_KEY = "appdock_console_widgets_v1";
+const CONSOLE_APP_ORDER_KEY = "appdock_console_app_order_v1";
+const CARD_SIZE_KEY = "appdock_console_card_size_v1";
+
+const CARD_SIZE_META = {
+  small: { label: "小", ini: "card_size=small", desc: "紧凑多列 · 312px 行高" },
+  medium: { label: "中", ini: "card_size=medium", desc: "默认基准 · 408px 行高" },
+  large: { label: "大", ini: "card_size=large", desc: "舒展双列 · 540px 行高" }
+};
+
+let apps = [
+  { id: "vscode", name: "Visual Studio Code", abbr: "VS", color: "#007ACC", grad: "linear-gradient(135deg,#0066b8,#22a6f2)", category: "开发工具", version: "1.95.2", newVersion: "1.96.0", sizeMB: 412, source: "注册表", publisher: "Microsoft Corporation", installDate: "2026-08-14", path: "C:\\Users\\Dev\\AppData\\Local\\Programs\\Microsoft VS Code", uninstallCmd: "unins000.exe /SILENT", launchable: true, uninstallable: true, status: "running", pids: [18240, 18294, 18312], pinned: true, lastUsed: 10 },
+  { id: "steam", name: "Steam", abbr: "ST", color: "#1B2838", grad: "linear-gradient(135deg,#171a21,#2a475e)", category: "游戏娱乐", version: "2.10.91", newVersion: null, sizeMB: 1840, source: "注册表", publisher: "Valve Corporation", installDate: "2025-11-02", path: "D:\\Games\\Steam", uninstallCmd: "uninstall.exe", launchable: true, uninstallable: true, status: "running", pids: [6420, 6518], pinned: true, lastUsed: 9 },
+  { id: "wechat", name: "微信", abbr: "微", color: "#07C160", grad: "linear-gradient(135deg,#05964a,#19d473)", category: "系统常用", version: "3.9.12", newVersion: "4.0.1", sizeMB: 890, source: "注册表", publisher: "腾讯科技 (深圳) 有限公司", installDate: "2026-03-19", path: "C:\\Program Files\\Tencent\\WeChat", uninstallCmd: "Uninstall.exe", launchable: true, uninstallable: true, status: "running", pids: [11048, 11120, 11194, 11260], pinned: true, lastUsed: 12 },
+  { id: "blender", name: "Blender", abbr: "BL", color: "#EA7600", grad: "linear-gradient(135deg,#d96000,#f59e0b)", category: "设计创作", version: "4.2.3", newVersion: "4.3.0", sizeMB: 1120, source: "注册表", publisher: "Blender Foundation", installDate: "2026-09-01", path: "D:\\Tools\\Blender 4.2", uninstallCmd: "msiexec /x {BLENDER-42}", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: true, lastUsed: 8 },
+  { id: "chrome", name: "Google Chrome", abbr: "CH", color: "#2563EB", grad: "linear-gradient(135deg,#1d4ed8,#06b6d4)", category: "系统常用", version: "131.0.6778", newVersion: null, sizeMB: 520, source: "注册表", publisher: "Google LLC", installDate: "2025-05-10", path: "C:\\Program Files\\Google\\Chrome\\Application", uninstallCmd: "setup.exe --uninstall", launchable: true, uninstallable: true, status: "running", pids: [9012, 9104, 9188, 9240, 9301], pinned: false, lastUsed: 11 },
+  { id: "qqmusic", name: "QQ 音乐", abbr: "Q音", color: "#10B981", grad: "linear-gradient(135deg,#059669,#34d399)", category: "影音视听", version: "20.41.0", newVersion: null, sizeMB: 365, source: "注册表", publisher: "腾讯音乐娱乐集团", installDate: "2026-01-22", path: "C:\\Program Files (x86)\\Tencent\\QQMusic", uninstallCmd: "QQMusicUninst.exe", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 7 },
+  { id: "dingtalk", name: "钉钉", abbr: "钉", color: "#0089FF", grad: "linear-gradient(135deg,#0066cc,#38bdf8)", category: "系统常用", version: "7.6.15", newVersion: "7.6.22", sizeMB: 740, source: "注册表", publisher: "阿里巴巴集团", installDate: "2026-04-11", path: "C:\\Program Files (x86)\\DingDing", uninstallCmd: "uninst.exe", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 5 },
+  { id: "git", name: "Git for Windows", abbr: "GT", color: "#F05032", grad: "linear-gradient(135deg,#c2410c,#f05032)", category: "开发工具", version: "2.46.0", newVersion: "2.47.1", sizeMB: 310, source: "注册表", publisher: "The Git Development Community", installDate: "2026-06-03", path: "C:\\Program Files\\Git", uninstallCmd: "unins000.exe", launchable: false, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 2 },
+  { id: "bandizip", name: "Bandizip", abbr: "BZ", color: "#4F46E5", grad: "linear-gradient(135deg,#3730a3,#6366f1)", category: "系统常用", version: "7.35", newVersion: null, sizeMB: 42, source: "开始菜单", publisher: "Bandisoft", installDate: "2025-12-08", path: "C:\\Program Files\\Bandizip", uninstallCmd: "Uninstall.exe", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 4 },
+  { id: "potplayer", name: "PotPlayer", abbr: "PP", color: "#EAB308", grad: "linear-gradient(135deg,#ca8a04,#facc15)", category: "影音视听", version: "240827", newVersion: null, sizeMB: 138, source: "注册表", publisher: "Kakao Corp.", installDate: "2026-02-14", path: "C:\\Program Files\\DAUM\\PotPlayer", uninstallCmd: "uninstall.exe", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 6 },
+  { id: "figma", name: "Figma", abbr: "FG", color: "#A259FF", grad: "linear-gradient(135deg,#7c3aed,#ec4899)", category: "设计创作", version: "124.5.1", newVersion: null, sizeMB: 280, source: "注册表", publisher: "Figma, Inc.", installDate: "2026-07-05", path: "C:\\Users\\Dev\\AppData\\Local\\Figma", uninstallCmd: "Update.exe --uninstall", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 6 },
+  { id: "obs", name: "OBS Studio", abbr: "OB", color: "#334155", grad: "linear-gradient(135deg,#1e293b,#475569)", category: "影音视听", version: "30.2.3", newVersion: "31.0.0", sizeMB: 495, source: "注册表", publisher: "OBS Project", installDate: "2026-05-19", path: "C:\\Program Files\\obs-studio", uninstallCmd: "uninstall.exe", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 3 },
+  { id: "wt", name: "Windows Terminal", abbr: "WT", color: "#18181B", grad: "linear-gradient(135deg,#27272a,#52525b)", category: "开发工具", version: "1.21.2911", newVersion: null, sizeMB: null, source: "Store", publisher: "Microsoft Corporation", installDate: "2026-10-01", path: "C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal", uninstallCmd: "AppxPackage Remove", launchable: true, uninstallable: false, status: "running", pids: [15420, 15512], pinned: false, lastUsed: 9 },
+  { id: "epic", name: "Epic Games Launcher", abbr: "EP", color: "#0F172A", grad: "linear-gradient(135deg,#1e293b,#0f172a)", category: "游戏娱乐", version: "17.1.0", newVersion: null, sizeMB: 1320, source: "注册表", publisher: "Epic Games, Inc.", installDate: "2025-10-12", path: "D:\\Games\\Epic Games", uninstallCmd: "msiexec /x {EPIC-17}", launchable: true, uninstallable: true, status: "installed", pids: [], pinned: false, lastUsed: 1 },
+  { id: "aseprite", name: "Aseprite", abbr: "AS", color: "#64748B", grad: "linear-gradient(135deg,#475569,#94a3b8)", category: "设计创作", version: "1.3.9", newVersion: null, sizeMB: 28, source: "开始菜单", publisher: "Igara Studio", installDate: "2026-11-08", path: "D:\\Tools\\Aseprite", uninstallCmd: "", launchable: true, uninstallable: false, status: "installed", pids: [], pinned: false, lastUsed: 8 }
+];
+
+let projects = [
+  { id: "p1", name: "pixel-heroes-web", cmd: "npm run dev", dir: "D:\\Self\\csxx\\web", port: 5173, url: "http://localhost:5173", status: "online", pid: 14820, uptime: "2h 14m", restarts: 1 },
+  { id: "p2", name: "asset-pipeline-api", cmd: "cargo run --release", dir: "D:\\Self\\csxx\\api", port: 8080, url: "http://localhost:8080", status: "online", pid: 9312, uptime: "48m", restarts: 0 },
+  { id: "p3", name: "mock-auction-srv", cmd: "node server.mjs", dir: "D:\\Self\\csxx\\mock", port: 3001, url: "http://localhost:3001", status: "offline", pid: null, uptime: "-", restarts: 2 }
+];
+
+const WIDGET_TYPES = {
+  apps: { title: "常用软件", desc: "固定、最近启动与运行中的软件快捷启动列表（最多 8 项，支持长按拖动排序）。", color: "#3b82f6", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>' },
+  actions: { title: "常用功能", desc: "扫描软件、检查更新、更新中心、主题切换、配置目录与仓库入口。", color: "#8b5cf6", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+  projects: { title: "本地项目", desc: "接入 devctl CLI 管理多项目启停、重启、打开 URL 与实时日志。", color: "#10b981", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>' },
+  note: { title: "笔记", desc: "多行随手记输入框，每个实例独立保存到本机配置目录。", color: "#f59e0b", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>' },
+  music: { title: "音乐", desc: "本地音频播放器，支持播放列表、进度控制、音量与切歌。", color: "#ec4899", icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>' }
+};
+
+const DEFAULT_WIDGETS = [
+  { id: "w1", type: "apps" },
+  { id: "w2", type: "actions" },
+  { id: "w3", type: "projects" },
+  { id: "w4", type: "note", content: "本周待办：\n- 升级 Blender 到 4.3 检查插件兼容性\n- 清理 pixel-heroes-web 未使用的贴图缓存\n- 验证 AppDock v0.2.0 签名更新清单" },
+  { id: "w5", type: "music" }
+];
+
+function loadCardSizeFromIni() { try { const v = localStorage.getItem(CARD_SIZE_KEY); return CARD_SIZE_META[v] ? v : "medium"; } catch { return "medium"; } }
+function saveCardSizeToIni(size) { try { localStorage.setItem(CARD_SIZE_KEY, size); } catch {} }
+function loadWidgetsFromIni() {
+  try {
+    const raw = localStorage.getItem(CONSOLE_INI_KEY);
+    if (!raw) return DEFAULT_WIDGETS.map(w => ({ ...w }));
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.length) return DEFAULT_WIDGETS.map(w => ({ ...w }));
+    return parsed.filter(w => w && WIDGET_TYPES[w.type]).map(w => ({ id: w.id, type: w.type, content: w.content }));
+  } catch { return DEFAULT_WIDGETS.map(w => ({ ...w })); }
+}
+function saveConsoleIni() { try { localStorage.setItem(CONSOLE_INI_KEY, JSON.stringify(widgets.map(w => ({ id: w.id, type: w.type, content: w.content })))); } catch {} }
+function loadConsoleAppOrder() {
+  try {
+    const raw = localStorage.getItem(CONSOLE_APP_ORDER_KEY);
+    const arr = JSON.parse(raw || "[]");
+    return Array.isArray(arr) ? arr.filter(x => typeof x === "string") : [];
+  } catch { return []; }
+}
+function saveConsoleAppOrder(ids) { try { localStorage.setItem(CONSOLE_APP_ORDER_KEY, JSON.stringify(ids)); } catch {} }
+
+let cardSize = loadCardSizeFromIni();
+let widgets = loadWidgetsFromIni();
+let consoleAppOrder = loadConsoleAppOrder();
+let consoleBusyAction = null;
+let appJiggleMode = false;
+let suppressAppClickUntil = 0;
+
+let tracks = [
+  { title: "Sky Island Breeze.flac", artist: "Local · OST", dur: 214 },
+  { title: "Midnight Compiler.mp3", artist: "Local · Lo-Fi", dur: 178 },
+  { title: "Campfire in the Woods.wav", artist: "Local · Ambient", dur: 245 }
+];
+let musicState = { idx: 0, playing: false, pos: 68, vol: 70, muted: false };
+
+let state = {
+  view: "console",
+  detailSourceView: "console",
+  detailAppId: null,
+  modalAppId: null,
+  category: "ALL",
+  runFilter: "ALL",
+  updateFilter: "ALL",
+  sourceFilter: "ALL",
+  attrLaunchable: false,
+  attrUninstallable: false,
+  attrPinned: false,
+  sortBy: "status",
+  search: "",
+  themeMode: "dark",
+  autoCheck: true,
+  detectRunning: true,
+  showStore: true,
+  updatedHistory: [],
+  selfUpdate: { state: "idle", progress: 0 },
+  uninstallTargetId: null,
+  logTargetId: null,
+  pollCount: 0
+};
+
+let widgetDragCtx = null;
+let appDragCtx = null;
+const overlayStack = [];
+
+function formatSize(mb) { if (mb == null) return "未知大小"; return mb >= 1024 ? (mb / 1024).toFixed(2) + " GB" : mb + " MB"; }
+function formatTime(sec) { const m = Math.floor(sec / 60); const s = Math.floor(sec % 60); return `${m}:${String(s).padStart(2, "0")}`; }
+function statusText(a) {
+  if (a.status === "uninstalling") return "正在卸载";
+  if (a.status === "updating") return "更新中";
+  if (a.status === "launching") return "启动中…";
+  if (a.status === "running") return "运行中";
+  if (a.newVersion) return "可更新";
+  return "已安装";
+}
+function statusDotClass(a) {
+  if (a.status === "running") return "running";
+  if (a.status === "updating" || a.status === "launching") return "updating";
+  if (a.newVersion) return "update";
+  return "";
+}
+function toast(msg, type = "info") {
+  const wrap = document.getElementById("toastWrap");
+  const el = document.createElement("div");
+  el.className = "toast";
+  const color = type === "success" ? "var(--success)" : type === "warn" ? "var(--warn)" : type === "danger" ? "var(--danger)" : "var(--accent)";
+  el.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${color};flex-shrink:0"></span><span>${msg}</span>`;
+  wrap.appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity 0.2s"; setTimeout(() => el.remove(), 220); }, 2800);
+}
+function visibleApps() { return apps.filter(a => state.showStore || a.source !== "Store"); }
+function updateBadges() {
+  const vis = visibleApps();
+  const updCount = vis.filter(a => a.newVersion && a.status !== "uninstalling").length;
+  const uBadge = document.getElementById("updateBadge");
+  uBadge.textContent = updCount;
+  uBadge.classList.toggle("zero", updCount === 0);
+  const runCount = vis.filter(a => a.status === "running").length;
+  const rBadge = document.getElementById("runningBadge");
+  rBadge.textContent = runCount;
+  rBadge.classList.toggle("zero", runCount === 0);
+}
+
+/* ===== 叠放遮罩与弹窗/抽屉管理 ===== */
+function syncBackdropStack() {
+  const backdrop = document.getElementById("backdrop");
+  if (overlayStack.length === 0) {
+    backdrop.classList.remove("open");
+    backdrop.style.zIndex = "";
+    return;
+  }
+  const top = overlayStack[overlayStack.length - 1];
+  backdrop.style.zIndex = String(top.z - 1);
+  backdrop.classList.add("open");
+}
+function registerOverlay(kind, id, el, baseZ) {
+  for (let i = overlayStack.length - 1; i >= 0; i--) {
+    if (overlayStack[i].kind === kind && overlayStack[i].id === id) overlayStack.splice(i, 1);
+  }
+  const z = Math.max(baseZ, ...overlayStack.map(x => x.z + 2));
+  el.style.zIndex = String(z);
+  overlayStack.push({ kind, id, z });
+  syncBackdropStack();
+}
+function unregisterOverlay(kind, id) {
+  for (let i = overlayStack.length - 1; i >= 0; i--) {
+    if (overlayStack[i].kind === kind && overlayStack[i].id === id) overlayStack.splice(i, 1);
+  }
+  syncBackdropStack();
+}
+function openDrawer(name) {
+  const el = document.getElementById("drawer-" + name);
+  if (name === "updates") renderUpdatesDrawer();
+  if (name === "settings") renderSettingsDrawer();
+  el.classList.add("open");
+  registerOverlay("drawer", name, el, 72);
+}
+function closeDrawer(name) {
+  document.getElementById("drawer-" + name).classList.remove("open");
+  unregisterOverlay("drawer", name);
+}
+function openModal(name) {
+  const el = document.getElementById("modal-" + name);
+  if (name === "picker") renderPicker();
+  if (name === "app-detail") renderAppDetailModal();
+  el.classList.add("open");
+  registerOverlay("modal", name, el, 82);
+}
+function closeModal(name) {
+  const el = document.getElementById("modal-" + name);
+  el.classList.remove("open");
+  if (name === "app-detail") state.modalAppId = null;
+  unregisterOverlay("modal", name);
+}
+function closeAllOverlays() {
+  [...overlayStack].reverse().forEach(item => {
+    if (item.kind === "drawer") closeDrawer(item.id);
+    if (item.kind === "modal") closeModal(item.id);
+  });
+}
+function handleBackdropClick() {
+  const top = overlayStack[overlayStack.length - 1];
+  if (!top) return;
+  if (top.kind === "drawer") closeDrawer(top.id);
+  else closeModal(top.id);
+}
+function closeTopOverlay() {
+  if (appDragCtx) return cancelActiveAppDrag(true);
+  if (widgetDragCtx) return cancelActiveWidgetDrag(true);
+  const top = overlayStack[overlayStack.length - 1];
+  if (top) {
+    if (top.kind === "drawer") return closeDrawer(top.id);
+    return closeModal(top.id);
+  }
+  if (appJiggleMode) return exitAppJiggleMode(true);
+  if (state.detailAppId) closeDetail();
+}
+
+/* ===== 视图与详情页导航 ===== */
+function syncShellLayout() {
+  const showSidebar = state.view === "library" || Boolean(state.detailAppId);
+  document.getElementById("appShell").classList.toggle("has-sidebar", showSidebar);
+  const activeTab = state.detailAppId ? state.detailSourceView : state.view;
+  document.querySelectorAll(".nav-tab").forEach(t => t.classList.toggle("active", t.dataset.nav === activeTab));
+}
+function switchView(name) {
+  cancelActiveWidgetDrag(false);
+  cancelActiveAppDrag(false);
+  appJiggleMode = false;
+  state.view = name;
+  state.detailAppId = null;
+  document.getElementById("detailView").classList.remove("open");
+  syncShellLayout();
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  document.getElementById("view-" + name).classList.add("active");
+  if (name === "console") renderConsole();
+  if (name === "library") renderLibrary();
+  if (name === "running") renderRunningStage();
+  renderSidebarStats();
+}
+function openAppDetailModal(appId) {
+  if (!apps.some(x => x.id === appId)) return;
+  state.modalAppId = appId;
+  openModal("app-detail");
+}
+function openDetail(appId) {
+  const a = apps.find(x => x.id === appId);
+  if (!a) return;
+  if (state.view === "console" && !state.detailAppId) {
+    openAppDetailModal(appId);
+    return;
+  }
+  if (!state.detailAppId) state.detailSourceView = state.view;
+  state.detailAppId = appId;
+  syncShellLayout();
+  renderDetail();
+  document.getElementById("detailView").classList.add("open");
+  renderSidebarStats();
+}
+function closeDetail() {
+  if (!state.detailAppId) return;
+  const target = state.detailSourceView || "library";
+  state.detailAppId = null;
+  document.getElementById("detailView").classList.remove("open");
+  state.view = target;
+  syncShellLayout();
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  document.getElementById("view-" + target).classList.add("active");
+  if (target === "console") renderConsole();
+  if (target === "library") renderLibrary();
+  if (target === "running") renderRunningStage();
+  renderSidebarStats();
+}
+
+/* ===== 软件库筛选引擎 ===== */
+function matchBaseContext(a) {
+  if (state.category !== "ALL" && a.category !== state.category) return false;
+  const q = state.search.trim().toLowerCase();
+  if (q && !(a.name + a.category + a.source + a.publisher).toLowerCase().includes(q)) return false;
+  return true;
+}
+function matchTopFilters(a, ignore = {}) {
+  if (!ignore.run) { if (state.runFilter === "running" && a.status !== "running") return false; if (state.runFilter === "stopped" && a.status === "running") return false; }
+  if (!ignore.upd) { if (state.updateFilter === "updatable" && !a.newVersion) return false; if (state.updateFilter === "latest" && a.newVersion) return false; }
+  if (!ignore.source && state.sourceFilter !== "ALL") { if (a.source !== state.sourceFilter) return false; }
+  if (!ignore.launchable && state.attrLaunchable && !a.launchable) return false;
+  if (!ignore.uninstallable && state.attrUninstallable && !a.uninstallable) return false;
+  if (!ignore.pinned && state.attrPinned && !a.pinned) return false;
+  return true;
+}
+function getFilteredApps() {
+  const list = visibleApps().filter(a => matchBaseContext(a) && matchTopFilters(a));
+  list.sort((a, b) => {
+    if (state.sortBy === "name") return a.name.localeCompare(b.name, "zh-CN");
+    if (state.sortBy === "size") return (b.sizeMB ?? -1) - (a.sizeMB ?? -1);
+    if (state.sortBy === "date") return b.installDate.localeCompare(a.installDate);
+    const score = x => (x.status === "running" ? 4 : 0) + (x.newVersion ? 2 : 0) + (x.pinned ? 1 : 0);
+    return score(b) - score(a) || a.name.localeCompare(b.name, "zh-CN");
+  });
+  return list;
+}
+function activeFilterCount() {
+  let c = 0;
+  if (state.category !== "ALL") c++; if (state.search.trim()) c++; if (state.runFilter !== "ALL") c++;
+  if (state.updateFilter !== "ALL") c++; if (state.sourceFilter !== "ALL") c++;
+  if (state.attrLaunchable) c++; if (state.attrUninstallable) c++; if (state.attrPinned) c++;
+  return c;
+}
+function renderTopFilterBar() {
+  const base = visibleApps().filter(matchBaseContext);
+  const runAll = base.filter(a => matchTopFilters(a, { run: true }));
+  const updAll = base.filter(a => matchTopFilters(a, { upd: true }));
+  const srcAll = base.filter(a => matchTopFilters(a, { source: true }));
+  const filtered = getFilteredApps();
+  const filterCnt = activeFilterCount();
+  document.getElementById("topFilterBar").innerHTML = `
+    <div class="filter-row"><div class="filter-clusters">
+      <div class="filter-group"><span class="filter-group-label">运行状态</span><div class="seg-bar">
+        <button class="seg-pill ${state.runFilter === "ALL" ? "active" : ""}" onclick="setRunFilter('ALL')">全部 <span class="cnt">${runAll.length}</span></button>
+        <button class="seg-pill ${state.runFilter === "running" ? "active" : ""}" onclick="setRunFilter('running')">运行中 <span class="cnt">${runAll.filter(a => a.status === "running").length}</span></button>
+        <button class="seg-pill ${state.runFilter === "stopped" ? "active" : ""}" onclick="setRunFilter('stopped')">未运行 <span class="cnt">${runAll.filter(a => a.status !== "running").length}</span></button>
+      </div></div>
+      <div class="filter-group"><span class="filter-group-label">更新状态</span><div class="seg-bar">
+        <button class="seg-pill ${state.updateFilter === "ALL" ? "active" : ""}" onclick="setUpdateFilter('ALL')">全部 <span class="cnt">${updAll.length}</span></button>
+        <button class="seg-pill ${state.updateFilter === "updatable" ? "active" : ""}" onclick="setUpdateFilter('updatable')">可更新 <span class="cnt">${updAll.filter(a => a.newVersion).length}</span></button>
+        <button class="seg-pill ${state.updateFilter === "latest" ? "active" : ""}" onclick="setUpdateFilter('latest')">已最新 <span class="cnt">${updAll.filter(a => !a.newVersion).length}</span></button>
+      </div></div>
+    </div></div>
+    <div class="filter-row"><div class="filter-clusters">
+      <div class="filter-group"><span class="filter-group-label">软件来源</span><div class="seg-bar">
+        <button class="seg-pill ${state.sourceFilter === "ALL" ? "active" : ""}" onclick="setSourceFilter('ALL')">全部 <span class="cnt">${srcAll.length}</span></button>
+        <button class="seg-pill ${state.sourceFilter === "注册表" ? "active" : ""}" onclick="setSourceFilter('注册表')">注册表 <span class="cnt">${srcAll.filter(a => a.source === "注册表").length}</span></button>
+        <button class="seg-pill ${state.sourceFilter === "开始菜单" ? "active" : ""}" onclick="setSourceFilter('开始菜单')">开始菜单 <span class="cnt">${srcAll.filter(a => a.source === "开始菜单").length}</span></button>
+        <button class="seg-pill ${state.sourceFilter === "Store" ? "active" : ""}" onclick="setSourceFilter('Store')">Store 应用 <span class="cnt">${srcAll.filter(a => a.source === "Store").length}</span></button>
+      </div></div>
+      <div class="filter-group"><span class="filter-group-label">其他属性</span>
+        <button class="chip-toggle ${state.attrLaunchable ? "active" : ""}" onclick="toggleAttr('attrLaunchable')">可启动</button>
+        <button class="chip-toggle ${state.attrUninstallable ? "active" : ""}" onclick="toggleAttr('attrUninstallable')">可卸载</button>
+        <button class="chip-toggle ${state.attrPinned ? "active" : ""}" onclick="toggleAttr('attrPinned')">已固定到控制台</button>
+      </div>
+    </div></div>
+    <div class="filter-row">
+      <div class="filter-group"><span class="filter-group-label">排序</span><select class="sort-select" onchange="setSortBy(this.value)">
+        <option value="status" ${state.sortBy === "status" ? "selected" : ""}>状态优先（运行中优先）</option>
+        <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称 A-Z</option>
+        <option value="size" ${state.sortBy === "size" ? "selected" : ""}>占用空间从大到小</option>
+        <option value="date" ${state.sortBy === "date" ? "selected" : ""}>最近安装</option>
+      </select></div>
+      <div class="filter-summary"><span>共 <strong>${filtered.length}</strong> 款${filterCnt ? ` · 已筛选 <strong>${filterCnt}</strong> 项` : ""}</span>${filterCnt ? `<button class="btn btn-xs" onclick="clearSearchAndFilters()">重置筛选</button>` : ""}</div>
+    </div>
+  `;
+}
+function setRunFilter(v) { state.runFilter = v; renderLibrary(); }
+function setUpdateFilter(v) { state.updateFilter = v; renderLibrary(); }
+function setSourceFilter(v) { state.sourceFilter = v; renderLibrary(); }
+function toggleAttr(k) { state[k] = !state[k]; renderLibrary(); }
+function setSortBy(v) { state.sortBy = v; renderLibrary(); }
+function renderSidebarStats() {
+  const all = visibleApps();
+  document.getElementById("libFilters").innerHTML = [
+    `<button class="filter-item ${state.category === "ALL" ? "active" : ""}" onclick="selectSidebarCategory('ALL')"><span>全部软件</span><span class="filter-count">${all.length}</span></button>`,
+    ...CATEGORIES.map(c => `<button class="filter-item ${state.category === c ? "active" : ""}" onclick="selectSidebarCategory('${c}')"><span>${c}</span><span class="filter-count">${all.filter(a => a.category === c).length}</span></button>`)
+  ].join("");
+  const scopeList = state.detailAppId && state.detailSourceView === "running" ? visibleApps().filter(a => a.status === "running") : getFilteredApps();
+  const totalMB = scopeList.reduce((s, a) => s + (a.sizeMB || 0), 0);
+  const unknown = scopeList.filter(a => a.sizeMB == null).length;
+  document.getElementById("libTotalSize").textContent = formatSize(totalMB);
+  document.getElementById("libUnknownCount").textContent = `含 ${unknown} 个未知大小`;
+}
+function selectSidebarCategory(c) {
+  state.category = c; state.detailAppId = null; document.getElementById("detailView").classList.remove("open");
+  state.view = "library"; syncShellLayout();
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  document.getElementById("view-library").classList.add("active");
+  renderLibrary();
+}
+
+/* ===== 「运行中」实时监控舞台 ===== */
+function renderRunningStage() {
+  const running = visibleApps().filter(a => a.status === "running");
+  const totalPids = running.reduce((s, a) => s + (a.pids?.length || 1), 0);
+  const totalMB = running.reduce((s, a) => s + (a.sizeMB || 0), 0);
+  document.getElementById("runtimeAppCount").textContent = running.length;
+  document.getElementById("runtimePidCount").textContent = totalPids;
+  document.getElementById("runtimeFootprint").textContent = `占用空间 ${formatSize(totalMB)}`;
+  document.getElementById("runtimeAvgPid").textContent = running.length ? `平均每款 ${(totalPids / running.length).toFixed(1)} 个 PID` : "无活跃进程";
+  document.getElementById("runtimeStamp").textContent = `采样 #${state.pollCount}`;
+  document.getElementById("runtimePollLabel").textContent = state.detectRunning ? "实时检测 · 每 1.5 秒自动刷新" : "自动检测已暂停";
+  document.getElementById("stopAllBtn").disabled = running.length === 0;
+  const byCat = CATEGORIES.map(cat => ({
+    cat, apps: running.filter(a => a.category === cat),
+    pids: running.filter(a => a.category === cat).reduce((s, a) => s + (a.pids?.length || 1), 0)
+  })).filter(g => g.apps.length > 0);
+  const maxPids = Math.max(1, ...byCat.map(g => g.pids));
+  document.getElementById("runtimeDistBars").innerHTML = byCat.length
+    ? byCat.map(g => `<div class="dist-row"><span style="color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.cat}</span><div class="dist-track"><div class="dist-fill" style="width:${Math.round((g.pids / maxPids) * 100)}%"></div></div><span class="mono" style="text-align:right;color:var(--text-3)">${g.pids}</span></div>`).join("")
+    : `<div style="font-size:12px;color:var(--text-3)">暂无活跃分类分布</div>`;
+  const body = document.getElementById("runtimeStageBody");
+  if (running.length === 0) {
+    body.innerHTML = `<div class="console-empty"><h3>当前没有运行中的软件</h3><p>系统进程表里暂无匹配的应用。你可以前往「软件库」或「控制台」启动软件，监控台会实时同步。</p><div style="display:flex;gap:10px;justify-content:center"><button class="btn btn-primary" onclick="switchView('library')">前往软件库</button><button class="btn" onclick="switchView('console')">返回控制台</button></div></div>`;
+    return;
+  }
+  body.innerHTML = byCat.map(g => `<section class="lane-section"><div class="lane-header"><div class="lane-title"><span class="dot running"></span><span>${g.cat}</span><span class="pill pill-gray">${g.apps.length} 款 · ${g.pids} PID</span></div></div><div class="lane-grid">${g.apps.map(a => {
+    const pids = a.pids && a.pids.length ? a.pids : [10000];
+    return `<article class="cluster-track" style="--cluster-accent:${a.color}"><div class="cluster-top"><div class="cluster-identity"><div class="app-icon" style="width:46px;height:46px;font-size:15px;background:${a.grad}">${a.abbr}</div><div style="min-width:0"><div class="cluster-title"><span>${a.name}</span><span class="pill pill-green"><span class="dot running"></span>运行中</span></div><div class="cluster-meta"><span class="mono">v${a.version}</span><span>·</span><span>${formatSize(a.sizeMB)}</span><span>·</span><span>${a.publisher}（${a.source}）</span></div></div></div><svg class="heartbeat-svg" viewBox="0 0 80 28" fill="none" aria-hidden="true"><path class="heartbeat-path" d="M0 15 H18 L24 6 L31 24 L37 11 L43 16 H80" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="pid-cluster"><div class="pid-cluster-head"><span>进程簇</span><span class="mono">${pids.length} 个活跃 PID</span></div><div class="pid-chips">${pids.map(pid => `<span class="pid-chip">${pid}</span>`).join("")}</div></div><div class="cluster-foot"><span class="mono" style="font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px">${a.path}</span><div class="cluster-actions"><button class="btn btn-sm" onclick="openDetail('${a.id}')">查看详情</button><button class="btn btn-sm btn-danger" onclick="quickToggleRun('${a.id}')">结束运行</button></div></div></article>`;
+  }).join("")}</div></section>`).join("");
+}
+function redetectRunning() { state.pollCount += 1; const count = visibleApps().filter(a => a.status === "running").length; toast(`重新检测完成：当前 ${count} 款软件正在运行`, "success"); refreshAll(); }
+function stopAllRunning() { const running = visibleApps().filter(a => a.status === "running"); if (!running.length) return; running.forEach(a => { a.status = "installed"; a.pids = []; }); toast(`已结束全部 ${running.length} 款运行中的软件`, "warn"); refreshAll(); }
+setInterval(() => { if (!state.detectRunning) return; state.pollCount += 1; const stamp = document.getElementById("runtimeStamp"); if (stamp && state.view === "running" && !state.detailAppId) stamp.textContent = `采样 #${state.pollCount}`; }, 1500);
+
+/* ===== 控制台全局缩放 + 常用软件图标列表 + 长按拖拽排序 ===== */
+const GRIP_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3.5" r="1.3"/><circle cx="11" cy="3.5" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="12.5" r="1.3"/><circle cx="11" cy="12.5" r="1.3"/></svg>';
+
+function getConsoleAppsList() {
+  const vis = visibleApps();
+  const baseSorted = [...vis].sort((a, b) => (b.pinned - a.pinned) || ((b.status === "running") - (a.status === "running")) || (b.lastUsed - a.lastUsed));
+  const rank = new Map(consoleAppOrder.map((id, idx) => [id, idx]));
+  const ordered = [...baseSorted].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : 9999;
+    const rb = rank.has(b.id) ? rank.get(b.id) : 9999;
+    if (ra !== rb) return ra - rb;
+    return baseSorted.indexOf(a) - baseSorted.indexOf(b);
+  });
+  return ordered.slice(0, 8);
+}
+
+function exitAppJiggleMode(showMsg = false) {
+  if (!appJiggleMode) return;
+  appJiggleMode = false;
+  renderConsole();
+  if (showMsg) toast("已退出图标编辑模式");
+}
+
+function setCardSize(size) {
+  if (!CARD_SIZE_META[size]) return;
+  cardSize = size; saveCardSizeToIni(size); renderConsole();
+  toast(`已切换全局卡片大小：${CARD_SIZE_META[size].label}（${CARD_SIZE_META[size].ini}）`, "success");
+}
+function syncCardSizeControls() {
+  document.querySelectorAll(".size-seg-btn").forEach(btn => btn.classList.toggle("active", btn.dataset.cardSize === cardSize));
+  const grid = document.getElementById("consoleGrid");
+  if (grid) grid.dataset.cardSize = cardSize;
+  const sub = document.getElementById("consoleSub");
+  if (sub && grid) {
+    const cols = getComputedStyle(grid).getPropertyValue("--grid-cols").trim() || "3";
+    const rowH = getComputedStyle(grid).getPropertyValue("--row-h").trim() || "408px";
+    sub.textContent = appJiggleMode
+      ? `图标编辑模式 · 拖拽调整顺序，点击空白处或按 Esc 退出 · ${CARD_SIZE_META[cardSize].label}（${cols} 列 · ${rowH} 行高）`
+      : `桌面图标网格与小组件 · 长按图标排序 · 六点手柄移动组件 · ${CARD_SIZE_META[cardSize].label}（${cols} 列 · ${rowH} 行高）`;
+  }
+}
+
+function runConsoleScan() {
+  if (consoleBusyAction) return; consoleBusyAction = "scan"; renderConsole(); toast("正在扫描本机已安装软件…");
+  setTimeout(() => { consoleBusyAction = null; toast(`扫描完成：共发现 ${apps.length} 款本机软件`, "success"); refreshAll(); }, 650);
+}
+function runConsoleCheckUpdates() {
+  if (consoleBusyAction) return; consoleBusyAction = "check"; renderConsole(); toast("正在通过 winget 检查可用更新…");
+  setTimeout(() => { consoleBusyAction = null; const n = visibleApps().filter(a => a.newVersion).length; toast(`检查完成：发现 ${n} 个可用更新`); refreshAll(); }, 650);
+}
+
+function renderConsole(focusWidgetId = null) {
+  syncCardSizeControls();
+  const grid = document.getElementById("consoleGrid");
+  if (widgets.length === 0) {
+    grid.innerHTML = `<div class="console-empty" style="grid-column:1/-1"><h3>控制台为空</h3><p>添加常用软件、本地项目、笔记或音乐等组件，打造你的个人工作台。</p><button class="btn btn-primary" onclick="openModal('picker')">+ 添加组件</button></div>`;
+    return;
+  }
+
+  grid.innerHTML = widgets.map((w, idx) => {
+    const meta = WIDGET_TYPES[w.type];
+    let body = "";
+    if (w.type === "apps") {
+      const shown = getConsoleAppsList();
+      body = `<div class="desk-app-grid ${appJiggleMode ? "is-jiggling" : ""}" data-app-grid="1">${shown.map(a => {
+        const isRunning = a.status === "running";
+        const isBusy = a.status === "launching" || a.status === "updating" || a.status === "uninstalling";
+        const badgeHtml = isBusy ? `<span class="desk-badge-dot busy" title="${statusText(a)}"></span>` : isRunning ? `<span class="desk-badge-dot running" title="运行中"></span>` : a.newVersion ? `<span class="desk-badge-dot update" title="可更新">!</span>` : "";
+        const quickBtn = a.launchable
+          ? `<button class="desk-quick-btn ${isRunning ? "stop" : ""} ${isBusy ? "busy" : ""}" type="button" title="${isRunning ? "结束运行" : "启动"}" onclick="event.stopPropagation(); quickToggleRun('${a.id}')">
+              ${isRunning ? '<svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : isBusy ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>' : '<svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>'}
+            </button>` : "";
+        return `<div class="desk-app-tile" tabindex="0" role="button" data-app-id="${a.id}" title="${a.name} · ${statusText(a)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openAppDetailModal('${a.id}');}">
+          <div class="desk-icon-shell"><div class="app-icon" style="background:${a.grad}">${a.abbr}</div>${badgeHtml}${quickBtn}</div>
+          <div class="desk-app-name">${a.name}</div>
+        </div>`;
+      }).join("")}</div>`;
+    } else if (w.type === "actions") {
+      const updCount = visibleApps().filter(a => a.newVersion).length;
+      const isDark = document.documentElement.dataset.theme === "dark";
+      const tools = [
+        { label: "扫描软件", meta: consoleBusyAction === "scan" ? "扫描中…" : "枚举本机", bg: "linear-gradient(135deg,#0ea5e9,#2563eb)", glyph: "↻", badge: consoleBusyAction === "scan" ? '<span class="desk-tool-badge busy">…</span>' : "", onClick: "runConsoleScan()" },
+        { label: "检查更新", meta: consoleBusyAction === "check" ? "检查中…" : "winget 同步", bg: "linear-gradient(135deg,#6366f1,#8b5cf6)", glyph: "📡", badge: consoleBusyAction === "check" ? '<span class="desk-tool-badge busy">…</span>' : "", onClick: "runConsoleCheckUpdates()" },
+        { label: "更新中心", meta: `${updCount} 个可用`, bg: "linear-gradient(135deg,#f59e0b,#ea580c)", glyph: "⬆", badge: updCount > 0 ? `<span class="desk-tool-badge">${updCount}</span>` : "", onClick: "openDrawer('updates')" },
+        { label: "切换主题", meta: isDark ? "深色模式" : "浅色模式", bg: "linear-gradient(135deg,#334155,#0f172a)", glyph: isDark ? "☀" : "☾", badge: "", onClick: "toggleThemeQuick()" },
+        { label: "配置目录", meta: "打开文件夹", bg: "linear-gradient(135deg,#10b981,#059669)", glyph: "📁", badge: "", onClick: "toast('已打开配置目录：C:\\\\Users\\\\Dev\\\\AppData\\\\Roaming\\\\AppDock')" },
+        { label: "项目仓库", meta: "GitHub", bg: "linear-gradient(135deg,#ec4899,#be185d)", glyph: "↗", badge: "", onClick: "toast('已在默认浏览器打开 GitHub 项目仓库')" }
+      ];
+      body = `<div class="desk-tool-grid">${tools.map(t => `<button class="desk-tool-tile" type="button" onclick="${t.onClick}"><div class="desk-tool-icon" style="background:${t.bg}"><span>${t.glyph}</span>${t.badge}</div><span class="desk-tool-label">${t.label}</span><span class="desk-tool-meta">${t.meta}</span></button>`).join("")}</div>`;
+    } else if (w.type === "projects") {
+      body = `<div class="proj-list">${projects.map(p => `<div class="proj-card"><div class="proj-top"><div class="proj-name">${p.name}</div><span class="pill ${p.status === "online" ? "pill-green" : "pill-gray"}"><span class="dot ${p.status === "online" ? "running" : ""}"></span>${p.status}</span></div><div class="proj-meta"><span>:${p.port}</span><span>PID ${p.pid || "-"}</span><span>时长 ${p.uptime}</span><span>重启 ${p.restarts}</span></div><div class="proj-actions">${p.status === "online" ? `<button class="btn btn-xs btn-danger" onclick="projAction('${p.id}','stop')">停止</button><button class="btn btn-xs" onclick="projAction('${p.id}','restart')">重启</button>` : `<button class="btn btn-xs btn-primary" onclick="projAction('${p.id}','start')">启动</button>`}<button class="btn btn-xs" onclick="toast('已打开 ${p.url}')">打开 URL</button><button class="btn btn-xs" onclick="openLogs('${p.id}')">日志</button></div></div>`).join("")}</div><div class="widget-foot"><span>devctl CLI · 每 6 秒自动刷新</span><span>${projects.filter(p => p.status === "online").length}/${projects.length} 在线</span></div>`;
+    } else if (w.type === "note") {
+      const content = w.content || "";
+      body = `<textarea class="note-area" placeholder="随手记点想法，自动保存..." oninput="updateNote('${w.id}', this.value)">${content}</textarea><div class="widget-foot"><span id="note-meta-${w.id}">已自动保存 · ${content.length} 字</span><span class="mono">notes/${w.id}.txt</span></div>`;
+    } else if (w.type === "music") {
+      const tr = tracks[musicState.idx] || { title: "无曲目", artist: "-", dur: 1 };
+      const pct = Math.min(100, (musicState.pos / tr.dur) * 100);
+      body = `<div class="music-now"><div class="music-cover"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div><div style="flex:1;min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${tr.title}</div><div style="font-size:12px;color:var(--text-3)">${tr.artist} · ${musicState.playing ? "正在播放" : "已暂停"}</div></div></div><div class="music-progress" onclick="seekMusic(event)"><div class="music-bar" style="width:${pct}%"></div></div><div class="widget-foot" style="margin-top:0"><span>${formatTime(musicState.pos)}</span><span>${formatTime(tr.dur)}</span></div><div class="music-controls"><div class="music-btns"><button class="btn btn-sm" onclick="stepTrack(-1)">上一首</button><button class="btn btn-sm btn-primary" onclick="togglePlay()">${musicState.playing ? "暂停" : "播放"}</button><button class="btn btn-sm" onclick="stepTrack(1)">下一首</button></div><button class="btn btn-xs" onclick="toggleMute()">${musicState.muted ? "已静音" : "音量 " + musicState.vol + "%"}</button></div><div class="playlist">${tracks.map((t, i) => `<div class="track-row ${i === musicState.idx ? "active" : ""}" onclick="selectTrack(${i})"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.title}</span><span class="mono" style="font-size:11px;opacity:.75">${formatTime(t.dur)}</span></div>`).join("")}</div>`;
+    }
+
+    return `<article class="widget" data-widget-id="${w.id}">
+      <div class="widget-head">
+        <div class="widget-head-left">
+          <button class="drag-handle" type="button" title="按住拖拽排序，或用方向键移动（第 ${idx + 1}/${widgets.length} 个）" aria-label="拖拽排序 ${meta.title}，当前第 ${idx + 1} 个" data-widget-id="${w.id}">${GRIP_SVG}</button>
+          <div class="widget-title-wrap"><span class="widget-icon" style="background:${meta.color}">${meta.icon}</span><span>${meta.title}</span></div>
+        </div>
+        <button class="widget-close" title="移除组件" onclick="removeWidget('${w.id}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="widget-body">${body}</div>
+    </article>`;
+  }).join("");
+
+  bindDragHandles();
+  bindAppIconInteractions();
+  if (focusWidgetId) {
+    const handle = grid.querySelector(`.drag-handle[data-widget-id="${focusWidgetId}"]`);
+    if (handle) handle.focus({ preventScroll: true });
+  }
+}
+
+/* 点击控制台空白处退出编辑/抖动模式 */
+document.getElementById("view-console").addEventListener("pointerdown", e => {
+  if (!appJiggleMode || appDragCtx || widgetDragCtx) return;
+  if (e.target.closest(".desk-app-tile") || e.target.closest(".widget-head") || e.target.closest(".page-header-actions")) return;
+  exitAppJiggleMode(true);
+});
+
+/* ===== 常用软件图标长按 / 拖拽排序 ===== */
+function bindAppIconInteractions() {
+  document.querySelectorAll('#consoleGrid .desk-app-tile[data-app-id]').forEach(tile => {
+    tile.addEventListener("pointerdown", onAppTilePointerDown);
+    tile.addEventListener("click", e => {
+      if (Date.now() < suppressAppClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
+      if (e.target.closest(".desk-quick-btn")) return;
+      openAppDetailModal(tile.dataset.appId);
+    });
+  });
+}
+
+function onAppTilePointerDown(e) {
+  if (e.target.closest(".desk-quick-btn")) return;
+  if (e.button !== 0 && e.pointerType === "mouse") return;
+
+  const tile = e.currentTarget;
+  const appId = tile.dataset.appId;
+  const shown = getConsoleAppsList();
+  const snapshotOrder = consoleAppOrder.slice();
+  const snapshotIds = shown.map(a => a.id);
+
+  const ctx = {
+    appId,
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    snapshotOrder,
+    snapshotIds,
+    active: false,
+    longPressEnteredEdit: false,
+    ghost: null,
+    timer: setTimeout(() => {
+      if (!appDragCtx || appDragCtx !== ctx) return;
+      enterAppDragState(ctx, e.clientX, e.clientY);
+      ctx.longPressEnteredEdit = true;
+      appJiggleMode = true;
+      const g = document.querySelector('#consoleGrid .desk-app-grid[data-app-grid="1"]');
+      if (g) g.classList.add("is-jiggling");
+      toast("已进入图标编辑模式，可拖动调整顺序（点击空白或按 Esc 退出）");
+    }, 260)
+  };
+
+  appDragCtx = ctx;
+  window.addEventListener("pointermove", onAppTilePointerMove, { passive: false });
+  window.addEventListener("pointerup", onAppTilePointerUp);
+  window.addEventListener("pointercancel", onAppTilePointerCancel);
+  window.addEventListener("keydown", onAppDragKeyEscape, true);
+}
+
+function enterAppDragState(ctx, clientX, clientY) {
+  if (ctx.active) return;
+  ctx.active = true;
+  document.body.classList.add("is-dragging");
+
+  const tile = document.querySelector(`#consoleGrid .desk-app-tile[data-app-id="${ctx.appId}"]`);
+  const appObj = apps.find(a => a.id === ctx.appId);
+  if (tile) tile.classList.add("is-app-source");
+
+  const ghost = document.createElement("div");
+  ghost.className = "desk-app-ghost";
+  ghost.style.left = clientX + "px";
+  ghost.style.top = clientY + "px";
+  ghost.innerHTML = appObj
+    ? `<div class="desk-icon-shell"><div class="app-icon" style="background:${appObj.grad}">${appObj.abbr}</div></div><div class="desk-app-name">${appObj.name}</div>`
+    : "";
+  document.body.appendChild(ghost);
+  ctx.ghost = ghost;
+}
+
+function updateAppDragPreview(ctx, clientX, clientY) {
+  if (!ctx.active || !ctx.ghost) return;
+  ctx.ghost.style.left = clientX + "px";
+  ctx.ghost.style.top = clientY + "px";
+
+  const gridEl = document.querySelector('#consoleGrid .desk-app-grid[data-app-grid="1"]');
+  if (!gridEl) return;
+  const tiles = Array.from(gridEl.querySelectorAll(".desk-app-tile"));
+  tiles.forEach(t => t.classList.remove("app-drop-target"));
+
+  let targetTile = null;
+  for (const t of tiles) {
+    const r = t.getBoundingClientRect();
+    if (clientX >= r.left - 6 && clientX <= r.right + 6 && clientY >= r.top - 6 && clientY <= r.bottom + 6) {
+      targetTile = t;
+      break;
+    }
+  }
+  if (!targetTile) return;
+  const targetId = targetTile.dataset.appId;
+  targetTile.classList.add("app-drop-target");
+  if (targetId === ctx.appId) return;
+
+  const currentIds = tiles.map(t => t.dataset.appId);
+  const fromIdx = currentIds.indexOf(ctx.appId);
+  const toIdx = currentIds.indexOf(targetId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+  const nextIds = currentIds.slice();
+  const [moved] = nextIds.splice(fromIdx, 1);
+  nextIds.splice(toIdx, 0, moved);
+
+  const allVisIds = visibleApps().map(a => a.id);
+  const tail = allVisIds.filter(id => !nextIds.includes(id));
+  consoleAppOrder = [...nextIds, ...tail];
+
+  renderConsole();
+  const newSource = document.querySelector(`#consoleGrid .desk-app-tile[data-app-id="${ctx.appId}"]`);
+  if (newSource) newSource.classList.add("is-app-source");
+  const newTarget = document.querySelector(`#consoleGrid .desk-app-tile[data-app-id="${targetId}"]`);
+  if (newTarget) newTarget.classList.add("app-drop-target");
+}
+
+function onAppTilePointerMove(e) {
+  const ctx = appDragCtx;
+  if (!ctx || e.pointerId !== ctx.pointerId) return;
+  ctx.lastX = e.clientX;
+  ctx.lastY = e.clientY;
+  const dist = Math.hypot(e.clientX - ctx.startX, e.clientY - ctx.startY);
+  if (!ctx.active && dist >= 6) {
+    clearTimeout(ctx.timer);
+    enterAppDragState(ctx, e.clientX, e.clientY);
+  }
+  if (ctx.active) {
+    e.preventDefault();
+    updateAppDragPreview(ctx, e.clientX, e.clientY);
+  }
+}
+
+function cleanupAppDragListeners(ctx) {
+  clearTimeout(ctx.timer);
+  window.removeEventListener("pointermove", onAppTilePointerMove);
+  window.removeEventListener("pointerup", onAppTilePointerUp);
+  window.removeEventListener("pointercancel", onAppTilePointerCancel);
+  window.removeEventListener("keydown", onAppDragKeyEscape, true);
+  if (ctx.ghost) ctx.ghost.remove();
+  document.body.classList.remove("is-dragging");
+  document.querySelectorAll("#consoleGrid .app-drop-target, #consoleGrid .is-app-source").forEach(el => el.classList.remove("app-drop-target", "is-app-source"));
+}
+
+function onAppTilePointerUp(e) {
+  const ctx = appDragCtx;
+  if (!ctx || e.pointerId !== ctx.pointerId) return;
+  const wasActive = ctx.active;
+  const finalIds = getConsoleAppsList().map(a => a.id);
+  const changed = wasActive && finalIds.some((id, i) => ctx.snapshotIds[i] !== id);
+  cleanupAppDragListeners(ctx);
+  appDragCtx = null;
+
+  if (wasActive) {
+    suppressAppClickUntil = Date.now() + 260;
+    if (changed) {
+      saveConsoleAppOrder(consoleAppOrder);
+      toast("已调整软件图标顺序", "success");
+    }
+    renderConsole();
+  }
+}
+function onAppTilePointerCancel(e) {
+  if (!appDragCtx || e.pointerId !== appDragCtx.pointerId) return;
+  cancelActiveAppDrag(true);
+}
+function onAppDragKeyEscape(e) {
+  if (e.key === "Escape" && appDragCtx) { e.preventDefault(); e.stopPropagation(); cancelActiveAppDrag(true); }
+}
+function cancelActiveAppDrag(showMsg = false) {
+  if (!appDragCtx) return;
+  const ctx = appDragCtx;
+  const wasActive = ctx.active;
+  consoleAppOrder = ctx.snapshotOrder;
+  cleanupAppDragListeners(ctx);
+  appDragCtx = null;
+  if (wasActive) {
+    suppressAppClickUntil = Date.now() + 260;
+    appJiggleMode = false;
+    renderConsole();
+    if (showMsg) toast("已取消并恢复软件图标原顺序");
+  }
+}
+
+/* ===== 组件卡片六点手柄拖拽排序 ===== */
+function bindDragHandles() {
+  document.querySelectorAll("#consoleGrid .drag-handle").forEach(handle => {
+    handle.addEventListener("pointerdown", onHandlePointerDown);
+    handle.addEventListener("keydown", onHandleKeyDown);
+  });
+}
+function onHandleKeyDown(e) {
+  const id = e.currentTarget.dataset.widgetId;
+  const idx = widgets.findIndex(w => w.id === id);
+  if (idx === -1) return;
+  let nextIdx = idx;
+  if (e.key === "ArrowUp" || e.key === "ArrowLeft") nextIdx = Math.max(0, idx - 1);
+  else if (e.key === "ArrowDown" || e.key === "ArrowRight") nextIdx = Math.min(widgets.length - 1, idx + 1);
+  else return;
+  e.preventDefault();
+  if (nextIdx === idx) return;
+  const [moved] = widgets.splice(idx, 1);
+  widgets.splice(nextIdx, 0, moved);
+  saveConsoleIni();
+  renderConsole(id);
+  toast("已调整组件顺序", "success");
+}
+function onHandlePointerDown(e) {
+  if (e.button !== 0 && e.pointerType === "mouse") return;
+  const handle = e.currentTarget;
+  const widgetId = handle.dataset.widgetId;
+  const card = document.querySelector(`#consoleGrid .widget[data-widget-id="${widgetId}"]`);
+  if (!card) return;
+  e.preventDefault();
+  const rect = card.getBoundingClientRect();
+  const scrollView = document.getElementById("view-console");
+  const ghost = card.cloneNode(true);
+  ghost.classList.add("drag-ghost");
+  ghost.style.width = rect.width + "px"; ghost.style.height = rect.height + "px";
+  ghost.style.left = rect.left + "px"; ghost.style.top = rect.top + "px";
+  document.body.appendChild(ghost);
+  card.classList.add("is-source-placeholder");
+  document.body.classList.add("is-dragging");
+  widgetDragCtx = { widgetId, pointerId: e.pointerId, offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top, snapshot: widgets.map(w => ({ ...w })), ghost, scrollView, autoScrollRaf: null, lastClientY: e.clientY };
+  window.addEventListener("pointermove", onWidgetPointerMove, { passive: false });
+  window.addEventListener("pointerup", onWidgetPointerUp);
+  window.addEventListener("pointercancel", onWidgetPointerCancel);
+  window.addEventListener("keydown", onWidgetKeyEscape, true);
+}
+function clearDropIndicators() { document.querySelectorAll("#consoleGrid .widget").forEach(el => el.classList.remove("drop-before", "drop-after", "drop-side-left", "drop-side-right")); }
+function updateWidgetDragPreview(clientX, clientY) {
+  if (!widgetDragCtx) return;
+  widgetDragCtx.ghost.style.left = (clientX - widgetDragCtx.offsetX) + "px";
+  widgetDragCtx.ghost.style.top = (clientY - widgetDragCtx.offsetY) + "px";
+  clearDropIndicators();
+  const cards = Array.from(document.querySelectorAll("#consoleGrid .widget"));
+  const activeIdx = widgets.findIndex(w => w.id === widgetDragCtx.widgetId);
+  if (activeIdx === -1) return;
+  let targetCard = null, targetIdx = -1;
+  for (let i = 0; i < cards.length; i++) {
+    if (cards[i].dataset.widgetId === widgetDragCtx.widgetId) continue;
+    const r = cards[i].getBoundingClientRect();
+    if (clientX >= r.left - 8 && clientX <= r.right + 8 && clientY >= r.top - 8 && clientY <= r.bottom + 8) { targetCard = cards[i]; targetIdx = i; break; }
+  }
+  if (!targetCard) return;
+  const r = targetCard.getBoundingClientRect();
+  const relX = (clientX - r.left) / r.width, relY = (clientY - r.top) / r.height;
+  const placeAfter = relY > 0.52 || (Math.abs(relY - 0.5) < 0.18 && relX > 0.5);
+  targetCard.classList.add(placeAfter ? "drop-after" : "drop-before");
+  targetCard.classList.add(relX < 0.5 ? "drop-side-left" : "drop-side-right");
+  const insertIdx = placeAfter ? targetIdx + 1 : targetIdx;
+  if (insertIdx !== activeIdx && insertIdx - 1 !== activeIdx) {
+    const [moved] = widgets.splice(activeIdx, 1);
+    widgets.splice(insertIdx > activeIdx ? insertIdx - 1 : insertIdx, 0, moved);
+    renderConsole();
+    const newSource = document.querySelector(`#consoleGrid .widget[data-widget-id="${widgetDragCtx.widgetId}"]`);
+    if (newSource) newSource.classList.add("is-source-placeholder");
+  }
+}
+function stepWidgetEdgeScroll() {
+  if (!widgetDragCtx) return;
+  const sv = widgetDragCtx.scrollView;
+  if (sv) {
+    const r = sv.getBoundingClientRect(), edge = 64;
+    let delta = 0;
+    if (widgetDragCtx.lastClientY < r.top + edge) delta = -Math.ceil((r.top + edge - widgetDragCtx.lastClientY) / 5);
+    else if (widgetDragCtx.lastClientY > r.bottom - edge) delta = Math.ceil((widgetDragCtx.lastClientY - (r.bottom - edge)) / 5);
+    if (delta !== 0) { sv.scrollTop += delta; updateWidgetDragPreview(widgetDragCtx.lastClientX ?? 0, widgetDragCtx.lastClientY); }
+  }
+  widgetDragCtx.autoScrollRaf = requestAnimationFrame(stepWidgetEdgeScroll);
+}
+function onWidgetPointerMove(e) {
+  if (!widgetDragCtx || e.pointerId !== widgetDragCtx.pointerId) return;
+  e.preventDefault();
+  widgetDragCtx.lastClientX = e.clientX; widgetDragCtx.lastClientY = e.clientY;
+  updateWidgetDragPreview(e.clientX, e.clientY);
+  if (!widgetDragCtx.autoScrollRaf) widgetDragCtx.autoScrollRaf = requestAnimationFrame(stepWidgetEdgeScroll);
+}
+function cleanupWidgetDragListeners() {
+  window.removeEventListener("pointermove", onWidgetPointerMove);
+  window.removeEventListener("pointerup", onWidgetPointerUp);
+  window.removeEventListener("pointercancel", onWidgetPointerCancel);
+  window.removeEventListener("keydown", onWidgetKeyEscape, true);
+  if (widgetDragCtx?.autoScrollRaf) cancelAnimationFrame(widgetDragCtx.autoScrollRaf);
+  if (widgetDragCtx?.ghost) widgetDragCtx.ghost.remove();
+  document.body.classList.remove("is-dragging");
+  clearDropIndicators();
+}
+function onWidgetPointerUp(e) {
+  if (!widgetDragCtx || e.pointerId !== widgetDragCtx.pointerId) return;
+  const orderChanged = widgets.some((w, i) => widgetDragCtx.snapshot[i]?.id !== w.id);
+  cleanupWidgetDragListeners(); widgetDragCtx = null; renderConsole();
+  if (orderChanged) { saveConsoleIni(); toast("已调整组件顺序", "success"); }
+}
+function onWidgetPointerCancel() { cancelActiveWidgetDrag(true); }
+function onWidgetKeyEscape(e) { if (e.key === "Escape" && widgetDragCtx) { e.preventDefault(); e.stopPropagation(); cancelActiveWidgetDrag(true); } }
+function cancelActiveWidgetDrag(showMsg = false) {
+  if (!widgetDragCtx) return;
+  const snapshot = widgetDragCtx.snapshot;
+  cleanupWidgetDragListeners(); widgetDragCtx = null; widgets = snapshot; renderConsole();
+  if (showMsg) toast("已取消拖拽并恢复原顺序");
+}
+
+function updateNote(id, val) { const w = widgets.find(x => x.id === id); if (w) { w.content = val; saveConsoleIni(); } const el = document.getElementById("note-meta-" + id); if (el) el.textContent = `已自动保存 · ${val.length} 字`; }
+function removeWidget(id) { widgets = widgets.filter(w => w.id !== id); saveConsoleIni(); renderConsole(); toast("已移除组件"); }
+function addWidget(type) { widgets.push({ id: "w" + Date.now(), type, content: type === "note" ? "" : undefined }); saveConsoleIni(); renderConsole(); renderPicker(); toast(`已添加「${WIDGET_TYPES[type].title}」组件`, "success"); }
+function renderPicker() {
+  document.getElementById("pickerBody").innerHTML = `<div class="picker-grid">${Object.entries(WIDGET_TYPES).map(([k, v]) => `<div class="picker-item"><div class="picker-left"><div class="widget-icon" style="width:36px;height:36px;background:${v.color}">${v.icon}</div><div><div style="font-weight:600">${v.title} <span style="font-size:11.5px;color:var(--text-3);font-weight:400">（已添加 ${widgets.filter(w => w.type === k).length}）</span></div><div class="picker-desc">${v.desc}</div></div></div><button class="btn btn-sm btn-primary" onclick="addWidget('${k}')">添加</button></div>`).join("")}</div>`;
+}
+
+function togglePlay() { musicState.playing = !musicState.playing; renderConsole(); }
+function stepTrack(d) { musicState.idx = (musicState.idx + d + tracks.length) % tracks.length; musicState.pos = 0; musicState.playing = true; renderConsole(); }
+function selectTrack(i) { musicState.idx = i; musicState.pos = 0; musicState.playing = true; renderConsole(); }
+function toggleMute() { musicState.muted = !musicState.muted; renderConsole(); }
+function seekMusic(e) { const r = e.currentTarget.getBoundingClientRect(); musicState.pos = Math.floor(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * tracks[musicState.idx].dur); renderConsole(); }
+setInterval(() => { if (!musicState.playing) return; musicState.pos += 1; if (musicState.pos >= tracks[musicState.idx].dur) stepTrack(1); else if (state.view === "console" && !state.detailAppId && !widgetDragCtx && !appDragCtx) renderConsole(); }, 1000);
+
+function projAction(id, action) {
+  const p = projects.find(x => x.id === id); if (!p) return;
+  if (action === "start") { p.status = "online"; p.pid = Math.floor(10000 + Math.random() * 8000); p.uptime = "0m 1s"; toast(`项目 ${p.name} 已启动`, "success"); }
+  else if (action === "stop") { p.status = "offline"; p.pid = null; p.uptime = "-"; toast(`项目 ${p.name} 已停止`, "warn"); }
+  else { p.status = "online"; p.pid = Math.floor(10000 + Math.random() * 8000); p.restarts += 1; p.uptime = "0m 1s"; toast(`项目 ${p.name} 已重启`, "success"); }
+  renderConsole();
+}
+function openLogs(id) { state.logTargetId = id; const p = projects.find(x => x.id === id); document.getElementById("logModalTitle").textContent = `日志 · ${p.name}`; refreshLogs(); openModal("logs"); }
+function refreshLogs() {
+  const p = projects.find(x => x.id === state.logTargetId); if (!p) return;
+  const now = new Date().toTimeString().slice(0, 8);
+  document.getElementById("logBox").textContent = `[${now}] devctl attached to ${p.name} (${p.dir})\n[${now}] cmd: ${p.cmd}\n[${now}] status: ${p.status} | pid: ${p.pid || "none"} | port: ${p.port}\n[stdout] Listening on ${p.url}\n[stdout] Ready in 412ms (hot-reload enabled)`;
+}
+
+/* ===== 软件库渲染 ===== */
+function renderLibrary() {
+  renderSidebarStats(); renderTopFilterBar();
+  const list = getFilteredApps(); const filterCnt = activeFilterCount();
+  document.getElementById("libTitle").textContent = state.category === "ALL" ? "全部软件" : state.category;
+  document.getElementById("libSubtitle").textContent = `共 ${list.length} 款${filterCnt ? ` · 已筛选 ${filterCnt} 项` : ""}`;
+  const grid = document.getElementById("cardGrid");
+  if (list.length === 0) {
+    grid.innerHTML = `<div class="console-empty" style="grid-column:1/-1"><h3>没有匹配的软件</h3><p>当前筛选条件组合下没有找到已安装软件，可尝试放宽状态或来源限制。</p><button class="btn btn-primary" onclick="clearSearchAndFilters()">重置筛选</button></div>`;
+    document.getElementById("paginationBar").innerHTML = ""; return;
+  }
+  grid.innerHTML = list.map(a => `<div class="app-card" onclick="openDetail('${a.id}')"><div class="app-card-top"><div class="app-icon" style="width:46px;height:46px;font-size:15px;background:${a.grad}">${a.abbr}</div><div style="min-width:0;flex:1"><div class="app-card-title">${a.name}</div><div class="app-card-meta">${a.version} · ${formatSize(a.sizeMB)}</div></div></div><div class="app-card-tags"><span class="pill pill-gray">${a.category}</span><span class="pill pill-gray">${a.source}</span>${a.status === "running" ? `<span class="pill pill-green">运行中</span>` : ""}${a.newVersion ? `<span class="pill pill-warn">可更新</span>` : ""}</div><div class="app-card-foot"><span class="status-line"><span class="dot ${statusDotClass(a)}"></span>${statusText(a)}</span><button class="btn btn-xs ${a.status === "running" ? "btn-danger" : ""}" onclick="event.stopPropagation(); quickToggleRun('${a.id}')">${a.status === "running" ? "结束" : a.launchable ? "启动" : "无入口"}</button></div></div>`).join("");
+  document.getElementById("paginationBar").innerHTML = `<span>显示 1–${list.length} / ${list.length} 项（每页 24 项）</span><span>第 1 / 1 页</span>`;
+}
+function clearSearchAndFilters() {
+  state.category = "ALL"; state.runFilter = "ALL"; state.updateFilter = "ALL"; state.sourceFilter = "ALL";
+  state.attrLaunchable = false; state.attrUninstallable = false; state.attrPinned = false; state.sortBy = "status"; state.search = "";
+  document.getElementById("globalSearch").value = ""; renderLibrary();
+}
+
+/* ===== 软件详情内容（复用：独立详情页 + 控制台弹窗） ===== */
+function buildDetailMarkup(a, options = {}) {
+  const isModal = Boolean(options.isModal);
+  let primaryBtn = "";
+  if (a.status === "uninstalling") primaryBtn = `<button class="btn btn-shimmer" disabled>正在卸载…</button>`;
+  else if (a.status === "updating") primaryBtn = `<button class="btn btn-shimmer" disabled>更新中…</button>`;
+  else if (a.status === "launching") primaryBtn = `<button class="btn btn-shimmer" disabled>启动中…</button>`;
+  else if (a.status === "running") primaryBtn = `<button class="btn btn-danger" onclick="quickToggleRun('${a.id}')">结束运行</button>`;
+  else if (a.newVersion) primaryBtn = `<button class="btn btn-warn" onclick="updateSingle('${a.id}')">更新至 v${a.newVersion} (winget)</button>`;
+  else if (a.launchable) primaryBtn = `<button class="btn btn-primary" onclick="quickToggleRun('${a.id}')">启动</button>`;
+  else primaryBtn = `<button class="btn" disabled>无启动入口</button>`;
+
+  const backLabel = state.detailSourceView === "console" ? "返回控制台" : state.detailSourceView === "running" ? "返回运行中" : "返回软件库";
+  return `
+    ${!isModal ? `<div class="detail-nav"><button class="btn btn-sm" onclick="closeDetail()">← ${backLabel}</button><span>软件详情 · ${a.category}</span></div>` : ""}
+    <div class="detail-hero" style="background:${a.grad}">
+      <div class="detail-hero-pattern"></div>
+      <div class="detail-hero-content"><div class="detail-hero-left">
+        <div class="app-icon" style="width:74px;height:74px;font-size:24px;background:rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.25)">${a.abbr}</div>
+        <div>
+          <div class="hero-badges"><span class="hero-pill">${a.category}</span><span class="hero-pill">${statusText(a)}</span>${a.newVersion ? `<span class="hero-pill">${a.version} → ${a.newVersion}</span>` : `<span class="hero-pill">v${a.version}</span>`}</div>
+          <div class="hero-title">${a.name}</div>
+          <div class="hero-sub">${a.source} · ${a.publisher}</div>
+          <div class="hero-meta-row"><span>安装于 ${a.installDate}</span><span>${formatSize(a.sizeMB)}</span><span>${a.launchable ? "可启动" : "无启动入口"}</span><span>${a.uninstallable ? "可卸载" : "无卸载命令"}</span></div>
+        </div>
+      </div></div>
+    </div>
+    ${a.newVersion ? `<div class="detail-update-card"><div><div style="font-weight:600;color:var(--warn)">发现新版本可用</div><div style="font-size:12.5px;color:var(--text-2);margin-top:2px">当前版本 v${a.version} → 可用版本 v${a.newVersion}（来源：winget）</div></div><button class="btn btn-sm" onclick="openDrawer('updates')">打开更新中心</button></div>` : ""}
+    <div class="detail-actions-bar">
+      ${primaryBtn}
+      ${a.newVersion && a.launchable && a.status !== "running" ? `<button class="btn" onclick="quickToggleRun('${a.id}')">直接启动</button>` : ""}
+      <button class="btn" onclick="toast('正在通过 winget 检查 ${a.name} 更新…')">检查更新</button>
+      <button class="btn" onclick="toast('已打开安装目录：${a.path.replace(/\\/g, "\\\\")}')">打开目录</button>
+      <button class="btn" onclick="togglePin('${a.id}')">${a.pinned ? "★ 已固定到控制台" : "☆ 固定到控制台"}</button>
+      <button class="btn btn-danger" ${!a.uninstallable ? "disabled" : ""} onclick="promptUninstall('${a.id}')">卸载</button>
+    </div>
+    <div class="info-card"><h3>详细信息</h3><div class="info-grid">
+      <div class="info-item"><span class="k">发布者</span><span class="v">${a.publisher}</span></div>
+      <div class="info-item"><span class="k">版本</span><span class="v mono">${a.version}</span></div>
+      <div class="info-item"><span class="k">分类</span><span class="v">${a.category}</span></div>
+      <div class="info-item"><span class="k">软件来源</span><span class="v">${a.source}</span></div>
+      <div class="info-item"><span class="k">安装日期</span><span class="v mono">${a.installDate}</span></div>
+      <div class="info-item"><span class="k">占用空间</span><span class="v mono">${formatSize(a.sizeMB)}</span></div>
+      <div class="info-item" style="grid-column:1/-1"><span class="k">安装目录</span><span class="v mono">${a.path}</span></div>
+      <div class="info-item" style="grid-column:1/-1"><span class="k">卸载命令</span><span class="v mono">${a.uninstallCmd || "（无卸载命令）"}</span></div>
+    </div></div>
+  `;
+}
+function renderAppDetailModal() {
+  const a = apps.find(x => x.id === state.modalAppId);
+  if (!a) { closeModal("app-detail"); return; }
+  document.getElementById("appDetailModalTitle").textContent = `软件详情 · ${a.name}`;
+  document.getElementById("appDetailModalBody").innerHTML = buildDetailMarkup(a, { isModal: true });
+}
+function renderDetail() {
+  const a = apps.find(x => x.id === state.detailAppId);
+  if (!a) { closeDetail(); return; }
+  document.getElementById("detailContent").innerHTML = buildDetailMarkup(a, { isModal: false });
+}
+
+function quickToggleRun(id) {
+  const a = apps.find(x => x.id === id); if (!a || !a.launchable) return;
+  if (a.status === "running") { a.status = "installed"; a.pids = []; toast(`已结束运行：${a.name}`, "warn"); refreshAll(); }
+  else {
+    a.status = "launching"; refreshAll();
+    setTimeout(() => { a.status = "running"; const base = Math.floor(12000 + Math.random() * 15000); a.pids = [base, base + 44]; a.lastUsed = Date.now(); toast(`${a.name} 已启动`, "success"); refreshAll(); }, 650);
+  }
+}
+function togglePin(id) { const a = apps.find(x => x.id === id); a.pinned = !a.pinned; toast(a.pinned ? `已将 ${a.name} 固定到控制台` : `已从控制台取消固定 ${a.name}`); refreshAll(); }
+function promptUninstall(id) {
+  state.uninstallTargetId = id; const a = apps.find(x => x.id === id);
+  document.getElementById("uninstallBody").innerHTML = `<p style="color:var(--text-2);line-height:1.6">确定要卸载 <strong>${a.name}</strong>（v${a.version}）吗？这将调用软件自带的卸载程序。</p>`;
+  document.getElementById("confirmUninstallBtn").onclick = () => {
+    closeModal("uninstall"); a.status = "uninstalling"; refreshAll();
+    setTimeout(() => {
+      apps = apps.filter(x => x.id !== id);
+      consoleAppOrder = consoleAppOrder.filter(x => x !== id);
+      saveConsoleAppOrder(consoleAppOrder);
+      toast(`已卸载 ${a.name}`, "success");
+      if (state.modalAppId === id) closeModal("app-detail");
+      if (state.detailAppId === id) closeDetail();
+      refreshAll();
+    }, 900);
+  };
+  openModal("uninstall");
+}
+
+/* ===== 更新与设置抽屉 ===== */
+function updateSingle(id) {
+  const a = apps.find(x => x.id === id); if (!a || !a.newVersion) return;
+  a.status = "updating"; refreshAll();
+  setTimeout(() => { const oldV = a.version; a.version = a.newVersion; a.newVersion = null; a.status = "installed"; state.updatedHistory.unshift(`${a.name}（${oldV} → ${a.version}）`); toast(`${a.name} 已更新至 v${a.version}`, "success"); refreshAll(); }, 1400);
+}
+function updateAll() { visibleApps().filter(a => a.newVersion && a.status !== "updating").forEach((a, idx) => setTimeout(() => updateSingle(a.id), idx * 450)); }
+function renderUpdatesDrawer() {
+  const list = visibleApps().filter(a => a.newVersion);
+  document.getElementById("updatesBody").innerHTML = `<div style="display:flex;gap:8px"><button class="btn btn-sm" style="flex:1" onclick="checkUpdates()">检查更新</button><button class="btn btn-sm btn-primary" style="flex:1" ${list.length === 0 ? "disabled" : ""} onclick="updateAll()">全部更新 (${list.length})</button></div>${list.length === 0 ? `<div class="console-empty" style="padding:36px 16px"><h3>全部已是最新</h3><p>当前没有检测到可用的 winget 更新。</p></div>` : list.map(a => `<div class="update-item"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px"><div style="display:flex;align-items:center;gap:10px;min-width:0"><div class="app-icon" style="width:32px;height:32px;font-size:11px;background:${a.grad}">${a.abbr}</div><div style="min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${a.name}</div><div style="font-size:11.5px;color:var(--text-3)" class="mono">v${a.version} → v${a.newVersion}</div></div></div><button class="btn btn-xs ${a.status === "updating" ? "btn-shimmer" : "btn-primary"}" ${a.status === "updating" ? "disabled" : ""} onclick="updateSingle('${a.id}')">${a.status === "updating" ? "更新中" : "更新"}</button></div>${a.status === "updating" ? `<div class="progress-bar"><div class="progress-fill" style="width:65%"></div></div>` : ""}</div>`).join("")}${state.updatedHistory.length ? `<div class="setting-section"><h4>本次已更新</h4>${state.updatedHistory.map(h => `<div style="font-size:12.5px;color:var(--success)">✓ ${h}</div>`).join("")}</div>` : ""}`;
+}
+function renderSettingsDrawer() {
+  const su = state.selfUpdate;
+  document.getElementById("settingsBody").innerHTML = `<div class="setting-section"><h4>主题模式</h4><div class="seg-control">${["system", "light", "dark"].map(m => `<button class="seg-btn ${state.themeMode === m ? "active" : ""}" onclick="setThemeMode('${m}')">${m === "system" ? "跟随系统" : m === "light" ? "浅色" : "深色"}</button>`).join("")}</div></div><div class="setting-section"><h4>偏好开关</h4><div class="switch-row"><span>启动时自动检查更新</span><button class="switch ${state.autoCheck ? "on" : ""}" onclick="state.autoCheck=!state.autoCheck;renderSettingsDrawer()"></button></div><div class="switch-row"><span>实时检测运行中的软件</span><button class="switch ${state.detectRunning ? "on" : ""}" onclick="state.detectRunning=!state.detectRunning;refreshAll()"></button></div><div class="switch-row"><span>显示 Store / UWP 应用</span><button class="switch ${state.showStore ? "on" : ""}" onclick="state.showStore=!state.showStore;refreshAll()"></button></div></div><div class="setting-section"><h4>立即操作</h4><div style="display:flex;gap:8px"><button class="btn btn-sm" style="flex:1" onclick="scanSoftware()">立即扫描软件</button><button class="btn btn-sm" style="flex:1" onclick="checkUpdates()">立即检查更新</button></div></div><div class="setting-section"><h4>AppDock 自身更新（当前 v0.1.0）</h4>${su.state === "idle" ? `<button class="btn btn-sm btn-primary" onclick="checkSelfUpdate()">检查 GitHub Releases 更新</button>` : ""}${su.state === "downloading" ? `<div style="font-size:12.5px">正在下载 v0.2.0 签名清单与安装包 (${su.progress}%)</div><div class="progress-bar"><div class="progress-fill" style="width:${su.progress}%"></div></div>` : ""}${su.state === "ready" ? `<button class="btn btn-sm btn-success" onclick="toast('正在校验签名并重启 AppDock…','success')">重启并更新至 v0.2.0</button>` : ""}</div><div class="setting-section"><h4>关于</h4><div style="font-size:12.5px;color:var(--text-2);line-height:1.7">已扫描软件：<strong>${apps.length}</strong> · 运行中：<strong>${apps.filter(a => a.status === "running").length}</strong> · 可更新：<strong>${apps.filter(a => a.newVersion).length}</strong></div></div>`;
+}
+function checkSelfUpdate() { state.selfUpdate = { state: "downloading", progress: 18 }; renderSettingsDrawer(); const t = setInterval(() => { state.selfUpdate.progress += 22; if (state.selfUpdate.progress >= 100) { clearInterval(t); state.selfUpdate = { state: "ready", progress: 100 }; toast("AppDock v0.2.0 下载完成", "success"); } renderSettingsDrawer(); }, 320); }
+function setThemeMode(m) { state.themeMode = m; const resolved = m === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : m; document.documentElement.dataset.theme = resolved; renderSettingsDrawer(); if (state.view === "console") renderConsole(); if (state.view === "running") renderRunningStage(); }
+function toggleThemeQuick() { setThemeMode(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); }
+
+function scanSoftware() { toast(`扫描完成：共发现 ${apps.length} 款本机软件`, "success"); refreshAll(); }
+function checkUpdates() { const n = visibleApps().filter(a => a.newVersion).length; toast(`检查完成：发现 ${n} 个可用更新`); refreshAll(); }
+function refreshAll() {
+  syncShellLayout(); updateBadges(); renderSidebarStats();
+  if (state.view === "console") renderConsole();
+  if (state.view === "library") renderLibrary();
+  if (state.view === "running") renderRunningStage();
+  if (state.detailAppId) renderDetail();
+  if (state.modalAppId && document.getElementById("modal-app-detail").classList.contains("open")) renderAppDetailModal();
+  if (document.getElementById("drawer-updates").classList.contains("open")) renderUpdatesDrawer();
+  if (document.getElementById("drawer-settings").classList.contains("open")) renderSettingsDrawer();
+}
+
+window.addEventListener("resize", () => { if (state.view === "console" && !state.detailAppId && !widgetDragCtx && !appDragCtx) syncCardSizeControls(); });
+document.getElementById("globalSearch").addEventListener("input", e => { state.search = e.target.value; if (state.view !== "library" || state.detailAppId) switchView("library"); renderLibrary(); });
+document.addEventListener("keydown", e => {
+  if (appDragCtx || widgetDragCtx) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); document.getElementById("globalSearch").focus(); }
+  else if (e.key === "Escape") closeTopOverlay();
+});
+
+refreshAll();
+</script>
+</body>
+</html>

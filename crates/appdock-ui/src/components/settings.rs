@@ -5,6 +5,7 @@ use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::ThemeMode;
+use crate::plugin_market::MarketTab;
 use crate::update;
 use crate::components::common::{accent_ink, selected_accent};
 use crate::icons;
@@ -212,6 +213,308 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
         )
 }
 
+fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: bool, danger: bool) -> El {
+    let label: String = label.into();
+    let base = el().key(key.into())
+        .h(28.0)
+        .px(9.0)
+        .radius(14.0)
+        .center()
+        .fill(if danger {
+            danger_a(0.10)
+        } else if primary {
+            hex(0x8f86ff)
+        } else {
+            overlay(0.05)
+        })
+        .border(
+            1.0,
+            if danger {
+                danger_a(0.28)
+            } else if primary {
+                hex(0x8f86ff)
+            } else {
+                overlay(0.08)
+            },
+        )
+        .child(
+            text(label.clone())
+                .font(T_MICRO)
+                .color(if danger {
+                    danger_soft()
+                } else if primary {
+                    Color::WHITE
+                } else {
+                    foreground()
+                }),
+        );
+    base.role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .hover_fill(overlay(0.10))
+}
+
+fn plugins_section(s: &AppState, accent: Color) -> El {
+    let dir_label = crate::plugins::PluginState::plugins_dir().display().to_string();
+    let discover_btn = small_chip_button("settings-plugins-market", "发现插件", true, false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Discover));
+    let github_btn = small_chip_button("settings-plugins-github", "GitHub 安装", false, false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::GitHub));
+    let open_btn = small_chip_button("settings-plugins-open", "打开插件目录", false, false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_open_dir());
+    let reload_btn = small_chip_button("settings-plugins-reload", "重新加载", false, false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_reload());
+
+    let mut list = col().w_full().gap(8.0);
+    if s.plugins.plugins.is_empty() {
+        list = list.child(
+            col()
+                .w_full()
+                .padding(14.0)
+                .gap(4.0)
+                .radius(14.0)
+                .fill(overlay(0.035))
+                .border(1.0, overlay(0.07))
+                .child(
+                    text("还没有安装插件")
+                        .font(T_SIDE_ITEM)
+                        .color(foreground()),
+                )
+                .child(
+                    text("点击「发现插件」从官方索引查看，或点击「GitHub 安装」输入仓库地址；也可以把插件文件夹放入插件目录后重新加载。")
+                        .font(T_SMALL)
+                        .color(muted())
+                        .wrap()
+                        .max_lines(3),
+                ),
+        );
+    } else {
+        for info in &s.plugins.plugins {
+            let id = info.id().map(str::to_string);
+            let title = info.display_name();
+            let version = info
+                .manifest
+                .as_ref()
+                .map(|m| format!("v{}", m.version))
+                .unwrap_or_default();
+            let desc = info
+                .manifest
+                .as_ref()
+                .map(|m| {
+                    if m.description.trim().is_empty() {
+                        format!("作者：{}", m.author)
+                    } else {
+                        m.description.clone()
+                    }
+                })
+                .unwrap_or_default();
+            let source_label = id
+                .as_deref()
+                .and_then(|pid| s.plugins.source_for(pid))
+                .map(|src| {
+                    format!(
+                        "GitHub · {} · 已安装 v{}",
+                        src.repo, src.installed_version
+                    )
+                });
+            let mut col_info = col().grow(1.0).min_w(0.0).gap(3.0).child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(
+                        text(title)
+                            .font(T_SIDE_ITEM)
+                            .color(foreground())
+                            .truncate(),
+                    )
+                    .child(
+                        text(version)
+                            .font(T_MICRO)
+                            .color(muted())
+                            .truncate(),
+                    ),
+            );
+            if let Some(err) = &info.error {
+                col_info = col_info.child(
+                    text(format!("加载失败：{err}"))
+                        .font(T_SMALL)
+                        .color(danger_soft())
+                        .wrap()
+                        .max_lines(3),
+                );
+            } else {
+                if !desc.trim().is_empty() {
+                    col_info = col_info.child(
+                        text(desc)
+                            .font(T_SMALL)
+                            .color(muted())
+                            .wrap()
+                            .max_lines(2),
+                    );
+                }
+                if let Some(src) = &source_label {
+                    col_info = col_info.child(
+                        text(format!("来源：{src}"))
+                            .font(T_MICRO)
+                            .color(hex(0xc4b5fd))
+                            .truncate(),
+                    );
+                }
+                if !info.enabled {
+                    col_info = col_info.child(
+                        text("已禁用")
+                            .font(T_MICRO)
+                            .color(warn_soft()),
+                    );
+                }
+            }
+            col_info = col_info.child(
+                text(info.dir.display().to_string())
+                    .font(T_MICRO)
+                    .color(muted())
+                    .truncate(),
+            );
+
+            let mut actions = col().items_end().gap(5.0);
+            if let Some(plugin_id) = id.clone()
+                && info.manifest.is_some()
+            {
+                let id_clone = plugin_id.clone();
+                let on = info.enabled;
+                let toggle = el().key(format!("settings-plugin-toggle-{plugin_id}"))
+                    .role("button")
+                    .label(if on { "禁用插件" } else { "启用插件" })
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .h(28.0)
+                    .px(10.0)
+                    .radius(14.0)
+                    .center()
+                    .fill(if on { accent.alpha(0.14) } else { overlay(0.06) })
+                    .border(
+                        1.0,
+                        if on {
+                            accent.alpha(0.32)
+                        } else {
+                            overlay(0.09)
+                        },
+                    )
+                    .hover_fill(overlay(0.10))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.plugin_set_enabled(&id_clone, !on)
+                    })
+                    .child(
+                        text(if on { "已启用" } else { "已禁用" })
+                            .font(T_MICRO)
+                            .color(if on { accent_ink(accent) } else { muted() }),
+                    );
+                actions = actions.child(toggle);
+            }
+            if let Some(plugin_id) = id.clone()
+                && s.plugins.source_for(&plugin_id).is_some()
+            {
+                let checking = s.market.update_checking.as_deref() == Some(plugin_id.as_str());
+                let update_btn = small_chip_button(
+                    format!("settings-plugin-update-{plugin_id}"),
+                    if checking { "检查中…" } else { "检查更新" },
+                    false,
+                    false,
+                );
+                let update_btn = if checking || s.market.update_checking.is_some() {
+                    update_btn.opacity(0.55)
+                } else {
+                    let pid = plugin_id.clone();
+                    update_btn.on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.plugin_check_update(&pid)
+                    })
+                };
+                actions = actions.child(update_btn);
+            }
+            if let Some(plugin_id) = id.clone()
+                && s.plugins.can_uninstall(&plugin_id)
+            {
+                if s.market.confirm_uninstall.as_deref() == Some(plugin_id.as_str()) {
+                    let confirm_id = plugin_id.clone();
+                    let cancel = small_chip_button(
+                        format!("settings-plugin-uninstall-cancel-{plugin_id}"),
+                        "取消",
+                        false,
+                        false,
+                    )
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.market.confirm_uninstall = None;
+                    });
+                    let confirm = small_chip_button(
+                        format!("settings-plugin-uninstall-confirm-{plugin_id}"),
+                        "确认卸载",
+                        false,
+                        true,
+                    )
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.plugin_uninstall(&confirm_id)
+                    });
+                    actions = actions.child(row().gap(5.0).child(cancel).child(confirm));
+                } else {
+                    let uninstall = small_chip_button(
+                        format!("settings-plugin-uninstall-{plugin_id}"),
+                        "卸载",
+                        false,
+                        false,
+                    )
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.market.confirm_uninstall = Some(plugin_id.clone());
+                    });
+                    actions = actions.child(uninstall);
+                }
+            }
+
+            let card_row = row()
+                .w_full()
+                .padding(12.0)
+                .gap(10.0)
+                .items_start()
+                .radius(14.0)
+                .fill(overlay(0.04))
+                .border(1.0, overlay(0.08))
+                .child(
+                    el().size(32.0, 32.0)
+                        .radius(10.0)
+                        .fill(hex(0x8f86ff).alpha(0.14))
+                        .border(1.0, hex(0x8f86ff).alpha(0.24))
+                        .center()
+                        .child(icon(&icons::TERMINAL, 16.0).color(hex(0xa5b4fc))),
+                )
+                .child(col_info)
+                .child(actions);
+            list = list.child(card_row);
+        }
+    }
+
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(section_label("插件"))
+                .child(row().gap(6.0).child(discover_btn).child(github_btn)),
+        )
+        .child(row().gap(6.0).child(open_btn).child(reload_btn))
+        .child(list)
+        .child(
+            text("插件目录：" .to_string() + &dir_label + " · 组件可在控制台「添加小部件」里添加")
+                .font(T_MICRO)
+                .color(muted())
+                .wrap()
+                .max_lines(2),
+        )
+}
+
 pub fn settings_panel(s: &AppState) -> El {
     let dock = &s.dock;
     let (accent, _) = selected_accent(s);
@@ -339,7 +642,7 @@ pub fn settings_panel(s: &AppState) -> El {
         .child(toggle_row(
             "pref-watch-running",
             "检测运行中的软件",
-            "每 1.5 秒枚举系统进程，在卡片与侧栏显示运行状态",
+            "每 1.5 秒枚举系统进程，在软件列表与控制台显示运行状态",
             watch_running,
             accent_fg,
             |s| s.set_watch_running(!s.prefs.watch_running),
@@ -391,6 +694,9 @@ pub fn settings_panel(s: &AppState) -> El {
         .child(row().w_full().gap(8.0).child(scan_btn).child(check_btn));
 
     /* ---------- AppDock 自身更新 ---------- */
+    /* ---------- 插件 ---------- */
+    let plugins = plugins_section(s, accent_fg);
+
     let app_update = app_update_section(s, accent_fg);
 
     /* ---------- 关于 ---------- */
@@ -541,6 +847,7 @@ pub fn settings_panel(s: &AppState) -> El {
         .child(appearance)
         .child(behavior)
         .child(actions)
+        .child(plugins)
         .child(app_update)
         .child(about);
 

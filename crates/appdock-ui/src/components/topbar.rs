@@ -3,17 +3,18 @@
 use appdock_core::{ToastIcon, ToastKind};
 use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer, text, text_input};
 
-use crate::AppState;
 use crate::components::common::{accent_ink, selected_accent};
 use crate::icons;
 use crate::theme::*;
+use crate::{AppState, Page};
 
 pub fn topbar(s: &AppState) -> El {
     let dock = &s.dock;
     let (accent, accent2) = selected_accent(s);
     let updates = dock.updates_count();
     let scanning = dock.scanning;
-    let library_active = !dock.drawer_open;
+    let console_active = s.page == Page::Console && !dock.drawer_open;
+    let library_active = s.page == Page::Library && !dock.drawer_open;
 
     /* ---------- 品牌 ---------- */
     let brand_mark = el()
@@ -54,55 +55,56 @@ pub fn topbar(s: &AppState) -> El {
         );
 
     /* ---------- 主导航 ---------- */
-    let library_tab = el()
-        .key("nav-library")
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(16.0)
-        .radius(17.0)
-        .center()
-        .fill(if library_active {
-            overlay(0.10)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(overlay(0.08))
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
-        .child(text("软件库").font(T_NAV).color(if library_active {
-            foreground()
-        } else {
-            text2()
-        }));
+    let nav_tab = |key: &'static str, label: &'static str, active: bool| {
+        el().key(key)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .h(34.0)
+            .px(16.0)
+            .radius(17.0)
+            .gap(6.0)
+            .center()
+            .fill(if active {
+                overlay(0.10)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(overlay(0.08))
+            .child(text(label).font(T_NAV).color(if active {
+                foreground()
+            } else {
+                text2()
+            }))
+    };
 
-    let mut updates_tab = el()
-        .key("nav-updates")
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(34.0)
-        .px(16.0)
-        .radius(17.0)
-        .center()
-        .gap(6.0)
-        .fill(if library_active {
-            Color::TRANSPARENT
-        } else {
-            overlay(0.10)
-        })
-        .hover_fill(overlay(0.08))
-        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+    let console_tab = nav_tab("nav-console", "控制台", console_active).on_press(
+        |s: &mut AppState, _tx: &mut Tx| {
             s.settings_open = false;
+            s.dock.close_drawer();
+            s.go_page(Page::Console);
+        },
+    );
+
+    let library_tab = nav_tab("nav-library", "软件库", library_active).on_press(
+        |s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
+            s.dock.close_drawer();
+            s.go_page(Page::Library);
+        },
+    );
+
+    let updates_active = dock.drawer_open;
+    let mut updates_tab = nav_tab("nav-updates", "更新中心", updates_active).on_press(
+        |s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
+            s.detail_app = None;
+            s.console.picker_open = false;
             s.dock.toggle_drawer();
-        })
-        .child(text("更新中心").font(T_NAV).color(if library_active {
-            text2()
-        } else {
-            foreground()
-        }));
+        },
+    );
     if updates > 0 {
         updates_tab = updates_tab.child(
             el().h(19.0)
@@ -123,6 +125,7 @@ pub fn topbar(s: &AppState) -> El {
         .radius(21.0)
         .fill(overlay(0.035))
         .border(1.0, overlay(0.05))
+        .child(console_tab)
         .child(library_tab)
         .child(updates_tab);
 
@@ -152,6 +155,11 @@ pub fn topbar(s: &AppState) -> El {
                 .on_edit(|s: &mut AppState| &mut s.search)
                 .on_input_change(|s: &mut AppState, _| {
                     let q = s.search.text.trim().to_string();
+                    if !q.is_empty() {
+                        s.page = Page::Library;
+                        s.detail_app = None;
+                        s.console.picker_open = false;
+                    }
                     s.dock.set_query(q);
                 }),
         );
@@ -341,6 +349,7 @@ pub fn topbar(s: &AppState) -> El {
         .hover_fill(overlay(0.10))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.console.picker_open = false;
             s.settings_open = !s.settings_open;
             if s.settings_open {
                 s.dock.close_drawer();

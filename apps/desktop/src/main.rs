@@ -6,13 +6,28 @@
 #![forbid(unsafe_code)]
 
 use appdock_core::{ToastIcon, ToastKind};
-use appdock_ui::{AppState, update as app_update};
+use appdock_ui::{AppState, Page, update as app_update};
 use rune::{App, AppSpec, Key, KeyEvent, Tx};
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
+    changed |= s.sync_console_desktop();
     changed |= s.poll_updater(tx);
+    changed |= s.prune_navigation();
+    changed |= s.poll_console();
+    changed |= s.poll_devctl(now);
+    changed |= s.poll_plugins(now);
+    changed |= s.poll_market();
+    if s.music_is_playing() {
+        tx.wake_after(std::time::Duration::from_millis(200));
+    }
     if let Some(wait) = s.dock.next_wake_in() {
+        tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
+    }
+    if let Some(wait) = s.devctl_next_wake(now) {
+        tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
+    }
+    if let Some(wait) = s.plugins_next_wake(now) {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
     }
     if s.update.is_busy() {
@@ -23,6 +38,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 
 fn setup(s: &mut AppState, waker: rune::Waker) {
     s.dock.set_waker(waker.clone());
+    s.set_waker(waker.clone());
     if !rune::is_headless() {
         s.start_updater(waker);
     }
@@ -78,6 +94,18 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if matches!(ev.key, Key::Escape) {
+        if s.market.open {
+            s.close_plugin_market(tx);
+            return true;
+        }
+        if s.detail_modal.is_some() {
+            s.close_detail_modal(tx);
+            return true;
+        }
+        if s.devctl.logs.is_some() {
+            s.devctl.close_logs();
+            return true;
+        }
         if s.settings_open {
             s.settings_open = false;
             return true;
@@ -90,14 +118,198 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.dock.close_drawer();
             return true;
         }
+        if s.console_escape(tx) {
+            return true;
+        }
+        if s.detail_app.is_some() {
+            s.close_detail();
+            return true;
+        }
+    }
+    if matches!(ev.key, Key::Left | Key::Right)
+        && s.page == Page::Console
+        && s.detail_app.is_none()
+        && s.detail_modal.is_none()
+        && !s.settings_open
+        && !s.dock.drawer_open
+        && !s.console.picker_open
+        && s.console.folder_panel.is_none()
+        && s.console.rename_folder.is_none()
+        && s.console.app_menu.is_none()
+        && s.console.drag.is_none()
+        && s.console.resize.is_none()
+    {
+        let pages = s.console.page_count().max(1);
+        let target = if matches!(ev.key, Key::Right) {
+            (s.console.page + 1).min(pages - 1)
+        } else {
+            s.console.page.saturating_sub(1)
+        };
+        s.console.page = target;
+        let width = s.console.root_rect[2].max(360.0);
+        tx.scroll_to_x("console-pager", target as f32 * width);
+        return true;
     }
     false
 }
 
 /* ---------------- 无头验证用的场景（仅 `--scene` 调试使用） ---------------- */
 
-fn scene_home(s: &mut AppState) {
+fn prime_console(s: &mut AppState) {
     s.dock.prime_blocking();
+    let _ = s.sync_console_desktop();
+    s.devctl.prime_blocking(0.0);
+    s.prime_plugins_blocking(0.0);
+    s.page = Page::Console;
+}
+
+fn scene_plugin(s: &mut AppState) {
+    prime_console(s);
+    if let Some((plugin_id, widget_id)) = s.plugins.first_widget() {
+        s.console_add_plugin_widget(&plugin_id, &widget_id);
+        s.prime_plugins_blocking(0.0);
+    }
+}
+
+fn scene_plugin_market(s: &mut AppState) {
+    prime_console(s);
+    s.plugin_market_open(appdock_ui::plugin_market::MarketTab::Discover);
+    s.market.prime_index_blocking();
+}
+
+fn scene_plugin_github(s: &mut AppState) {
+    prime_console(s);
+    s.plugin_market_open(appdock_ui::plugin_market::MarketTab::GitHub);
+}
+
+fn add_demo_apps(s: &mut AppState, count: usize) {
+    let ids: Vec<String> = s
+        .dock
+        .items
+        .iter()
+        .filter(|a| a.name != "Microsoft Edge")
+        .take(count)
+        .map(|a| a.id.clone())
+        .collect();
+    for id in ids {
+        let _ = s.console.restore_app(&id);
+    }
+}
+
+fn scene_home(s: &mut AppState) {
+    prime_console(s);
+}
+
+fn scene_console(s: &mut AppState) {
+    prime_console(s);
+}
+
+fn scene_console_apps(s: &mut AppState) {
+    prime_console(s);
+    add_demo_apps(s, 10);
+}
+
+fn scene_console_edit(s: &mut AppState) {
+    prime_console(s);
+    add_demo_apps(s, 10);
+    s.console_edit_enter();
+}
+
+fn scene_console_picker(s: &mut AppState) {
+    prime_console(s);
+    s.console_open_picker();
+}
+
+fn scene_console_menu(s: &mut AppState) {
+    prime_console(s);
+    add_demo_apps(s, 6);
+    if let Some(item) = s
+        .console
+        .items
+        .iter()
+        .find(|i| matches!(i.kind, appdock_ui::console::DeskItemKind::App { .. }))
+        .cloned()
+        && let appdock_ui::console::DeskItemKind::App { app_id } = item.kind
+    {
+        s.console_open_app_menu(item.id, &app_id);
+    }
+}
+
+fn scene_console_folder(s: &mut AppState) {
+    prime_console(s);
+    add_demo_apps(s, 4);
+    let apps: Vec<u64> = s
+        .console
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, appdock_ui::console::DeskItemKind::App { .. }))
+        .map(|i| i.id)
+        .take(3)
+        .collect();
+    if apps.len() >= 2 {
+        if let Some(fid) = s.console.merge_apps_to_folder(apps[0], apps[1]) {
+            let _ = s.console.rename_folder(fid, "工具与应用");
+            s.console_open_folder_panel(fid);
+        }
+    }
+}
+
+fn scene_detail_modal(s: &mut AppState) {
+    s.dock.prime_blocking();
+    let _ = s.sync_console_desktop();
+    s.devctl.prime_blocking(0.0);
+    s.page = Page::Console;
+    let id = s
+        .dock
+        .items
+        .iter()
+        .find(|a| s.dock.update_for_app(&a.id).is_some())
+        .or_else(|| s.dock.items.iter().find(|a| a.can_launch()))
+        .map(|a| a.id.clone());
+    if let Some(id) = id {
+        s.open_detail_modal(&id);
+    }
+}
+
+fn scene_library(s: &mut AppState) {
+    s.dock.prime_blocking();
+    s.page = Page::Library;
+}
+
+fn scene_detail(s: &mut AppState) {
+    s.dock.prime_blocking();
+    s.page = Page::Library;
+    let id = s
+        .dock
+        .items
+        .iter()
+        .find(|a| s.dock.update_for_app(&a.id).is_some())
+        .or_else(|| s.dock.items.iter().find(|a| a.can_launch()))
+        .map(|a| a.id.clone());
+    if let Some(id) = id {
+        s.open_detail(&id);
+    }
+}
+
+fn scene_picker(s: &mut AppState) {
+    prime_console(s);
+    s.console_open_picker();
+}
+
+fn scene_devlogs(s: &mut AppState) {
+    s.dock.prime_blocking();
+    s.devctl.prime_blocking(0.0);
+    s.page = Page::Console;
+    if let Some(project) = s
+        .devctl
+        .projects
+        .iter()
+        .find(|p| p.managed)
+        .or_else(|| s.devctl.projects.first())
+    {
+        let name = project.name.clone();
+        s.devctl.prime_logs_blocking(&name);
+    }
 }
 
 fn scene_update(s: &mut AppState) {
@@ -120,6 +332,7 @@ fn scene_drawer(s: &mut AppState) {
 
 fn scene_search(s: &mut AppState) {
     s.dock.prime_blocking();
+    s.page = Page::Library;
     s.search.replace_text("git");
     s.dock.set_query("git".into());
 }
@@ -148,7 +361,7 @@ fn scene_hero_update(s: &mut AppState) {
         .max_by_key(|a| a.name.chars().count())
         .map(|a| a.id.clone());
     if let Some(id) = id {
-        s.dock.select(&id);
+        s.open_detail(&id);
     }
 }
 
@@ -203,6 +416,20 @@ fn main() {
         ),
         scenes: &[
             ("home", scene_home),
+            ("console", scene_console),
+            ("console-apps", scene_console_apps),
+            ("console-edit", scene_console_edit),
+            ("console-picker", scene_console_picker),
+            ("console-menu", scene_console_menu),
+            ("console-folder", scene_console_folder),
+            ("console-modal", scene_detail_modal),
+            ("library", scene_library),
+            ("detail", scene_detail),
+            ("picker", scene_picker),
+            ("plugin", scene_plugin),
+            ("plugin-market", scene_plugin_market),
+            ("plugin-github", scene_plugin_github),
+            ("devlogs", scene_devlogs),
             ("update", scene_update),
             ("drawer", scene_drawer),
             ("search", scene_search),

@@ -74,7 +74,7 @@ pub fn uninstall_modal(s: &AppState) -> El {
         .shadow(20.0, 60.0, black(0.60))
         .modal_tx(true, AppState::close_modal)
         .on_escape(AppState::close_modal)
-        .focus_return("hero-uninstall")
+        .focus_return("detail-uninstall")
         .child(app_icon_tile(s, app, 64.0, 18.0, 34.0))
         .child(
             text(format!("卸载 {}？", app.name))

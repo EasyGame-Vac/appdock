@@ -95,6 +95,65 @@ line_icon!(
     r##"<path d="M5 12h14M13 6l6 6-6 6"/>"##
 );
 line_icon!(
+    ARROW_LEFT,
+    "arrow-left",
+    r##"<path d="M19 12H5M11 6l-6 6 6 6"/>"##
+);
+line_icon!(PLUS, "plus", r##"<path d="M12 5v14M5 12h14"/>"##);
+line_icon!(
+    CONSOLE,
+    "console",
+    r##"<rect x="3.5" y="3.5" width="7" height="9" rx="2"/><rect x="13.5" y="3.5" width="7" height="5" rx="2"/><rect x="13.5" y="11.5" width="7" height="9" rx="2"/><rect x="3.5" y="15.5" width="7" height="5" rx="2"/>"##
+);
+line_icon!(
+    NOTE,
+    "note",
+    r##"<path d="M6 3.5h8.5l4.5 4.5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><path d="M14 3.5V8.5h5M8.5 12.5h7M8.5 16h7"/>"##
+);
+line_icon!(
+    TERMINAL,
+    "terminal",
+    r##"<path d="m5 7 5 5-5 5M12.5 17H19"/>"##
+);
+line_icon!(
+    MUSIC,
+    "music",
+    r##"<path d="M9 17.5V6l10-2v11"/><circle cx="6.8" cy="17.5" r="2.3"/><circle cx="16.8" cy="15" r="2.3"/>"##
+);
+line_icon!(
+    PIN,
+    "pin",
+    r##"<path d="M9 4h6l-.8 4.6 2.8 2.8v1.6H7v-1.6l2.8-2.8L9 4zM12 13v7"/>"##
+);
+line_icon!(
+    VOLUME,
+    "volume",
+    r##"<path d="M4.5 9.5h3.2L12 5.8v12.4l-4.3-3.7H4.5z"/><path d="M15.5 9a4.4 4.4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>"##
+);
+line_icon!(
+    VOLUME_OFF,
+    "volume-off",
+    r##"<path d="M4.5 9.5h3.2L12 5.8v12.4l-4.3-3.7H4.5z"/><path d="m16 9.5 4 5M20 9.5l-4 5"/>"##
+);
+icon!(
+    PAUSE,
+    "pause",
+    24.0,
+    r##"<rect x="6.5" y="5.5" width="4" height="13" rx="1.6" fill="currentColor" stroke="none"/><rect x="13.5" y="5.5" width="4" height="13" rx="1.6" fill="currentColor" stroke="none"/>"##
+);
+icon!(
+    PREV,
+    "prev",
+    24.0,
+    r##"<path d="M19 6.5v11L9 12l10-5.5z" fill="currentColor" stroke="none"/><rect x="5.5" y="6" width="2.4" height="12" rx="1.1" fill="currentColor" stroke="none"/>"##
+);
+icon!(
+    NEXT,
+    "next",
+    24.0,
+    r##"<path d="M5 6.5v11L15 12 5 6.5z" fill="currentColor" stroke="none"/><rect x="16.1" y="6" width="2.4" height="12" rx="1.1" fill="currentColor" stroke="none"/>"##
+);
+line_icon!(
     SHIELD,
     "shield",
     r##"<path d="M12 3.5 19 6v5.4c0 4.2-2.8 7.6-7 9.1-4.2-1.5-7-4.9-7-9.1V6l7-2.5z"/><path d="m9 12 2.2 2.2L15.2 10"/>"##

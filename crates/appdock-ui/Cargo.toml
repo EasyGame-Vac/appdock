@@ -8,6 +8,7 @@ license.workspace = true
 appdock-core.workspace = true
 rune.workspace = true
 rune-update.workspace = true
+serde_json = "1"
 
 [lints]
 workspace = true

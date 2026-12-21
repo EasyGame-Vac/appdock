@@ -45,6 +45,7 @@ dependencies = [
  "appdock-core",
  "rune",
  "rune-update",
+ "serde_json",
 ]
 
 [[package]]
@@ -170,6 +171,7 @@ dependencies = [
  "rune-codecs",
  "rune-core",
  "rune-cpu-boot",
+ "rune-dbus",
  "rune-devtools",
  "rune-edit",
  "rune-el",
@@ -212,6 +214,11 @@ dependencies = [
 
 [[package]]
 name = "rune-alloc"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=0e5f8f964e8aec95c4381af0bb019e2b6d19f865#0e5f8f964e8aec95c4381af0bb019e2b6d19f865"
+
+[[package]]
+name = "rune-audio"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=0e5f8f964e8aec95c4381af0bb019e2b6d19f865#0e5f8f964e8aec95c4381af0bb019e2b6d19f865"
 
@@ -286,6 +293,7 @@ dependencies = [
  "rune-host",
  "rune-image",
  "rune-json",
+ "rune-media-av",
  "rune-motion",
  "rune-preview",
  "rune-runtime",
@@ -374,10 +382,13 @@ dependencies = [
  "rune-codecs",
  "rune-core",
  "rune-cpu-boot",
+ "rune-dbus",
  "rune-el",
  "rune-gpu",
  "rune-image",
  "rune-json",
+ "rune-media-av",
+ "rune-media-surface",
  "rune-motion",
  "rune-objc",
  "rune-paint",
@@ -444,6 +455,7 @@ source = "git+https://github.com/anomalyco/rune?rev=0e5f8f964e8aec95c4381af0bb01
 dependencies = [
  "bytemuck",
  "libc",
+ "rune-audio",
  "rune-core",
  "rune-dbus",
  "rune-gpu",
@@ -586,6 +598,7 @@ dependencies = [
  "rune-image",
  "rune-json",
  "rune-layout",
+ "rune-media-surface",
  "rune-motion",
  "rune-paint",
  "rune-present",
@@ -622,6 +635,7 @@ dependencies = [
  "rune-el",
  "rune-image",
  "rune-layout",
+ "rune-media-surface",
  "rune-motion",
  "rune-paint",
  "rune-present",
@@ -652,6 +666,7 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "rune-core",
+ "rune-dbus",
  "rune-el",
  "rune-gpu",
  "rune-host",

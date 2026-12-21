@@ -1,15 +1,14 @@
-//! 软件库：标题栏 + 自适应封面卡片网格 + 分页 + 空状态 + 页脚。
+//! 软件库：简洁列表（小图标 + 名称 + 状态 + 启动按钮）+ 分页 + 空状态 + 页脚。
+//! 点击列表项直接打开该软件的独立详情页。
 
-use appdock_core::{AppItem, PAGE_SIZE, Scope, category_label};
+use appdock_core::{AppItem, PAGE_SIZE, Scope};
 use rune::{Align, Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
 
 use crate::AppState;
-use crate::art::{app_icon_tile, cover_layers};
-use crate::components::common::{accent_ink, app_accent, dot, selected_accent};
+use crate::art::app_icon_tile;
+use crate::components::common::{accent_ink, app_accent, dot};
 use crate::icons;
 use crate::theme::*;
-
-const CARD_H: f32 = 136.0;
 
 #[derive(Clone, Copy)]
 enum EmptyAction {
@@ -19,19 +18,10 @@ enum EmptyAction {
     OpenDrawer,
 }
 
-#[derive(Clone)]
-enum QuickAction {
-    Update(String),
-    Stop,
-    Launch,
-    Folder,
-}
-
 pub fn library(s: &AppState) -> El {
     let dock = &s.dock;
     let matched = dock.visible_total();
     let visible = dock.visible_items();
-    let (accent, _) = selected_accent(s);
 
     let header = row()
         .w_full()
@@ -54,27 +44,19 @@ pub fn library(s: &AppState) -> El {
         .child(
             row()
                 .items_center()
-                .gap(7.0)
-                .child(
-                    el().h(20.0)
-                        .px(6.0)
-                        .radius(6.0)
-                        .fill(overlay(0.05))
-                        .border(1.0, overlay(0.10))
-                        .center()
-                        .child(text("点击卡片").font(T_KBD).color(muted())),
-                )
-                .child(text("切换站台展示").font(T_HINT).color(muted())),
+                .gap(6.0)
+                .child(icon(&icons::ARROW_RIGHT, 13.0).color(muted()))
+                .child(text("点击软件查看详情").font(T_HINT).color(muted())),
         );
 
-    let grid = if visible.is_empty() {
-        empty_state(s, accent)
+    let list = if visible.is_empty() {
+        empty_state(s)
     } else {
-        let mut grid = el().w_full().auto_fill_columns(196.0).gap(16.0);
+        let mut list = col().key("app-list").w_full().gap(8.0);
         for app in visible {
-            grid = grid.child(app_card(s, app));
+            list = list.child(app_row(s, app));
         }
-        grid
+        list
     };
 
     let pager = if matched > PAGE_SIZE {
@@ -165,15 +147,16 @@ pub fn library(s: &AppState) -> El {
         .w_full()
         .gap(14.0)
         .child(header)
-        .child(grid);
+        .child(list);
     if let Some(p) = pager {
         root = root.child(p);
     }
     root.child(footer)
 }
 
-fn empty_state(s: &AppState, accent: Color) -> El {
+fn empty_state(s: &AppState) -> El {
     let dock = &s.dock;
+    let accent = hex(0x62c8ff);
     let mut action: Option<(&'static str, EmptyAction)> = None;
     let (ic, title, desc): (&'static Icon, &'static str, String) = if dock.items.is_empty() {
         if dock.scanning {
@@ -318,279 +301,148 @@ fn empty_state(s: &AppState, accent: Color) -> El {
     card
 }
 
-fn badge(text_label: String, fg: Color, bg: Color, border: Color, with_dot: bool) -> El {
-    let mut pill = el()
-        .pin(Some(10.0), Some(10.0), None, None)
-        .h(22.0)
-        .px(8.0)
-        .radius(11.0)
-        .fill(bg)
-        .border(1.0, border);
-    pill = if with_dot {
-        pill.gap(5.0)
-            .center_y()
-            .child(dot(fg, 6.0))
-            .child(text(text_label).font(T_BADGE).color(fg))
+fn app_status(s: &AppState, app: &AppItem) -> (&'static str, Color) {
+    let dock = &s.dock;
+    if dock.is_uninstalling(&app.id) {
+        ("卸载中", danger_soft())
+    } else if dock.is_app_upgrading(&app.id) {
+        ("更新中", warn_soft())
+    } else if dock.is_app_queued(&app.id) {
+        ("排队更新", warn_soft())
+    } else if dock.launching.as_deref() == Some(app.id.as_str()) {
+        ("启动中", warn_soft())
+    } else if dock.is_running(&app.id) {
+        ("运行中", ok_soft())
+    } else if dock.update_for_app(&app.id).is_some() {
+        ("可更新", warn_soft())
     } else {
-        pill.center()
-            .child(text(text_label).font(T_BADGE).color(fg))
-    };
-    pill
+        ("已安装", muted())
+    }
 }
 
-fn quick_button(
-    id: String,
-    ic: &'static Icon,
-    label: &'static str,
-    app_name: String,
-    action: QuickAction,
-    accent: Color,
-) -> El {
-    let key = format!("card-{id}-quick");
-    let aria = format!("{label} {app_name}");
-    el().key(key)
-        .role("button")
-        .label(aria)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .pin(None, Some(10.0), Some(10.0), None)
-        .size(32.0, 32.0)
-        .radius(16.0)
-        .fill(a(0x070b12, 0.62))
-        .border(1.0, white(0.18))
-        .hover_fill(accent)
-        .hover_border(accent)
-        .center()
-        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            s.dock.select(&id);
-            match &action {
-                QuickAction::Update(winget_id) => s.dock.start_update(winget_id),
-                QuickAction::Stop => s.dock.stop_app(&id),
-                QuickAction::Launch => s.dock.launch(&id),
-                QuickAction::Folder => s.dock.open_folder(&id),
-            }
-        })
-        .child(icon(ic, 14.0).color(white(0.9)))
-}
-
-fn app_card(s: &AppState, app: &AppItem) -> El {
+fn action_button(s: &AppState, app: &AppItem, accent: Color) -> El {
     let dock = &s.dock;
     let id = app.id.clone();
-    let (accent, accent2) = app_accent(app);
-    let selected = dock.selected == app.id;
-    let running = dock.is_running(&app.id);
-    let updating = dock.is_app_upgrading(&app.id);
-    let queued = dock.is_app_queued(&app.id);
-    let uninstalling = dock.is_uninstalling(&app.id);
-    let launching = dock.launching.as_deref() == Some(app.id.as_str());
-    let update = dock.update_for_app(&app.id).cloned();
-    let can_launch = app.can_launch();
-    let can_open_folder = app.open_dir().is_some();
-    let p = &app.art;
+    let base = || {
+        el().key(format!("item-{}-action", app.id))
+            .h(32.0)
+            .min_w(86.0)
+            .px(12.0)
+            .radius(16.0)
+            .gap(6.0)
+            .center()
+    };
+    if dock.is_uninstalling(&app.id) {
+        return base()
+            .fill(overlay(0.04))
+            .border(1.0, overlay(0.06))
+            .opacity(0.55)
+            .child(text("卸载中").font(T_BTN).color(muted()));
+    }
+    if dock.is_app_upgrading(&app.id) {
+        return base()
+            .fill(warn_a(0.10))
+            .border(1.0, warn_a(0.26))
+            .opacity(0.75)
+            .child(text("更新中…").font(T_BTN).color(warn_soft()));
+    }
+    if dock.is_app_queued(&app.id) {
+        return base()
+            .fill(overlay(0.04))
+            .border(1.0, overlay(0.06))
+            .opacity(0.65)
+            .child(text("排队更新").font(T_BTN).color(warn_soft()));
+    }
+    if dock.launching.as_deref() == Some(app.id.as_str()) {
+        return base()
+            .fill(accent.alpha(0.12))
+            .border(1.0, accent.alpha(0.30))
+            .child(
+                text("启动中…")
+                    .font(T_BTN)
+                    .color(accent_ink(accent)),
+            );
+    }
+    if dock.is_running(&app.id) {
+        let stop_id = id;
+        return base()
+            .role("button")
+            .label(format!("结束运行 {}", app.name))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .fill(ok_a(0.12))
+            .border(1.0, ok_a(0.30))
+            .hover_fill(ok_a(0.20))
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.stop_app(&stop_id))
+            .child(icon(&icons::STOP, 12.0).color(ok_soft()))
+            .child(text("结束运行").font(T_BTN).color(ok_soft()));
+    }
+    if app.can_launch() {
+        let launch_id = id;
+        return base()
+            .role("button")
+            .label(format!("启动 {}", app.name))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .fill(accent.alpha(0.14))
+            .border(1.0, accent.alpha(0.34))
+            .hover_fill(accent.alpha(0.24))
+            .press_scale(0.97)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.launch(&launch_id))
+            .child(icon(&icons::PLAY, 12.0).color(accent_ink(accent)))
+            .child(text("启动").font(T_BTN).color(accent_ink(accent)));
+    }
+    base()
+        .fill(overlay(0.03))
+        .border(1.0, overlay(0.06))
+        .opacity(0.45)
+        .child(icon(&icons::PLAY, 12.0).color(muted()))
+        .child(text("启动").font(T_BTN).color(muted()))
+}
 
-    let select_id = id.clone();
-    let mut card = el()
-        .key(format!("card-{id}"))
+fn app_row(s: &AppState, app: &AppItem) -> El {
+    let (accent, _) = app_accent(app);
+    let (status_label, status_color) = app_status(s, app);
+    let open_id = app.id.clone();
+
+    let status = row()
+        .min_w(82.0)
+        .justify_end()
+        .gap(6.0)
+        .items_center()
+        .child(dot(status_color, 6.0))
+        .child(text(status_label).font(T_SMALL).color(status_color));
+
+    row()
+        .key(format!("item-{}", app.id))
         .role("button")
-        .label(format!("{}，{}", app.name, category_label(app.category)))
+        .label(format!("{}，{}", app.name, status_label))
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(CARD_H)
-        .radius(18.0)
-        .clip_rounded(18.0)
-        .fill(hex(p.bg2))
-        .linear_gradient(
-            2.2,
-            [(0.0, hex(p.bg1)), (0.52, hex(p.bg2)), (1.0, hex(p.bg3))],
-        )
-        .border(
-            if selected {
-                1.6
-            } else if updating {
-                1.2
-            } else {
-                1.0
-            },
-            if selected {
-                accent.alpha(0.92)
-            } else if updating {
-                accent.alpha(0.50)
-            } else {
-                white(0.10)
-            },
-        )
-        .shadow(
-            if selected { 0.0 } else { 12.0 },
-            if selected { 28.0 } else { 30.0 },
-            if selected {
-                accent.alpha(0.24)
-            } else {
-                black(0.32)
-            },
-        )
-        .press_scale(0.985)
-        .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.select(&select_id));
-
-    // 封面背景：官方宽图 / 图标主色氛围 / 程序化回退
-    for layer in cover_layers(s, app, CARD_H, true) {
-        card = card.child(layer);
-    }
-
-    // 底部压暗，保证名称可读
-    card = card.child(
-        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .linear_gradient(
-                std::f32::consts::PI,
-                [
-                    (0.0, a(0x04060b, 0.05)),
-                    (0.56, a(0x04060b, 0.46)),
-                    (1.0, a(0x04060b, 0.93)),
-                ],
-            ),
-    );
-
-    // 左下角：图标 + 名称 + 分类/版本
-    let info = row()
-        .pin(Some(12.0), None, Some(12.0), Some(11.0))
-        .gap(9.0)
+        .h(62.0)
+        .px(14.0)
+        .gap(12.0)
         .items_center()
-        .child(app_icon_tile(s, app, 30.0, 9.0, 17.0))
+        .radius(14.0)
+        .fill(overlay(0.032))
+        .border(1.0, overlay(0.07))
+        .hover_fill(overlay(0.065))
+        .hover_border(accent.alpha(0.26))
+        .press_scale(0.995)
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| s.open_detail(&open_id))
+        .child(app_icon_tile(s, app, 34.0, 9.0, 17.0))
         .child(
-            col()
-                .min_w(0.0)
+            text(app.name.clone())
+                .font(T_CARD_NAME)
+                .color(foreground())
+                .truncate()
                 .grow(1.0)
-                .shrink()
-                .gap(2.0)
-                .child(
-                    text(app.name.clone())
-                        .font(T_CARD_NAME)
-                        .color(hex(ART_TEXT))
-                        .truncate()
-                        .text_shadow(0.0, 2.0, 10.0, black(0.55)),
-                )
-                .child(
-                    text(format!(
-                        "{} · {}",
-                        category_label(app.category),
-                        app.version_label()
-                    ))
-                    .font(T_CARD_SUB)
-                    .color(white(0.62))
-                    .truncate(),
-                ),
-        );
-    card = card.child(info);
-
-    // 左上角状态徽标
-    if uninstalling {
-        card = card.child(badge(
-            "卸载中…".into(),
-            hex(ART_WARN_SOFT),
-            a(0x281a08, 0.68),
-            a(ART_WARN, 0.38),
-            true,
-        ));
-    } else if updating {
-        card = card.child(badge(
-            "更新中…".into(),
-            hex(ART_TEXT),
-            a(0x060a11, 0.68),
-            white(0.16),
-            true,
-        ));
-    } else if queued {
-        card = card.child(badge(
-            "排队更新".into(),
-            hex(ART_WARN_SOFT),
-            a(0x281a08, 0.62),
-            a(ART_WARN, 0.32),
-            true,
-        ));
-    } else if update.is_some() {
-        card = card.child(badge(
-            "可更新".into(),
-            hex(ART_WARN_SOFT),
-            a(0x281a08, 0.62),
-            a(ART_WARN, 0.38),
-            false,
-        ));
-    } else if launching {
-        card = card.child(badge(
-            "启动中".into(),
-            hex(ART_WARN_SOFT),
-            a(0x281a08, 0.62),
-            a(ART_WARN, 0.32),
-            true,
-        ));
-    } else if running {
-        card = card.child(badge(
-            "运行中".into(),
-            hex(ART_OK_SOFT),
-            a(0x061810, 0.62),
-            a(ART_OK, 0.34),
-            true,
-        ));
-    }
-
-    // 右上角快捷操作
-    if !updating && !queued && !uninstalling && !launching {
-        if let Some(u) = &update {
-            card = card.child(quick_button(
-                id.clone(),
-                &icons::DOWNLOAD,
-                "更新",
-                app.name.clone(),
-                QuickAction::Update(u.winget_id.clone()),
-                accent,
-            ));
-        } else if running {
-            card = card.child(quick_button(
-                id.clone(),
-                &icons::STOP,
-                "结束运行",
-                app.name.clone(),
-                QuickAction::Stop,
-                accent,
-            ));
-        } else if can_launch {
-            card = card.child(quick_button(
-                id.clone(),
-                &icons::PLAY,
-                "启动",
-                app.name.clone(),
-                QuickAction::Launch,
-                accent,
-            ));
-        } else if can_open_folder {
-            card = card.child(quick_button(
-                id.clone(),
-                &icons::FOLDER,
-                "打开目录",
-                app.name.clone(),
-                QuickAction::Folder,
-                accent,
-            ));
-        }
-    }
-
-    // 底部更新动画条（不显示虚假百分比）
-    if updating {
-        let sweep = 0.18 + 0.64 * (((s.dock.clock as f32) * 0.9) % 1.0);
-        card = card.child(
-            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-                .h(3.0)
-                .fill(white(0.13))
-                .child(
-                    el().h(3.0)
-                        .w_frac(sweep.clamp(0.0, 1.0))
-                        .fill(accent)
-                        .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)]),
-                ),
-        );
-    }
-
-    card
+                .min_w(0.0),
+        )
+        .child(status)
+        .child(action_button(s, app, accent))
 }

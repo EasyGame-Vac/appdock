@@ -33,6 +33,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381
     "icons",
     "json",
     "layer-effects",
+    "media",
+    "audio-decode",
+    "native-file-dialog",
     "partial-damage",
     "png",
     "retained-paint",
@@ -42,6 +45,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381
     "text-full",
     "tooling",
     "uber-shaders",
+    "windows-media",
     "wgsl-compiler",
 ] }
 
