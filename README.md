@@ -100,4 +100,9 @@ cargo run -p appdock-desktop -- --scene drawer --snap target/drawer.png --size 1
 
 ## License
 
-[MIT](LICENSE)
+AppDock 采用双许可：
+
+- **开源许可**：[GNU Affero General Public License v3.0](LICENSE)（SPDX：`AGPL-3.0-only`）。可以自由使用、修改和分发；如果分发 AppDock 或其修改版本，或通过网络向用户提供修改版本，需要按 AGPL-3.0 公开对应源代码。
+- **商业许可**：如需在闭源/专有产品中使用，或希望豁免 AGPL-3.0 的开源义务，请通过 GitHub [@EasyGame-Vac](https://github.com/EasyGame-Vac) 联系作者获取商业授权。
+
+Copyright (c) 2026 EasyGame-Vac (Vac)
