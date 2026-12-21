@@ -7,12 +7,13 @@ pub mod drawer;
 pub mod library;
 pub mod modal;
 pub mod plugin_market;
+pub mod plugin_page;
 pub mod settings;
 pub mod sidebar;
 pub mod toasts;
 pub mod topbar;
 
-use rune::{Cx, El, ScrollSpec, col, el, row};
+use rune::{Cx, El, ScrollSpec, SurfaceFit, col, el, row};
 
 use crate::theme::{self, bg};
 use crate::{AppState, Page};
@@ -38,9 +39,9 @@ fn library_page(s: &AppState) -> El {
                         .key("content")
                         .w_full()
                         .shrink_by(0.0)
-                        .pt(22.0)
-                        .px(24.0)
-                        .pb(28.0)
+                        .pt(18.0)
+                        .px(26.0)
+                        .pb(24.0)
                         .child(library::library(s)),
                 ),
         )
@@ -66,10 +67,38 @@ fn console_page(s: &AppState) -> El {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    // 主题：跟随系统时每帧读取 Rune 的 system_dark（系统切换深浅色会重新运行视图）。
-    theme::set_dark(s.prefs.theme.is_dark(cx.system_dark()));
+    // 主题：跟随系统时每帧读取 Rune 的 system_dark；配色主题与明暗模式组合使用。
+    theme::set_theme(
+        s.prefs.color_theme,
+        s.prefs.theme.is_dark(cx.system_dark()),
+    );
 
     let mut root = el().key("app").w_full().h_full().fill(bg());
+
+    // 全应用背景：当前 Windows 桌面壁纸 + 主题遮罩；编辑桌面切换为「纯色背景」时隐藏。
+    let wallpaper = s.wallpaper_pixels();
+    let wallpaper_on = wallpaper.is_some() && s.console.wallpaper_variant != 2;
+    if wallpaper_on && let Some(pixels) = wallpaper.as_ref() {
+        let dark = theme::is_dark();
+        let alpha = match (s.console.wallpaper_variant, s.console.wallpaper_soft, dark) {
+            (1, false, false) => 0.28,
+            (1, false, true) => 0.42,
+            (_, false, false) => 0.42,
+            (_, false, true) => 0.56,
+            (_, true, false) => 0.62,
+            (_, true, true) => 0.72,
+        };
+        root = root.child(
+            el().key("app-wallpaper")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .pixels_fit(pixels, SurfaceFit::Fill),
+        );
+        root = root.child(
+            el().key("app-wallpaper-veil")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(bg().alpha(alpha)),
+        );
+    }
 
     // 详情页是独立界面：覆盖在主页面之上，顶栏仍保留用于导航与搜索。
     let detail_id = s
@@ -79,6 +108,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let content = if let Some(id) = detail_id {
         library_detail_page(s, id)
+    } else if s.page == Page::Plugin {
+        if let Some((plugin_id, page_id)) = &s.active_plugin_page {
+            plugin_page::plugin_page(s, plugin_id, page_id)
+        } else {
+            console_page(s)
+        }
     } else if s.page == Page::Console {
         console_page(s)
     } else {
@@ -94,6 +129,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     root = root.child(main);
 
+    if s.nav_menu_open {
+        root = root.child(topbar::nav_menu_backdrop());
+        root = root.child(topbar::nav_menu(s));
+    }
     if s.dock.drawer_open {
         root = root.child(drawer::drawer_backdrop());
         root = root.child(drawer::drawer(s));

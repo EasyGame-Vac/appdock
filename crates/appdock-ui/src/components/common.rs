@@ -12,7 +12,8 @@ pub fn selected_accent(s: &AppState) -> (Color, Color) {
     if let Some(app) = s.dock.selected_app() {
         (hex(app.accent_a), hex(app.accent_b))
     } else {
-        (hex(0x62c8ff), hex(0x3b7dff))
+        let accent = crate::theme::accent();
+        (accent, crate::theme::accent_2())
     }
 }
 

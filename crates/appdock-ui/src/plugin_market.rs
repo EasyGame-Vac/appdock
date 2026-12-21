@@ -163,10 +163,8 @@ impl PluginMarketState {
         }
     }
 
-    pub fn start_preview(&mut self, source: GitHubSource, _update_of: Option<String>) {
-        if self.preview_loading {
-            return;
-        }
+    pub fn start_preview(&mut self, source: GitHubSource, expected_id: Option<String>) {
+        // 允许新预览覆盖旧请求：token 自增后，旧请求即使晚到也会被 `poll_messages` 丢弃。
         // 预览与确认安装统一展示在「GitHub 仓库」页，从发现页点击安装也会自动切过去。
         self.tab = MarketTab::GitHub;
         self.preview = None;
@@ -179,12 +177,31 @@ impl PluginMarketState {
         let wake = self.waker.clone();
         let src_for_msg = source.clone();
         thread::spawn(move || {
-            let result = github::fetch_github_manifest(&source).map(|m| (src_for_msg, m));
+            let result = github::fetch_github_manifest(&source).and_then(|m| {
+                if let Some(expected) = expected_id.as_deref()
+                    && m.id != expected
+                {
+                    return Err(format!(
+                        "仓库中 plugin.json 的 id 为 {}，与索引 / 预期中的 {} 不一致",
+                        m.id, expected
+                    ));
+                }
+                Ok((src_for_msg, m))
+            });
             let _ = tx.send(MarketMsg::Preview { token, result });
             if let Some(wake) = wake {
                 wake();
             }
         });
+    }
+
+    /// 输入框内容变化时作废正在进行的预览请求与旧预览结果。
+    pub fn invalidate_preview(&mut self) {
+        self.preview_token = self.preview_token.saturating_add(1);
+        self.preview = None;
+        self.preview_loading = false;
+        self.preview_error = None;
+        self.install_error = None;
     }
 
     pub fn install_preview(&mut self) {
@@ -199,12 +216,15 @@ impl PluginMarketState {
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let source = preview.source.clone();
-        let expected_id = Some(preview.manifest.id.clone());
+        let expected = preview.manifest.clone();
         let src_for_msg = source.clone();
         thread::spawn(move || {
-            let result =
-                github::install_github_plugin(&source, &PluginState::plugins_dir(), expected_id.as_deref())
-                    .map_err(|e| e.to_string());
+            let result = github::install_github_plugin(
+                &source,
+                &PluginState::plugins_dir(),
+                Some(&expected),
+            )
+            .map_err(|e| e.to_string());
             let _ = tx.send(MarketMsg::Install {
                 source: src_for_msg,
                 result,
@@ -309,6 +329,16 @@ impl PluginMarketState {
                         self.update_checking = None;
                     }
                     match result {
+                        Ok(manifest) if manifest.id != plugin_id => {
+                            effects.push(MarketEffect::Toast(
+                                ToastKind::Warn,
+                                ToastIcon::Info,
+                                format!(
+                                    "检查更新失败：仓库中的插件 id 为 {}，与已安装插件 {plugin_id} 不一致",
+                                    manifest.id
+                                ),
+                            ));
+                        }
                         Ok(manifest) => {
                             if github::version_newer(&manifest.version, &current_version) {
                                 self.open = true;

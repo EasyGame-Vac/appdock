@@ -8,7 +8,9 @@ use crate::AppState;
 use crate::plugin_market::MarketTab;
 use crate::theme::*;
 
-const ACCENT: u32 = 0x8f86ff;
+fn accent_color() -> Color {
+    crate::theme::accent()
+}
 
 fn entry_icon(name: Option<&str>) -> &'static Icon {
     match name.unwrap_or("sparkle") {
@@ -42,7 +44,7 @@ fn small_button(
     let base = el().key(key)
         .h(32.0)
         .px(12.0)
-        .radius(16.0)
+        .radius(9.0)
         .center()
         .child(
             text(label.clone())
@@ -70,13 +72,13 @@ fn small_button(
         .press_scale(0.97)
         .on_press(action);
     if primary {
-        base.fill(hex(ACCENT))
-            .border(1.0, hex(ACCENT))
+        base.fill(accent_color())
+            .border(1.0, accent_color())
             .hover_brightness(1.06)
     } else {
-        base.fill(overlay(0.06))
-            .border(1.0, overlay(0.09))
-            .hover_fill(overlay(0.11))
+        base.fill(overlay(0.04))
+            .border(1.0, overlay(0.07))
+            .hover_fill(overlay(0.08))
     }
 }
 
@@ -92,11 +94,12 @@ fn tab_button(label: &'static str, active: bool, tab: MarketTab) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .grow(1.0)
-        .h(36.0)
-        .radius(18.0)
+        .h(32.0)
+        .radius(8.0)
         .center()
-        .fill(if active { overlay(0.10) } else { Color::TRANSPARENT })
-        .border(1.0, if active { overlay(0.10) } else { Color::TRANSPARENT })
+        .fill(if active { panel_bg() } else { Color::TRANSPARENT })
+        .border(1.0, if active { overlay(0.08) } else { Color::TRANSPARENT })
+        .hover_fill(if active { panel_bg() } else { overlay(0.04) })
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.market.tab = tab;
             if tab == MarketTab::Discover && !s.market.index_loaded && !s.market.index_loading {
@@ -119,6 +122,7 @@ fn index_row(s: &AppState, entry: &IndexEntry) -> El {
         .and_then(|p| p.manifest.as_ref())
         .map(|m| m.version.clone());
     let source = entry.source.clone();
+    let entry_id = entry.id.clone();
     let version_label = match (&installed, &entry.version) {
         (Some(iv), _) => format!("v{iv} · 已安装"),
         (None, Some(v)) => format!("v{v}"),
@@ -141,10 +145,10 @@ fn index_row(s: &AppState, entry: &IndexEntry) -> El {
         .child(
             el().size(38.0, 38.0)
                 .radius(11.0)
-                .fill(hex(ACCENT).alpha(0.14))
-                .border(1.0, hex(ACCENT).alpha(0.24))
+                .fill(accent_color().alpha(0.14))
+                .border(1.0, accent_color().alpha(0.24))
                 .center()
-                .child(icon(entry_icon(entry.icon.as_deref()), 18.0).color(hex(0xc4b5fd))),
+                .child(icon(entry_icon(entry.icon.as_deref()), 18.0).color(accent_color())),
         )
         .child(
             col()
@@ -192,7 +196,7 @@ fn index_row(s: &AppState, entry: &IndexEntry) -> El {
             !s.market.preview_loading && !s.market.installing,
             installed.is_none(),
             move |s, _tx| {
-                s.market.start_preview(source.clone(), None);
+                s.market.start_preview(source.clone(), Some(entry_id.clone()));
             },
         ))
 }
@@ -298,19 +302,17 @@ fn github_tab(s: &AppState) -> El {
         .label("GitHub 仓库地址")
         .placeholder("owner/repo 或 https://github.com/owner/repo", muted())
         .color(foreground())
-        .h(38.0)
+        .h(36.0)
         .px(12.0)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .radius(19.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.07))
+        .radius(9.0)
         .on_edit(|s: &mut AppState| &mut s.market.repo_input)
         .on_input_change(|s: &mut AppState, _| {
-            s.market.preview = None;
-            s.market.preview_error = None;
-            s.market.install_error = None;
+            s.market.invalidate_preview();
         })
         .on_submit(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_fetch_repo());
 
@@ -389,20 +391,22 @@ fn github_tab(s: &AppState) -> El {
             "确认安装到本机"
         };
         let entry_cmd = m.entry.join(" ");
-        let widgets_text = m
-            .widgets
-            .iter()
-            .map(|w| w.title.clone())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let mut features = Vec::new();
+        for page in &m.pages {
+            features.push(format!("页面 · {}", page.title));
+        }
+        for widget in &m.widgets {
+            features.push(format!("组件 · {}", widget.title));
+        }
+        let widgets_text = features.join(" · ");
         let mut card = col()
             .key("market-preview")
             .w_full()
             .padding(14.0)
             .gap(8.0)
-            .radius(16.0)
-            .fill(overlay(0.035))
-            .border(1.0, hex(ACCENT).alpha(0.28))
+            .radius(12.0)
+            .fill(panel_muted_bg())
+            .border(1.0, accent_color().alpha(0.26))
             .child(
                 row()
                     .w_full()
@@ -410,11 +414,11 @@ fn github_tab(s: &AppState) -> El {
                     .items_center()
                     .child(
                         el().size(38.0, 38.0)
-                            .radius(11.0)
-                            .fill(hex(ACCENT).alpha(0.14))
-                            .border(1.0, hex(ACCENT).alpha(0.24))
+                            .radius(9.0)
+                            .fill(accent_color().alpha(0.10))
+                            .border(1.0, accent_color().alpha(0.18))
                             .center()
-                            .child(icon(&crate::icons::SPARKLE, 18.0).color(hex(0xc4b5fd))),
+                            .child(icon(&crate::icons::SPARKLE, 18.0).color(accent_color())),
                     )
                     .child(
                         col()
@@ -486,7 +490,7 @@ fn github_tab(s: &AppState) -> El {
                 row()
                     .gap(6.0)
                     .items_center()
-                    .child(text("提供组件").font(T_MICRO).color(muted()))
+                    .child(text("提供功能").font(T_MICRO).color(muted()))
                     .child(
                         text(if widgets_text.is_empty() {
                             "（无）".into()
@@ -575,11 +579,11 @@ pub fn market_modal(s: &AppState) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .size(32.0, 32.0)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.08))
         .center()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_plugin_market(tx))
         .child(icon(&crate::icons::CLOSE, 15.0).color(text2()));
@@ -591,13 +595,17 @@ pub fn market_modal(s: &AppState) -> El {
         .gap(12.0)
         .child(
             col()
-                .gap(5.0)
+                .gap(4.0)
                 .child(
                     text("PLUGIN MARKET")
                         .font(T_DRAWER_EYEBROW)
-                        .color(hex(0xc4b5fd)),
+                        .color(accent_color()),
                 )
-                .child(text("插件市场").font(T_MODAL_TITLE).color(foreground()))
+                .child(
+                    text("插件市场")
+                        .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
+                        .color(foreground()),
+                )
                 .child(
                     text("从官方索引发现插件，或直接从 GitHub 仓库安装 / 更新")
                         .font(T_SMALL)
@@ -608,13 +616,13 @@ pub fn market_modal(s: &AppState) -> El {
 
     let tabs = row()
         .w_full()
-        .h(44.0)
-        .padding(4.0)
-        .gap(4.0)
+        .h(38.0)
+        .padding(3.0)
+        .gap(3.0)
         .items_center()
-        .radius(22.0)
-        .fill(overlay(0.04))
-        .border(1.0, overlay(0.08))
+        .radius(10.0)
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.06))
         .child(tab_button("发现插件", s.market.tab == MarketTab::Discover, MarketTab::Discover))
         .child(tab_button("GitHub 仓库", s.market.tab == MarketTab::GitHub, MarketTab::GitHub));
 
@@ -647,14 +655,10 @@ pub fn market_modal(s: &AppState) -> El {
         .h(680.0)
         .padding(22.0)
         .gap(12.0)
-        .radius(24.0)
+        .radius(20.0)
         .fill(modal_bg())
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, modal_bg()), (1.0, modal_bg_deep())],
-        )
         .border(1.0, overlay(0.12))
-        .shadow(20.0, 60.0, black(0.55))
+        .shadow(20.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .modal_tx(true, AppState::close_plugin_market)
         .on_escape(AppState::close_plugin_market)
         .child(header)

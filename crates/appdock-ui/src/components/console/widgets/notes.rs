@@ -24,9 +24,9 @@ pub fn render(s: &AppState, widget_id: u64) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(overlay(0.03))
-        .border(1.0, overlay(0.075))
-        .radius(12.0)
+        .fill(panel_muted_bg())
+        .border(1.0, overlay(0.07))
+        .radius(10.0)
         .return_inserts_newline(true)
         .on_edit(move |s: &mut AppState| s.console.note_edit_mut(widget_id))
         .on_input_change(move |s: &mut AppState, _| s.console_save_note(widget_id));

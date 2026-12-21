@@ -25,6 +25,8 @@ pub struct Palette {
     pub text_2: u32,
     pub muted: u32,
     pub ink: u32,
+    pub accent: u32,
+    pub accent_2: u32,
     pub warn: u32,
     pub warn_soft: u32,
     pub ok: u32,
@@ -39,58 +41,498 @@ pub struct Palette {
     pub scrim_gain: f32,
 }
 
-pub const DARK: Palette = Palette {
-    bg: 0x05070c,
-    topbar: 0x080c14,
-    sidebar: 0x070a10,
-    drawer_bg: 0x0a0e16,
-    drawer_bg_deep: 0x080b12,
-    modal_bg: 0x121927,
-    modal_bg_deep: 0x0b1019,
-    toast_bg: 0x0c111a,
-    text: 0xeef2f8,
-    text_2: 0xb3bdcd,
-    muted: 0x748094,
-    ink: 0x06101a,
-    warn: 0xffb44a,
-    warn_soft: 0xffd08a,
-    ok: 0x5be39b,
-    ok_soft: 0x86efb4,
-    danger: 0xff6178,
-    danger_soft: 0xff9ba8,
-    overlay_rgb: 0xffffff,
-    overlay_gain: 1.0,
-    scrim: 0x020408,
-    scrim_gain: 1.0,
-};
+/// 可选配色主题；每个主题都有深色 / 浅色两套调色板。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColorTheme {
+    Graphite,
+    Ocean,
+    Forest,
+    Amber,
+    Rose,
+    Github,
+}
 
-pub const LIGHT: Palette = Palette {
-    bg: 0xeef2f8,
-    topbar: 0xfbfcff,
-    sidebar: 0xf7f9fd,
-    drawer_bg: 0xfdfdff,
-    drawer_bg_deep: 0xf1f5fb,
-    modal_bg: 0xffffff,
-    modal_bg_deep: 0xf1f4fa,
-    toast_bg: 0xffffff,
-    text: 0x0f172a,
-    text_2: 0x374357,
-    muted: 0x647086,
-    ink: 0x06101a,
-    warn: 0xc9780b,
-    warn_soft: 0x915608,
-    ok: 0x149966,
-    ok_soft: 0x0c7450,
-    danger: 0xd93b54,
-    danger_soft: 0xb31d3a,
-    overlay_rgb: 0x0f172a,
-    overlay_gain: 1.35,
-    scrim: 0x0b1220,
-    scrim_gain: 0.55,
-};
+impl ColorTheme {
+    pub const ALL: [ColorTheme; 6] = [
+        ColorTheme::Github,
+        ColorTheme::Graphite,
+        ColorTheme::Ocean,
+        ColorTheme::Forest,
+        ColorTheme::Amber,
+        ColorTheme::Rose,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            ColorTheme::Graphite => 0,
+            ColorTheme::Ocean => 1,
+            ColorTheme::Forest => 2,
+            ColorTheme::Amber => 3,
+            ColorTheme::Rose => 4,
+            ColorTheme::Github => 5,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ColorTheme::Graphite => "graphite",
+            ColorTheme::Ocean => "ocean",
+            ColorTheme::Forest => "forest",
+            ColorTheme::Amber => "amber",
+            ColorTheme::Rose => "rose",
+            ColorTheme::Github => "github",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "graphite" => Some(ColorTheme::Graphite),
+            "ocean" => Some(ColorTheme::Ocean),
+            "forest" => Some(ColorTheme::Forest),
+            "amber" => Some(ColorTheme::Amber),
+            "rose" => Some(ColorTheme::Rose),
+            "github" => Some(ColorTheme::Github),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorTheme::Graphite => "石墨",
+            ColorTheme::Ocean => "深海",
+            ColorTheme::Forest => "松林",
+            ColorTheme::Amber => "暖阳",
+            ColorTheme::Rose => "暮云",
+            ColorTheme::Github => "GitHub",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            ColorTheme::Graphite => "中性极简，适合长时间使用",
+            ColorTheme::Ocean => "冷调蓝青，清爽通透",
+            ColorTheme::Forest => "自然绿意，沉稳护眼",
+            ColorTheme::Amber => "暖调琥珀，温和舒适",
+            ColorTheme::Rose => "紫粉暮色，柔和灵动",
+            ColorTheme::Github => "GitHub Desktop 风格：浅色面板 + 深色标题栏 + GitHub 蓝",
+        }
+    }
+
+    /// 设置面板中的主题预览色：背景、表面、强调色。
+    pub fn preview(self, dark: bool) -> (u32, u32, u32) {
+        if self == ColorTheme::Github {
+            return if dark {
+                (0x0d1117, 0x161b22, 0x58a6ff)
+            } else {
+                (0xf6f8fa, 0x24292f, 0x0969da)
+            };
+        }
+        let p = if dark {
+            DARK_THEMES[self.index()]
+        } else {
+            LIGHT_THEMES[self.index()]
+        };
+        (p.bg, p.topbar, p.accent)
+    }
+}
+
+pub const DARK_THEMES: [Palette; 6] = [
+    // Graphite：中性石墨
+    Palette {
+        bg: 0x0d0f13,
+        topbar: 0x111419,
+        sidebar: 0x0b0d11,
+        drawer_bg: 0x13161c,
+        drawer_bg_deep: 0x0e1116,
+        modal_bg: 0x181c24,
+        modal_bg_deep: 0x11151b,
+        toast_bg: 0x13171e,
+        text: 0xf1f4f8,
+        text_2: 0xb6bfcc,
+        muted: 0x78828f,
+        ink: 0x0a0c10,
+        accent: 0x3b82f6,
+        accent_2: 0x6366f1,
+        warn: 0xffb44a,
+        warn_soft: 0xffd08a,
+        ok: 0x5be39b,
+        ok_soft: 0x86efb4,
+        danger: 0xff6178,
+        danger_soft: 0xff9ba8,
+        overlay_rgb: 0xffffff,
+        overlay_gain: 1.0,
+        scrim: 0x040506,
+        scrim_gain: 1.0,
+    },
+    // Ocean：深海蓝青
+    Palette {
+        bg: 0x06111a,
+        topbar: 0x091927,
+        sidebar: 0x07141f,
+        drawer_bg: 0x0a1c2c,
+        drawer_bg_deep: 0x081724,
+        modal_bg: 0x10263a,
+        modal_bg_deep: 0x0a1b2c,
+        toast_bg: 0x0c2030,
+        text: 0xeaf4fb,
+        text_2: 0xaec8da,
+        muted: 0x6c89a0,
+        ink: 0x06131f,
+        accent: 0x38bdf8,
+        accent_2: 0x3b82f6,
+        warn: 0xffb44a,
+        warn_soft: 0xffd08a,
+        ok: 0x5be39b,
+        ok_soft: 0x86efb4,
+        danger: 0xff6178,
+        danger_soft: 0xff9ba8,
+        overlay_rgb: 0xffffff,
+        overlay_gain: 1.0,
+        scrim: 0x020a12,
+        scrim_gain: 1.0,
+    },
+    // Forest：松林绿
+    Palette {
+        bg: 0x07110d,
+        topbar: 0x0b1913,
+        sidebar: 0x091510,
+        drawer_bg: 0x0d1e17,
+        drawer_bg_deep: 0x0a1812,
+        modal_bg: 0x11251b,
+        modal_bg_deep: 0x0c1c15,
+        toast_bg: 0x0f2119,
+        text: 0xe9f5ef,
+        text_2: 0xafcabb,
+        muted: 0x6d8b7a,
+        ink: 0x07130d,
+        accent: 0x34d399,
+        accent_2: 0x22c55e,
+        warn: 0xffb44a,
+        warn_soft: 0xffd08a,
+        ok: 0x5be39b,
+        ok_soft: 0x86efb4,
+        danger: 0xff6178,
+        danger_soft: 0xff9ba8,
+        overlay_rgb: 0xffffff,
+        overlay_gain: 1.0,
+        scrim: 0x020806,
+        scrim_gain: 1.0,
+    },
+    // Amber：暖阳橙
+    Palette {
+        bg: 0x120e08,
+        topbar: 0x1b140c,
+        sidebar: 0x16110a,
+        drawer_bg: 0x1f170f,
+        drawer_bg_deep: 0x1a130c,
+        modal_bg: 0x2b2016,
+        modal_bg_deep: 0x1e160f,
+        toast_bg: 0x221810,
+        text: 0xf7f0e5,
+        text_2: 0xd0bda5,
+        muted: 0x927d66,
+        ink: 0x170f07,
+        accent: 0xf59e0b,
+        accent_2: 0xfb923c,
+        warn: 0xffb44a,
+        warn_soft: 0xffd08a,
+        ok: 0x5be39b,
+        ok_soft: 0x86efb4,
+        danger: 0xff6178,
+        danger_soft: 0xff9ba8,
+        overlay_rgb: 0xffffff,
+        overlay_gain: 1.0,
+        scrim: 0x0a0603,
+        scrim_gain: 1.0,
+    },
+    // Rose：暮云紫
+    Palette {
+        bg: 0x0c0a14,
+        topbar: 0x141020,
+        sidebar: 0x100d19,
+        drawer_bg: 0x171326,
+        drawer_bg_deep: 0x120f1e,
+        modal_bg: 0x201a34,
+        modal_bg_deep: 0x151126,
+        toast_bg: 0x181327,
+        text: 0xf2eefb,
+        text_2: 0xc2b7d9,
+        muted: 0x83769d,
+        ink: 0x0e0a18,
+        accent: 0xc084fc,
+        accent_2: 0xf472b6,
+        warn: 0xffb44a,
+        warn_soft: 0xffd08a,
+        ok: 0x5be39b,
+        ok_soft: 0x86efb4,
+        danger: 0xff6178,
+        danger_soft: 0xff9ba8,
+        overlay_rgb: 0xffffff,
+        overlay_gain: 1.0,
+        scrim: 0x05030a,
+        scrim_gain: 1.0,
+    },
+    // GitHub Dark
+    Palette {
+        bg: 0x0d1117,
+        topbar: 0x161b22,
+        sidebar: 0x010409,
+        drawer_bg: 0x161b22,
+        drawer_bg_deep: 0x0d1117,
+        modal_bg: 0x161b22,
+        modal_bg_deep: 0x0d1117,
+        toast_bg: 0x161b22,
+        text: 0xe6edf3,
+        text_2: 0xc9d1d9,
+        muted: 0x8b949e,
+        ink: 0x010409,
+        accent: 0x2f81f7,
+        accent_2: 0x58a6ff,
+        warn: 0xd29922,
+        warn_soft: 0xe3b341,
+        ok: 0x3fb950,
+        ok_soft: 0x56d364,
+        danger: 0xf85149,
+        danger_soft: 0xff7b72,
+        overlay_rgb: 0xffffff,
+        overlay_gain: 1.0,
+        scrim: 0x010409,
+        scrim_gain: 1.0,
+    },
+];
+
+pub const LIGHT_THEMES: [Palette; 6] = [
+    // Graphite：中性石墨
+    Palette {
+        bg: 0xf3f5f8,
+        topbar: 0xffffff,
+        sidebar: 0xf7f9fc,
+        drawer_bg: 0xffffff,
+        drawer_bg_deep: 0xf0f3f7,
+        modal_bg: 0xffffff,
+        modal_bg_deep: 0xf2f5f9,
+        toast_bg: 0xffffff,
+        text: 0x10161f,
+        text_2: 0x3d4858,
+        muted: 0x6a7482,
+        ink: 0x0b1220,
+        accent: 0x2563eb,
+        accent_2: 0x4f46e5,
+        warn: 0xc9780b,
+        warn_soft: 0x8f5608,
+        ok: 0x149966,
+        ok_soft: 0x0c7450,
+        danger: 0xd93b54,
+        danger_soft: 0xb31d3a,
+        overlay_rgb: 0x101828,
+        overlay_gain: 1.22,
+        scrim: 0x0b1220,
+        scrim_gain: 0.55,
+    },
+    // Ocean：深海蓝青
+    Palette {
+        bg: 0xedf5fb,
+        topbar: 0xffffff,
+        sidebar: 0xf4f9fd,
+        drawer_bg: 0xffffff,
+        drawer_bg_deep: 0xe9f3fb,
+        modal_bg: 0xffffff,
+        modal_bg_deep: 0xedf5fc,
+        toast_bg: 0xffffff,
+        text: 0x0b2234,
+        text_2: 0x33506a,
+        muted: 0x5d7a92,
+        ink: 0x06131f,
+        accent: 0x0284c7,
+        accent_2: 0x2563eb,
+        warn: 0xc9780b,
+        warn_soft: 0x8f5608,
+        ok: 0x149966,
+        ok_soft: 0x0c7450,
+        danger: 0xd93b54,
+        danger_soft: 0xb31d3a,
+        overlay_rgb: 0x0b2236,
+        overlay_gain: 1.22,
+        scrim: 0x061421,
+        scrim_gain: 0.55,
+    },
+    // Forest：松林绿
+    Palette {
+        bg: 0xeff7f2,
+        topbar: 0xffffff,
+        sidebar: 0xf5fbf7,
+        drawer_bg: 0xffffff,
+        drawer_bg_deep: 0xeaf5ee,
+        modal_bg: 0xffffff,
+        modal_bg_deep: 0xeff7f2,
+        toast_bg: 0xffffff,
+        text: 0x0f2519,
+        text_2: 0x345443,
+        muted: 0x5e7d6c,
+        ink: 0x08140d,
+        accent: 0x10b981,
+        accent_2: 0x0d9488,
+        warn: 0xc9780b,
+        warn_soft: 0x8f5608,
+        ok: 0x149966,
+        ok_soft: 0x0c7450,
+        danger: 0xd93b54,
+        danger_soft: 0xb31d3a,
+        overlay_rgb: 0x0c2316,
+        overlay_gain: 1.2,
+        scrim: 0x040f09,
+        scrim_gain: 0.55,
+    },
+    // Amber：暖阳橙
+    Palette {
+        bg: 0xfaf4ec,
+        topbar: 0xffffff,
+        sidebar: 0xfdf9f3,
+        drawer_bg: 0xffffff,
+        drawer_bg_deep: 0xf6eee3,
+        modal_bg: 0xffffff,
+        modal_bg_deep: 0xf8f1e7,
+        toast_bg: 0xffffff,
+        text: 0x2a1c0d,
+        text_2: 0x594631,
+        muted: 0x8a745d,
+        ink: 0x1b1208,
+        accent: 0xd97706,
+        accent_2: 0xea580c,
+        warn: 0xc9780b,
+        warn_soft: 0x8f5608,
+        ok: 0x149966,
+        ok_soft: 0x0c7450,
+        danger: 0xd93b54,
+        danger_soft: 0xb31d3a,
+        overlay_rgb: 0x2a1c0e,
+        overlay_gain: 1.18,
+        scrim: 0x1a1008,
+        scrim_gain: 0.55,
+    },
+    // Rose：暮云紫
+    Palette {
+        bg: 0xf6f3fb,
+        topbar: 0xffffff,
+        sidebar: 0xfaf8fd,
+        drawer_bg: 0xffffff,
+        drawer_bg_deep: 0xf1ecfa,
+        modal_bg: 0xffffff,
+        modal_bg_deep: 0xf5f1fc,
+        toast_bg: 0xffffff,
+        text: 0x1c1430,
+        text_2: 0x4a3d65,
+        muted: 0x776a90,
+        ink: 0x120b20,
+        accent: 0x9333ea,
+        accent_2: 0xdb2777,
+        warn: 0xc9780b,
+        warn_soft: 0x8f5608,
+        ok: 0x149966,
+        ok_soft: 0x0c7450,
+        danger: 0xd93b54,
+        danger_soft: 0xb31d3a,
+        overlay_rgb: 0x1c1430,
+        overlay_gain: 1.2,
+        scrim: 0x0e0818,
+        scrim_gain: 0.55,
+    },
+    // GitHub Light
+    Palette {
+        bg: 0xf6f8fa,
+        topbar: 0xffffff,
+        sidebar: 0xf6f8fa,
+        drawer_bg: 0xffffff,
+        drawer_bg_deep: 0xf6f8fa,
+        modal_bg: 0xffffff,
+        modal_bg_deep: 0xf6f8fa,
+        toast_bg: 0xffffff,
+        text: 0x1f2328,
+        text_2: 0x424a53,
+        muted: 0x656d76,
+        ink: 0x1f2328,
+        accent: 0x0969da,
+        accent_2: 0x218bff,
+        warn: 0x9a6700,
+        warn_soft: 0x7d4e00,
+        ok: 0x1a7f37,
+        ok_soft: 0x116329,
+        danger: 0xcf222e,
+        danger_soft: 0xa40e26,
+        overlay_rgb: 0x1f2328,
+        overlay_gain: 1.5,
+        scrim: 0x1f2328,
+        scrim_gain: 0.5,
+    },
+];
+
+/// 面板 / 卡片表面色（GitHub 主题下为纯白，其它浅色主题为顶栏色，深色主题为分隔表面色）。
+pub fn panel_bg() -> Color {
+    match (color_theme(), is_dark()) {
+        (ColorTheme::Github, false) => hex(0xffffff),
+        (ColorTheme::Github, true) => hex(0x161b22),
+        (_, false) => hex(pal().topbar),
+        (_, true) => hex(pal().topbar),
+    }
+}
+
+pub fn panel_muted_bg() -> Color {
+    match (color_theme(), is_dark()) {
+        (ColorTheme::Github, false) => hex(0xf6f8fa),
+        (ColorTheme::Github, true) => hex(0x21262d),
+        (_, _) => hex(pal().sidebar),
+    }
+}
+
+/// 标题栏表面色：GitHub 浅色主题下为截图中的深灰蓝标题条。
+pub fn header_bg() -> Color {
+    match (color_theme(), is_dark()) {
+        (ColorTheme::Github, false) => hex(0x24292f),
+        (ColorTheme::Github, true) => hex(0x161b22),
+        (_, true) => hex(pal().topbar),
+        (_, false) => hex(pal().sidebar),
+    }
+}
+
+pub fn header_text() -> Color {
+    match (color_theme(), is_dark()) {
+        (ColorTheme::Github, false) => hex(0xffffff),
+        (_, _) => hex(pal().text),
+    }
+}
+
+pub fn header_muted() -> Color {
+    match (color_theme(), is_dark()) {
+        (ColorTheme::Github, false) => hex(0xc9d1d9),
+        (ColorTheme::Github, true) => hex(0x8b949e),
+        (_, _) => hex(pal().muted),
+    }
+}
+
+/// 卡片表面 / 边框 / 阴影统一 token（控制台卡片、面板等）。
+pub fn card_bg() -> Color {
+    panel_bg()
+}
+
+pub fn card_border() -> Color {
+    overlay(0.10)
+}
+
+pub fn card_shadow() -> Color {
+    black(if is_dark() { 0.32 } else { 0.07 })
+}
+
+pub fn card_shadow_soft() -> Color {
+    black(if is_dark() { 0.26 } else { 0.05 })
+}
+
+/// 兼容旧代码的默认主题别名（石墨）。
+pub const DARK: Palette = DARK_THEMES[0];
+pub const LIGHT: Palette = LIGHT_THEMES[0];
 
 thread_local! {
     static DARK_MODE: Cell<bool> = const { Cell::new(true) };
+    static COLOR_THEME: Cell<ColorTheme> = const { Cell::new(ColorTheme::Graphite) };
 }
 
 /// 切换当前线程渲染使用的调色板（根视图每帧调用一次）。
@@ -98,12 +540,40 @@ pub fn set_dark(dark: bool) {
     DARK_MODE.with(|c| c.set(dark));
 }
 
+pub fn set_theme(theme: ColorTheme, dark: bool) {
+    COLOR_THEME.with(|c| c.set(theme));
+    DARK_MODE.with(|c| c.set(dark));
+}
+
+pub fn color_theme() -> ColorTheme {
+    COLOR_THEME.with(|c| c.get())
+}
+
 pub fn is_dark() -> bool {
     DARK_MODE.with(|c| c.get())
 }
 
-fn pal() -> &'static Palette {
-    if is_dark() { &DARK } else { &LIGHT }
+fn pal() -> Palette {
+    let theme = color_theme();
+    if is_dark() {
+        DARK_THEMES[theme.index()]
+    } else {
+        LIGHT_THEMES[theme.index()]
+    }
+}
+
+/// 当前主题的强调色。
+pub fn accent() -> Color {
+    hex(pal().accent)
+}
+
+/// 当前主题的辅助强调色（用于渐变、次要高亮）。
+pub fn accent_2() -> Color {
+    hex(pal().accent_2)
+}
+
+pub fn accent_a(alpha: f32) -> Color {
+    accent().alpha(alpha)
 }
 
 /* ---------------- 基础工具 ---------------- */

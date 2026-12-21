@@ -10,7 +10,9 @@ use crate::console::DeskItemKind;
 use crate::icons;
 use crate::theme::*;
 
-const ACCENT: u32 = 0x3b82f6;
+fn accent_color() -> Color {
+    crate::theme::accent()
+}
 
 fn icon_button(
     key: impl Into<String>,
@@ -24,11 +26,11 @@ fn icon_button(
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .size(32.0, 32.0)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.08))
         .press_scale(0.94)
         .center()
         .on_press(action)
@@ -96,8 +98,8 @@ pub fn folder_panel(s: &AppState) -> El {
                 .items_center()
                 .gap(6.0)
                 .padding(8.0)
-                .radius(14.0)
-                .hover_fill(overlay(0.06))
+                .radius(10.0)
+                .hover_fill(overlay(0.05))
                 .press_scale(0.97)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     s.console.folder_panel = None;
@@ -127,8 +129,8 @@ pub fn folder_panel(s: &AppState) -> El {
                         .cursor(Cursor::Pointer)
                         .pin(None, Some(0.0), Some(0.0), None)
                         .size(22.0, 22.0)
-                        .radius(11.0)
-                        .fill(hex(ACCENT))
+                        .radius(7.0)
+                        .fill(accent_color())
                         .border(2.0, modal_bg())
                         .center()
                         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -166,7 +168,7 @@ pub fn folder_panel(s: &AppState) -> El {
         .child(
             text(hint_text)
                 .font(T_MICRO)
-                .color(if editing { accent_ink(hex(ACCENT)) } else { muted() })
+                .color(if editing { accent_ink(accent_color()) } else { muted() })
                 .align(Align::Center)
                 .wrap()
                 .w_full(),
@@ -176,14 +178,10 @@ pub fn folder_panel(s: &AppState) -> El {
         .role("dialog")
         .label(format!("文件夹 {folder_name}"))
         .w(600.0)
-        .radius(24.0)
+        .radius(20.0)
         .fill(modal_bg())
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, modal_bg()), (1.0, modal_bg_deep())],
-        )
         .border(1.0, overlay(0.12))
-        .shadow(20.0, 60.0, black(0.55))
+        .shadow(20.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .child(
             row()
                 .w_full()
@@ -230,14 +228,10 @@ pub fn rename_dialog(s: &AppState) -> El {
         .role("dialog")
         .label("重命名文件夹")
         .w(380.0)
-        .radius(22.0)
+        .radius(16.0)
         .fill(modal_bg())
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, modal_bg()), (1.0, modal_bg_deep())],
-        )
         .border(1.0, overlay(0.12))
-        .shadow(20.0, 60.0, black(0.55))
+        .shadow(20.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .child(
             row()
                 .w_full()
@@ -267,12 +261,12 @@ pub fn rename_dialog(s: &AppState) -> El {
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(38.0)
-                        .px(16.0)
-                        .radius(19.0)
-                        .fill(overlay(0.05))
-                        .border(1.0, overlay(0.08))
-                        .hover_fill(overlay(0.10))
+                        .h(36.0)
+                        .px(14.0)
+                        .radius(9.0)
+                        .fill(overlay(0.04))
+                        .border(1.0, overlay(0.07))
+                        .hover_fill(overlay(0.08))
                         .center()
                         .on_press(|s: &mut AppState, tx: &mut Tx| s.console_close_folder_rename(tx))
                         .child(text("取消").font(T_BTN).color(foreground())),
@@ -283,10 +277,11 @@ pub fn rename_dialog(s: &AppState) -> El {
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(38.0)
-                        .px(18.0)
-                        .radius(19.0)
-                        .fill(hex(ACCENT))
+                        .h(36.0)
+                        .px(14.0)
+                        .radius(9.0)
+                        .fill(accent_color())
+                        .hover_brightness(1.06)
                         .center()
                         .on_press(|s: &mut AppState, tx: &mut Tx| s.console_save_folder_rename(tx))
                         .child(text("保存").font(T_BTN).color(Color::WHITE)),
@@ -323,11 +318,11 @@ fn menu_tool(
         .press_scale(0.96)
         .on_press(action)
         .child(
-            el().size(38.0, 38.0)
-                .radius(19.0)
-                .fill(if danger { danger_a(0.12) } else { overlay(0.08) })
+            el().size(36.0, 36.0)
+                .radius(9.0)
+                .fill(if danger { danger_a(0.12) } else { overlay(0.05) })
                 .center()
-                .child(icon(ic, 18.0).color(if danger { crate::theme::danger() } else { fg })),
+                .child(icon(ic, 17.0).color(if danger { crate::theme::danger() } else { fg })),
         )
         .child(text(label).font(T_MICRO).color(fg))
 }
@@ -347,20 +342,20 @@ fn menu_row(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .gap(12.0)
+        .gap(11.0)
         .padding(8.0)
-        .radius(14.0)
+        .radius(10.0)
         .items_center()
-        .hover_fill(overlay(0.06))
+        .hover_fill(overlay(0.05))
         .press_scale(0.985)
         .on_press(action)
         .child(
             el().size(36.0, 36.0)
-                .radius(18.0)
-                .fill(color)
+                .radius(9.0)
+                .fill(color.alpha(0.12))
+                .border(1.0, color.alpha(0.18))
                 .center()
-                .shadow(4.0, 10.0, color.alpha(0.22))
-                .child(icon(ic, 16.0).color(Color::WHITE)),
+                .child(icon(ic, 16.0).color(accent_ink(color))),
         )
         .child(
             col()
@@ -461,7 +456,7 @@ pub fn app_action_menu(s: &AppState) -> El {
         if running {
             hex(0xef4444)
         } else {
-            hex(ACCENT)
+            accent_color()
         },
         run_title,
         run_sub,
@@ -543,12 +538,12 @@ pub fn app_action_menu(s: &AppState) -> El {
         .label(format!("{} 操作", app.name))
         .pin(Some(left), Some(top), None, None)
         .w(menu_w)
-        .padding(14.0)
+        .padding(12.0)
         .pb(10.0)
-        .radius(24.0)
+        .radius(16.0)
         .fill(modal_bg())
         .border(1.0, overlay(0.14))
-        .shadow(22.0, 56.0, black(0.48))
+        .shadow(22.0, 56.0, black(if is_dark() { 0.50 } else { 0.22 }))
         .on_any_press(move |s: &mut AppState, _btn: rune::PointerButton, p: rune::PointerEvent, _tx: &mut Tx| {
             if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
                 s.console_menu_outside_press(p.window_x, p.window_y);

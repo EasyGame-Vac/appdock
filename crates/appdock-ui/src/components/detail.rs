@@ -12,10 +12,13 @@ use crate::components::common::{accent_ink, dot, selected_accent};
 use crate::icons;
 use crate::theme::*;
 
+const T_DETAIL_CTA: TextStyle = TextStyle::new(14.0, 700.0).tracking(0.1);
+const T_DETAIL_CTA_SUB: TextStyle = TextStyle::new(11.0, 600.0);
+
 fn version_chip(label: String, fg: Color, bg: Color, border: Color) -> El {
     el().h(22.0)
         .px(8.0)
-        .radius(7.0)
+        .radius(6.0)
         .fill(bg)
         .border(1.0, border)
         .center()
@@ -24,8 +27,8 @@ fn version_chip(label: String, fg: Color, bg: Color, border: Color) -> El {
 
 fn tag(label: String) -> El {
     el().h(23.0)
-        .px(9.0)
-        .radius(11.5)
+        .px(8.0)
+        .radius(6.0)
         .fill(white(0.06))
         .border(1.0, white(0.10))
         .center()
@@ -42,13 +45,13 @@ fn secondary_button(
     let key: String = key.into();
     let label: String = label.into();
     let base = el().key(key)
-        .h(38.0)
-        .px(14.0)
-        .radius(19.0)
+        .h(36.0)
+        .px(12.0)
+        .radius(9.0)
         .gap(6.0)
         .center_y()
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.07))
         .child(icon(ic, 14.0).color(if enabled { text2() } else { muted() }))
         .child(
             text(label.clone())
@@ -61,7 +64,7 @@ fn secondary_button(
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .hover_fill(overlay(0.10))
+            .hover_fill(overlay(0.08))
             .press_scale(0.97)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| action(s))
     } else {
@@ -129,14 +132,14 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(36.0)
-        .px(12.0)
-        .radius(18.0)
+        .h(34.0)
+        .px(11.0)
+        .radius(9.0)
         .gap(6.0)
         .center_y()
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.07))
+        .hover_fill(overlay(0.08))
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.close_detail())
         .child(icon(&icons::ARROW_LEFT, 15.0).color(text2()))
         .child(text("返回").font(T_BTN).color(foreground()));
@@ -177,9 +180,9 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
         .items_center()
         .gap(8.0)
         .child(
-            el().h(25.0)
-                .px(11.0)
-                .radius(13.0)
+            el().h(24.0)
+                .px(9.0)
+                .radius(6.0)
                 .fill(a(0x060a11, 0.45))
                 .border(1.0, white(0.14))
                 .center()
@@ -220,11 +223,11 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .child(
                 el().h(22.0)
                     .px(8.0)
-                    .radius(7.0)
+                    .radius(6.0)
                     .fill(accent)
                     .linear_gradient(0.7, [(0.0, accent), (1.0, accent2)])
                     .center()
-                    .child(text(u.available_label()).font(T_VER).color(hex(ART_INK))),
+                    .child(text(u.available_label()).font(T_VER).color(Color::WHITE)),
             )
             .child(
                 text(if updating {
@@ -265,11 +268,11 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             "无卸载命令".to_string()
         }));
 
-    let stage = el().padding(10.0)
-        .radius(28.0)
+    let stage = el().padding(8.0)
+        .radius(22.0)
         .fill(white(0.05))
         .border(1.0, white(0.10))
-        .child(app_icon_tile(s, app, 78.0, 20.0, 38.0));
+        .child(app_icon_tile(s, app, 74.0, 19.0, 36.0));
 
     let title = text(app.name.clone())
         .font(TextStyle::new(28.0, 800.0).tracking(-0.4))
@@ -296,15 +299,15 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
     let hero = col()
         .key("detail-hero")
         .w_full()
-        .radius(26.0)
-        .clip_rounded(26.0)
+        .radius(20.0)
+        .clip_rounded(20.0)
         .fill(hex(p.bg2))
         .linear_gradient(
             2.2,
             [(0.0, hex(p.bg1)), (0.5, hex(p.bg2)), (1.0, hex(p.bg3))],
         )
         .border(1.0, white(0.12))
-        .shadow(14.0, 38.0, black(0.32))
+        .shadow(10.0, 28.0, black(0.26))
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .linear_gradient(
@@ -372,7 +375,7 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
                 .items_center()
                 .gap(10.0)
                 .padding(14.0)
-                .radius(16.0)
+                .radius(12.0)
                 .fill(warn_a(0.08))
                 .border(1.0, warn_a(0.26))
                 .child(
@@ -399,12 +402,12 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(32.0)
-                        .px(12.0)
-                        .radius(16.0)
-                        .fill(overlay(0.06))
-                        .border(1.0, overlay(0.09))
-                        .hover_fill(overlay(0.11))
+                        .h(30.0)
+                        .px(11.0)
+                        .radius(8.0)
+                        .fill(overlay(0.045))
+                        .border(1.0, overlay(0.075))
+                        .hover_fill(overlay(0.08))
                         .center()
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_drawer())
                         .child(text("更新中心").font(T_BTN).color(foreground())),
@@ -415,10 +418,10 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
     /* ---------- 主操作按钮 ---------- */
     let cta_base = || {
         el().key("detail-primary")
-            .h(52.0)
-            .px(22.0)
-            .radius(26.0)
-            .gap(8.0)
+            .h(46.0)
+            .px(18.0)
+            .radius(12.0)
+            .gap(7.0)
             .items_center()
             .justify_center()
     };
@@ -429,7 +432,7 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .fill(overlay(0.05))
             .border(1.0, a(ART_WARN, 0.32))
             .child(icon(&icons::TRASH, 17.0).color(warn_soft()))
-            .child(text("正在卸载…").font(T_CTA).color(warn_soft()))
+            .child(text("正在卸载…").font(T_DETAIL_CTA).color(warn_soft()))
     } else if updating {
         let sweep = 0.14 + 0.68 * (((s.dock.clock as f32) * 0.9) % 1.0);
         cta_base()
@@ -440,26 +443,26 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .child(
                 el().pin(Some(0.0), Some(0.0), None, Some(0.0))
                     .w_frac(sweep.clamp(0.0, 1.0))
-                    .radius(26.0)
+                    .radius(12.0)
                     .fill(white(0.28)),
             )
-            .child(icon(&icons::DOWNLOAD, 17.0).color(hex(ART_INK)))
-            .child(text("更新中…").font(T_CTA).color(hex(ART_INK)))
+            .child(icon(&icons::DOWNLOAD, 17.0).color(Color::WHITE))
+            .child(text("更新中…").font(T_DETAIL_CTA).color(Color::WHITE))
     } else if queued {
         cta_base()
             .label("排队更新中")
             .fill(overlay(0.05))
             .border(1.0, overlay(0.08))
             .child(icon(&icons::DOWNLOAD, 17.0).color(muted()))
-            .child(text("排队更新中…").font(T_CTA).color(muted()))
+            .child(text("排队更新中…").font(T_DETAIL_CTA).color(muted()))
     } else if launching {
         cta_base()
             .label("启动中")
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
             .shadow(12.0, 30.0, accent.alpha(0.30))
-            .child(icon(&icons::REFRESH, 17.0).color(hex(ART_INK)))
-            .child(text("启动中…").font(T_CTA).color(hex(ART_INK)))
+            .child(icon(&icons::REFRESH, 17.0).color(Color::WHITE))
+            .child(text("启动中…").font(T_DETAIL_CTA).color(Color::WHITE))
     } else if running {
         let stop_id = app_id.clone();
         cta_base()
@@ -473,7 +476,7 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .hover_fill(ok_a(0.18))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.stop_app(&stop_id))
             .child(icon(&icons::STOP, 17.0).color(ok_soft()))
-            .child(text("结束运行").font(T_CTA).color(ok_soft()))
+            .child(text("结束运行").font(T_DETAIL_CTA).color(ok_soft()))
     } else if let Some(u) = &update {
         let wid = u.winget_id.clone();
         cta_base()
@@ -488,12 +491,12 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.start_update(&wid))
-            .child(icon(&icons::DOWNLOAD, 17.0).color(hex(ART_INK)))
-            .child(text("更新").font(T_CTA).color(hex(ART_INK)))
+            .child(icon(&icons::DOWNLOAD, 17.0).color(Color::WHITE))
+            .child(text("更新").font(T_DETAIL_CTA).color(Color::WHITE))
             .child(
                 text(format!("v{} · winget", u.available))
-                    .font(T_CTA_SUB)
-                    .color(a(ART_INK, 0.60)),
+                    .font(T_DETAIL_CTA_SUB)
+                    .color(white(0.78)),
             )
     } else if can_launch {
         let launch_id = app_id.clone();
@@ -509,15 +512,15 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.launch(&launch_id))
-            .child(icon(&icons::PLAY, 17.0).color(hex(ART_INK)))
-            .child(text("启动").font(T_CTA).color(hex(ART_INK)))
+            .child(icon(&icons::PLAY, 17.0).color(Color::WHITE))
+            .child(text("启动").font(T_DETAIL_CTA).color(Color::WHITE))
     } else {
         cta_base()
             .label("无启动入口")
             .fill(overlay(0.05))
             .border(1.0, overlay(0.08))
             .child(icon(&icons::PLAY, 17.0).color(muted()))
-            .child(text("无启动入口").font(T_CTA).color(muted()))
+            .child(text("无启动入口").font(T_DETAIL_CTA).color(muted()))
     };
 
     let check_btn = secondary_button(
@@ -573,14 +576,14 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .h(38.0)
-            .px(14.0)
-            .radius(19.0)
+            .h(36.0)
+            .px(12.0)
+            .radius(9.0)
             .gap(6.0)
             .center_y()
-            .fill(accent.alpha(0.14))
-            .border(1.0, accent.alpha(0.38))
-            .hover_fill(accent.alpha(0.22))
+            .fill(accent.alpha(0.12))
+            .border(1.0, accent.alpha(0.32))
+            .hover_fill(accent.alpha(0.18))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 s.console_toggle_desktop_app(&pin_id)
             })
@@ -613,10 +616,15 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
         .w_full()
         .padding(18.0)
         .gap(11.0)
-        .radius(18.0)
-        .fill(overlay(0.032))
-        .border(1.0, overlay(0.07))
-        .child(text("详细信息").font(T_BTN).color(foreground()))
+        .radius(12.0)
+        .fill(panel_bg())
+        .border(1.0, card_border())
+        .shadow(6.0, 20.0, card_shadow())
+        .child(
+            text("详细信息")
+                .font(TextStyle::new(13.5, 700.0))
+                .color(foreground()),
+        )
         .child(info_row(
             "发布者",
             if app.publisher.trim().is_empty() {
@@ -688,15 +696,11 @@ pub fn detail_modal(s: &AppState, id: &str) -> El {
                 .key("detail-modal-card")
                 .w(940.0)
                 .h(760.0)
-                .radius(26.0)
-                .clip_rounded(26.0)
+                .radius(20.0)
+                .clip_rounded(20.0)
                 .fill(modal_bg())
-                .linear_gradient(
-                    std::f32::consts::PI,
-                    [(0.0, modal_bg()), (1.0, modal_bg_deep())],
-                )
                 .border(1.0, overlay(0.14))
-                .shadow(22.0, 64.0, black(0.58))
+                .shadow(22.0, 64.0, black(0.48))
                 .modal_tx(true, AppState::close_detail_modal)
                 .on_escape(AppState::close_detail_modal)
                 .child(detail_page(s, id)),

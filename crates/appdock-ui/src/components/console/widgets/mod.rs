@@ -7,6 +7,7 @@ mod notes;
 mod plugin_widget;
 
 pub use dev_projects::{devctl_logs_backdrop, devctl_logs_modal};
+pub(crate) use plugin_widget::{PluginTarget, plugin_icon, render_tree};
 
 use rune::El;
 

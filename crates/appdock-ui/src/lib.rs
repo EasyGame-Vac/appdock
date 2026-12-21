@@ -10,6 +10,7 @@ pub mod components;
 pub mod console;
 pub mod devctl;
 pub mod icons;
+pub mod pages;
 pub mod plugin_market;
 pub mod plugins;
 pub mod theme;
@@ -149,12 +150,15 @@ impl ThemeMode {
 pub enum Page {
     Console,
     Library,
+    /// 顶级插件页面（具体页面由 `active_plugin_page` 指定）。
+    Plugin,
 }
 
 /// 可持久化的应用设置（保存在 `%APPDATA%\AppDock\settings.ini`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     pub theme: ThemeMode,
+    pub color_theme: theme::ColorTheme,
     pub auto_check_updates: bool,
     pub watch_running: bool,
     pub show_store_apps: bool,
@@ -164,6 +168,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            color_theme: theme::ColorTheme::Github,
             auto_check_updates: true,
             watch_running: true,
             show_store_apps: true,
@@ -207,8 +212,9 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         format!(
-            "theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\n",
+            "theme={}\ncolor_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\n",
             self.theme.key(),
+            self.color_theme.key(),
             u8::from(self.auto_check_updates),
             u8::from(self.watch_running),
             u8::from(self.show_store_apps),
@@ -236,6 +242,11 @@ impl Preferences {
                 "theme" => {
                     if let Some(theme) = ThemeMode::from_key(value) {
                         prefs.theme = theme;
+                    }
+                }
+                "color_theme" => {
+                    if let Some(theme) = theme::ColorTheme::from_key(value) {
+                        prefs.color_theme = theme;
                     }
                 }
                 "auto_check_updates" => {
@@ -275,11 +286,17 @@ pub struct AppState {
     pub console_apps_seeded: bool,
     pub devctl: DevctlState,
     pub plugins: PluginState,
+    /// 当前显示的顶级插件页面 `(plugin_id, page_id)`。
+    pub active_plugin_page: Option<(String, String)>,
     pub market: PluginMarketState,
     pub settings_open: bool,
+    /// 顶栏左上角「切换页面」下拉菜单是否展开。
+    pub nav_menu_open: bool,
     pub update: update::AppUpdateUi,
     updater: Option<update::AppUpdater>,
     icons: RefCell<IconCache>,
+    /// 系统桌面壁纸缓存：`None` 尚未加载，`Some(None)` 加载失败。
+    wallpaper: RefCell<Option<Option<Pixels>>>,
 }
 
 impl Default for AppState {
@@ -300,11 +317,14 @@ impl Default for AppState {
             console_apps_seeded: false,
             devctl: DevctlState::new(),
             plugins: PluginState::load(),
+            active_plugin_page: None,
             market: PluginMarketState::new(),
             settings_open: false,
+            nav_menu_open: false,
             update: update::AppUpdateUi::default(),
             updater: None,
             icons: RefCell::new(IconCache::default()),
+            wallpaper: RefCell::new(None),
         }
     }
 }
@@ -378,6 +398,11 @@ impl AppState {
         self.save_prefs();
     }
 
+    pub fn set_color_theme(&mut self, color_theme: theme::ColorTheme, _tx: &mut Tx) {
+        self.prefs.color_theme = color_theme;
+        self.save_prefs();
+    }
+
     pub fn set_auto_check_updates(&mut self, on: bool) {
         self.prefs.auto_check_updates = on;
         self.dock.set_auto_check_updates(on);
@@ -399,6 +424,34 @@ impl AppState {
     /// 当前软件的真实图标（没有提取到时返回 `None`，界面回退到程序化图标）。
     pub fn icon_pixels(&self, app: &AppItem) -> Option<Pixels> {
         self.icons.borrow_mut().pixels_for(app)
+    }
+
+    /// 当前系统桌面壁纸（缩放为 1920×1080 内的 RGBA 纹理，懒加载并缓存）。
+    pub fn wallpaper_pixels(&self) -> Option<Pixels> {
+        let mut slot = self.wallpaper.borrow_mut();
+        if slot.is_none() {
+            let candidates = [
+                appdock_core::wallpaper::system_wallpaper_path(),
+                appdock_core::wallpaper::transcoded_wallpaper_path(),
+            ];
+            let mut loaded = None;
+            for path in candidates.into_iter().flatten() {
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if let Ok((w, h, rgba)) = rune::raster_rgba_contain(
+                    &bytes,
+                    1920,
+                    1080,
+                    rune::ImageLimits::new(),
+                ) {
+                    loaded = Some(Pixels::from_rgba(w, h, rgba));
+                    break;
+                }
+            }
+            *slot = Some(loaded);
+        }
+        slot.as_ref().and_then(|pixels| pixels.clone())
     }
 
     /// 供弹窗的 `modal_tx` / `on_escape` 回调使用。
@@ -447,6 +500,10 @@ impl AppState {
 
     pub fn go_page(&mut self, page: Page) {
         self.page = page;
+        self.nav_menu_open = false;
+        if page != Page::Plugin {
+            self.active_plugin_page = None;
+        }
         self.detail_app = None;
         self.detail_modal = None;
         self.console.picker_open = false;
@@ -457,6 +514,83 @@ impl AppState {
         self.console.edit_mode = false;
         self.console.drag = None;
         self.console.resize = None;
+    }
+
+    /// 打开某个插件提供的顶级页面（与「控制台」「软件库」同级）。
+    pub fn open_plugin_page(&mut self, plugin_id: &str, page_id: &str) {
+        if self.plugins.enabled_page_def(plugin_id, page_id).is_none() {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件页面不可用：{plugin_id}/{page_id}"),
+            );
+            return;
+        }
+        self.settings_open = false;
+        self.nav_menu_open = false;
+        self.dock.close_drawer();
+        self.go_page(Page::Plugin);
+        self.active_plugin_page = Some((plugin_id.to_string(), page_id.to_string()));
+        let now = self.dock.clock;
+        if self.plugins.page_state(plugin_id, page_id).is_none() {
+            self.plugins.page_force_render(plugin_id, page_id, now);
+        }
+    }
+
+    pub fn plugin_page_action(
+        &mut self,
+        plugin_id: &str,
+        page_id: &str,
+        action: String,
+        args: serde_json::Value,
+    ) {
+        let now = self.dock.clock;
+        self.plugins
+            .page_start_action(plugin_id, page_id, action, args, now);
+    }
+
+    pub fn plugin_page_retry(&mut self, plugin_id: &str, page_id: &str) {
+        let now = self.dock.clock;
+        self.plugins.page_force_render(plugin_id, page_id, now);
+    }
+
+    /// 全部全局页面：内置页面（控制台 / 软件库）与插件页面统一注册。
+    pub fn pages(&self) -> Vec<pages::PageEntry> {
+        pages::available_pages(&self.plugins)
+    }
+
+    pub fn is_page_active(&self, entry: &pages::PageEntry) -> bool {
+        match &entry.source {
+            pages::PageSource::Builtin(pages::BuiltinPage::Console) => self.page == Page::Console,
+            pages::PageSource::Builtin(pages::BuiltinPage::Library) => self.page == Page::Library,
+            pages::PageSource::Plugin { plugin_id, page_id } => {
+                self.page == Page::Plugin
+                    && self
+                        .active_plugin_page
+                        .as_ref()
+                        .is_some_and(|(pid, pgid)| pid == plugin_id && pgid == page_id)
+            }
+        }
+    }
+
+    pub fn open_page_entry(&mut self, entry: &pages::PageEntry) {
+        match &entry.source {
+            pages::PageSource::Builtin(pages::BuiltinPage::Console) => {
+                self.settings_open = false;
+                self.nav_menu_open = false;
+                self.dock.close_drawer();
+                self.go_page(Page::Console);
+            }
+            pages::PageSource::Builtin(pages::BuiltinPage::Library) => {
+                self.settings_open = false;
+                self.nav_menu_open = false;
+                self.dock.close_drawer();
+                self.go_page(Page::Library);
+            }
+            pages::PageSource::Plugin { plugin_id, page_id } => {
+                self.open_plugin_page(plugin_id, page_id);
+            }
+        }
     }
 
     pub fn close_console_picker(&mut self, _tx: &mut Tx) {
@@ -527,7 +661,9 @@ impl AppState {
         }
         self.console_apps_seeded = true;
         let present: Vec<String> = self.dock.items.iter().map(|a| a.id.clone()).collect();
-        let changed = self.console.sync_apps(&present);
+        let apps_changed = self.console.sync_apps(&present);
+        let resized = self.clamp_console_plugin_sizes();
+        let changed = apps_changed || resized;
         if changed {
             self.persist_console();
         }
@@ -709,11 +845,11 @@ impl AppState {
 
     pub fn console_cycle_wallpaper(&mut self) {
         self.console.wallpaper_variant = (self.console.wallpaper_variant + 1) % 3;
-        let names = ["柔光网格", "极光蓝紫", "暖橙暮光"];
+        let names = ["系统壁纸 · 标准", "系统壁纸 · 通透", "纯色背景"];
         self.dock.push_toast(
             ToastKind::Ok,
             ToastIcon::Check,
-            format!("已切换壁纸：{}", names[self.console.wallpaper_variant as usize]),
+            format!("背景已切换：{}", names[self.console.wallpaper_variant as usize]),
         );
     }
 
@@ -723,9 +859,9 @@ impl AppState {
             ToastKind::Info,
             ToastIcon::Info,
             if self.console.wallpaper_soft {
-                "壁纸效果：柔和细网格"
+                "背景遮罩：柔和"
             } else {
-                "壁纸效果：清透网格"
+                "背景遮罩：清透"
             },
         );
     }
@@ -1003,10 +1139,21 @@ impl AppState {
         let dy = pointer[1] - ctx.start_pointer[1];
         let d_w = (dx / pitch).round() as i32;
         let d_h = (dy / pitch).round() as i32;
+        let Some(item) = self.console.item(ctx.item_id) else {
+            return;
+        };
+        let kind = item.kind.clone();
+        let plugin_min = match &kind {
+            DeskItemKind::Plugin {
+                plugin_id,
+                widget_id,
+            } => self.plugins.widget_min_size(plugin_id, widget_id),
+            _ => None,
+        };
         let Some(item) = self.console.item_mut(ctx.item_id) else {
             return;
         };
-        let (new_w, new_h) = match item.kind {
+        let (new_w, new_h) = match kind {
             DeskItemKind::App { .. } | DeskItemKind::Folder { .. } => {
                 let delta = if dx.abs() >= dy.abs() { d_w } else { d_h };
                 let max_size = console::MAX_ICON_LEVEL
@@ -1019,10 +1166,12 @@ impl AppState {
             DeskItemKind::System
             | DeskItemKind::Widget(_)
             | DeskItemKind::Plugin { .. } => {
-                let (min_w, min_h) = match item.kind {
+                let (min_w, min_h) = match kind {
                     DeskItemKind::System => console::SYSTEM_MIN_SIZE,
                     DeskItemKind::Widget(kind) => kind.min_size(),
-                    DeskItemKind::Plugin { .. } => console::PLUGIN_MIN_SIZE,
+                    DeskItemKind::Plugin { .. } => {
+                        plugin_min.unwrap_or(console::PLUGIN_MIN_SIZE)
+                    }
                     _ => (1, 1),
                 };
                 let max_w = console::MAX_WIDGET_W.min(metrics.cols as u8).max(1);
@@ -1452,8 +1601,34 @@ impl AppState {
             .collect()
     }
 
+    /// 按插件清单声明的 `minW/minH` 修正桌面上已有插件组件的尺寸（插件新增/更新/修改清单后调用）。
+    fn clamp_console_plugin_sizes(&mut self) -> bool {
+        let mut resized = false;
+        for item in &mut self.console.items {
+            if let DeskItemKind::Plugin {
+                plugin_id,
+                widget_id,
+            } = &item.kind
+                && let Some((min_w, min_h)) = self.plugins.widget_min_size(plugin_id, widget_id)
+            {
+                let w = item.w.clamp(min_w, console::MAX_WIDGET_W);
+                let h = item.h.clamp(min_h, console::MAX_WIDGET_H);
+                if (w, h) != (item.w, item.h) {
+                    item.w = w;
+                    item.h = h;
+                    resized = true;
+                }
+            }
+        }
+        resized
+    }
+
     fn plugins_visible(&self) -> bool {
         self.page == Page::Console && self.detail_app.is_none() && self.detail_modal.is_none()
+    }
+
+    fn plugin_page_visible(&self) -> bool {
+        self.page == Page::Plugin && self.detail_app.is_none() && self.detail_modal.is_none()
     }
 
     pub fn poll_plugins(&mut self, now: f64) -> bool {
@@ -1473,16 +1648,37 @@ impl AppState {
                 changed = true;
             }
         }
+        if self.plugin_page_visible()
+            && let Some((plugin_id, page_id)) = self.active_plugin_page.clone()
+        {
+            if self
+                .plugins
+                .page_ensure_render(&plugin_id, &page_id, now, true)
+            {
+                changed = true;
+            }
+            if self.plugins.page_pending_visible(&plugin_id, &page_id, now) {
+                changed = true;
+            }
+        }
         changed
     }
 
     pub fn plugins_next_wake(&self, now: f64) -> Option<f64> {
-        let visible = self.plugins_visible();
-        if !visible {
-            return None;
+        let mut wait: Option<f64> = None;
+        if self.plugins_visible() {
+            let instances = self.plugin_instances();
+            wait = self.plugins.next_wake(now, &instances, true);
         }
-        let instances = self.plugin_instances();
-        self.plugins.next_wake(now, &instances, visible)
+        if self.plugin_page_visible()
+            && let Some((plugin_id, page_id)) = &self.active_plugin_page
+            && let Some(delta) =
+                self.plugins
+                    .page_next_wake(plugin_id, page_id, now, true)
+        {
+            wait = Some(wait.map_or(delta, |cur: f64| cur.min(delta)));
+        }
+        wait
     }
 
     pub fn console_add_plugin_widget(&mut self, plugin_id: &str, widget_id: &str) {
@@ -1496,7 +1692,7 @@ impl AppState {
         };
         let item_id = self
             .console
-            .add_plugin_widget(plugin_id, widget_id, def.default_w, def.default_h);
+            .add_plugin_widget(plugin_id, widget_id, def.default_w, def.default_h, def.min_w, def.min_h);
         self.persist_console();
         let now = self.dock.clock;
         self.plugins
@@ -1569,6 +1765,9 @@ impl AppState {
 
     pub fn plugin_reload(&mut self) {
         self.plugins.reload();
+        if self.clamp_console_plugin_sizes() {
+            self.persist_console();
+        }
         self.dock.push_toast(
             ToastKind::Info,
             ToastIcon::Refresh,
@@ -1595,11 +1794,17 @@ impl AppState {
         }
     }
 
-    /// 无头场景 / 诊断用：同步渲染控制台里的插件组件。
+    /// 无头场景 / 诊断用：同步渲染控制台里的插件组件与当前插件页面。
     pub fn prime_plugins_blocking(&mut self, now: f64) {
         for (item_id, plugin_id, widget_id) in self.plugin_instances() {
             self.plugins
                 .prime_render_blocking(item_id, &plugin_id, &widget_id, now);
+        }
+        if self.page == Page::Plugin
+            && let Some((plugin_id, page_id)) = self.active_plugin_page.clone()
+        {
+            self.plugins
+                .prime_page_render_blocking(&plugin_id, &page_id, now);
         }
     }
 
@@ -1615,6 +1820,9 @@ impl AppState {
                 MarketEffect::Installed { source, manifest } => {
                     let id = manifest.id.clone();
                     self.plugins.reload();
+                    if self.clamp_console_plugin_sizes() {
+                        self.persist_console();
+                    }
                     if let Err(e) = self.plugins.record_source(&id, &source, &manifest) {
                         self.dock.push_toast(
                             ToastKind::Warn,
@@ -1722,6 +1930,7 @@ mod preference_tests {
     fn preferences_roundtrip_and_tolerate_noise() {
         let p = Preferences {
             theme: ThemeMode::Dark,
+            color_theme: theme::ColorTheme::Forest,
             auto_check_updates: false,
             watch_running: true,
             show_store_apps: false,
@@ -1729,14 +1938,24 @@ mod preference_tests {
         let text = p.serialize();
         assert_eq!(Preferences::parse(&text), p);
 
-        let messy = "# comment\nunknown=1\ntheme=light\nwatch_running=no\nshow_store_apps=maybe\nauto_check_updates=1\n";
+        let messy = "# comment\nunknown=1\ntheme=light\ncolor_theme=rose\nwatch_running=no\nshow_store_apps=maybe\nauto_check_updates=1\n";
         let parsed = Preferences::parse(messy);
         assert_eq!(parsed.theme, ThemeMode::Light);
+        assert_eq!(parsed.color_theme, theme::ColorTheme::Rose);
         assert!(!parsed.watch_running);
         assert!(parsed.auto_check_updates);
         // 非法值保持默认
         assert!(parsed.show_store_apps);
         assert_eq!(Preferences::parse("").theme, ThemeMode::System);
+        assert_eq!(
+            Preferences::parse("color_theme=unknown\n").color_theme,
+            theme::ColorTheme::Github
+        );
+        for theme in theme::ColorTheme::ALL {
+            assert_eq!(theme::ColorTheme::from_key(theme.key()), Some(theme));
+            let _ = theme.preview(true);
+            let _ = theme.preview(false);
+        }
     }
 
     #[test]

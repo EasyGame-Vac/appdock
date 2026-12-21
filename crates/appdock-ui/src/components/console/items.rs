@@ -9,12 +9,15 @@ use rune::{
 };
 
 use crate::AppState;
+use crate::components::common::accent_ink;
 use crate::components::console::widgets;
 use crate::console::{DeskItem, DeskItemKind};
 use crate::icons;
 use crate::theme::*;
 
-const ACCENT: u32 = 0x3b82f6;
+fn accent_color() -> Color {
+    crate::theme::accent()
+}
 const CAPTION_H: f32 = 22.0;
 
 fn edit_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
@@ -53,7 +56,7 @@ fn resize_handle(item_id: u64) -> El {
         .pin(None, None, Some(-7.0), Some(18.0))
         .size(24.0, 24.0)
         .radius(12.0)
-        .fill(hex(ACCENT))
+        .fill(accent_color())
         .border(2.0, bg())
         .center()
         .shadow(4.0, 10.0, black(0.35))
@@ -126,7 +129,7 @@ fn app_badge(s: &AppState, app_id: &str, level: u8) -> Option<El> {
         || s.dock.launching.as_deref() == Some(app_id)
         || s.dock.is_uninstalling(app_id)
     {
-        (hex(ACCENT), "…")
+        (accent_color(), "…")
     } else if s.dock.is_running(app_id) {
         (hex(0x34d399), "")
     } else if s.dock.update_for_app(app_id).is_some() {
@@ -235,12 +238,12 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
         .child(inner);
     if merge_target {
         root = root
-            .fill(hex(ACCENT).alpha(0.16))
-            .border(2.0, hex(ACCENT));
+            .fill(accent_color().alpha(0.16))
+            .border(2.0, accent_color());
     } else if let Some(after) = drop_target {
         root = root
-            .fill(hex(ACCENT).alpha(0.08))
-            .border(1.0, hex(ACCENT).alpha(0.45))
+            .fill(accent_color().alpha(0.08))
+            .border(1.0, accent_color().alpha(0.45))
             .child(
                 el().pin(
                     if after { None } else { Some(-6.0) },
@@ -250,7 +253,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
                 )
                 .w(4.0)
                 .radius(2.0)
-                .fill(hex(ACCENT)),
+                .fill(accent_color()),
             );
     }
     if is_source {
@@ -261,7 +264,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
                 .h(22.0)
                 .px(8.0)
                 .radius(11.0)
-                .fill(hex(ACCENT))
+                .fill(accent_color())
                 .center()
                 .child(text("合并为文件夹").font(T_MICRO).color(Color::WHITE)),
         );
@@ -481,15 +484,15 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
         .child(inner);
     if merge_target {
         root = root
-            .fill(hex(ACCENT).alpha(0.16))
-            .border(2.0, hex(ACCENT));
+            .fill(accent_color().alpha(0.16))
+            .border(2.0, accent_color());
         if !editing {
             root = root.child(
                 el().pin(Some(0.0), None, Some(0.0), Some(2.0))
                     .h(22.0)
                     .px(8.0)
                     .radius(11.0)
-                    .fill(hex(ACCENT))
+                    .fill(accent_color())
                     .center()
                     .child(text("移入文件夹").font(T_MICRO).color(Color::WHITE)),
             );
@@ -543,43 +546,81 @@ fn widget_body(s: &AppState, item: &DeskItem, card_height: f32) -> El {
     }
 }
 
+fn widget_header(item_id: u64, title: String, ic: &'static Icon) -> El {
+    let accent = accent_color();
+    row()
+        .key(format!("desk-caption-{item_id}"))
+        .w_full()
+        .h(20.0)
+        .gap(7.0)
+        .items_center()
+        .child(
+            el().size(20.0, 20.0)
+                .radius(6.0)
+                .fill(accent.alpha(0.10))
+                .center()
+                .child(icon(ic, 11.5).color(accent)),
+        )
+        .child(
+            text(title)
+                .font(TextStyle::new(12.0, 650.0))
+                .color(foreground())
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
 fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32) -> El {
-    let item_title = match &item.kind {
-        DeskItemKind::Widget(kind) => kind.title().to_string(),
+    let (item_title, item_icon): (String, &'static Icon) = match &item.kind {
+        DeskItemKind::Widget(kind) => (
+            kind.title().to_string(),
+            match kind {
+                crate::console::WidgetKind::DevProjects => &icons::TERMINAL,
+                crate::console::WidgetKind::Notes => &icons::NOTE,
+                crate::console::WidgetKind::Music => &icons::MUSIC,
+            },
+        ),
         DeskItemKind::Plugin {
             plugin_id,
             widget_id,
-        } => s.plugins.widget_title(plugin_id, widget_id),
+        } => (
+            s.plugins.widget_title(plugin_id, widget_id),
+            &icons::SPARKLE,
+        ),
         _ => return el(),
     };
     let item_id = item.id;
     let editing = s.console.edit_mode;
-    let card_h = (h_px - CAPTION_H).max(44.0);
+    let card_h = h_px;
     let body = widget_body(s, item, card_h);
     let body = if editing { body.inert() } else { body };
+    let card_header = widget_header(item_id, item_title.clone(), item_icon);
     let card = col()
         .key(format!("widget-card-{item_id}"))
         .w_full()
         .h(card_h)
         .min_h(0.0)
-        .radius(26.0)
-        .clip_rounded(26.0)
-        .fill(overlay(0.045))
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(card_bg())
         .border(
             1.0,
             if editing {
-                hex(ACCENT).alpha(0.36)
+                accent_color().alpha(0.45)
             } else {
-                overlay(0.09)
+                card_border()
             },
         )
-        .shadow(8.0, 26.0, black(0.20))
+        .shadow(6.0, 18.0, card_shadow())
+        .padding(12.0)
+        .gap(8.0)
+        .child(card_header)
         .child(
             col().key(format!("widget-body-{item_id}"))
                 .w_full()
-                .h_full()
+                .grow(1.0)
                 .min_h(0.0)
-                .padding(14.0)
                 .child(body),
         );
     let inner = col()
@@ -589,22 +630,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .gap(0.0)
-        .child(card)
-        .child(
-            row()
-                .key(format!("desk-caption-{item_id}"))
-                .w_full()
-                .h(CAPTION_H)
-                .pt(5.0)
-                .items_center()
-                .justify_center()
-                .child(
-                    text(item_title.clone())
-                        .font(T_MICRO)
-                        .color(if editing { foreground() } else { text2() })
-                        .truncate(),
-                ),
-        );
+        .child(card);
     let is_source = s
         .console
         .drag
@@ -660,18 +686,18 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
     let inner_w = (w_px - 28.0).max(120.0);
     let cols: usize = if inner_w >= 520.0 {
         6
-    } else if inner_w >= 285.0 {
+    } else if inner_w >= 270.0 {
         3
     } else {
         2
     };
     let gap = 6.0f32;
     let tile_w = ((inner_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(48.0);
-    let icon_s = if cols == 6 { 42.0 } else { 46.0 };
+    let icon_s = if cols == 6 { 34.0 } else { 38.0 };
     let updates = s.dock.updates_count();
     let theme_icon = s.prefs.theme.icon();
     let tools = system_tool_defs(theme_icon);
-    let mut grid = col().w_full().h_full().gap(8.0).items_center().justify_center();
+    let mut grid = col().w_full().h_full().gap(10.0).items_center().justify_center();
     for chunk in tools.chunks(cols) {
         let mut line = row().w_full().gap(gap).items_center().justify_center();
         for tool in chunk {
@@ -681,26 +707,25 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
             let icon_ref = tool.icon;
             let mut icon_box = el()
                 .size(icon_s, icon_s)
-                .radius(icon_s * 0.28)
-                .fill(accent)
-                .linear_gradient(2.2, [(0.0, accent), (1.0, accent.alpha(0.58))])
-                .shadow(5.0, 14.0, accent.alpha(0.28))
+                .radius(11.0)
+                .fill(accent.alpha(0.12))
+                .border(1.0, accent.alpha(0.20))
                 .center()
-                .child(icon(icon_ref, icon_s * 0.46).color(hex(0x0b1a2b)));
+                .child(icon(icon_ref, icon_s * 0.46).color(accent_ink(accent)));
             if title == "更新中心" && updates > 0 {
                 icon_box = icon_box.child(
-                    el().pin(None, Some(-4.0), Some(-4.0), None)
-                        .h(18.0)
-                        .min_w(18.0)
+                    el().pin(None, Some(-5.0), Some(-5.0), None)
+                        .h(17.0)
+                        .min_w(17.0)
                         .px(5.0)
-                        .radius(9.0)
-                        .fill(hex(0xff453a))
-                        .border(2.0, overlay(0.055))
+                        .radius(8.5)
+                        .fill(danger())
+                        .border(2.0, card_bg())
                         .center()
                         .child(text(updates.to_string()).font(T_BADGE).color(Color::WHITE)),
                 );
             }
-            let mut tile = el()
+            let mut tile = col()
                 .key(format!("{key}-tile"))
                 .role("button")
                 .label(format!("系统功能：{title}"))
@@ -709,17 +734,18 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
                 .cursor(Cursor::Pointer)
                 .w(tile_w)
                 .items_center()
-                .gap(5.0)
-                .padding(4.0)
-                .radius(12.0)
-                .hover_fill(overlay(0.06))
-                .press_scale(0.96)
+                .gap(6.0)
+                .padding(6.0)
+                .radius(10.0)
+                .hover_fill(overlay(0.04))
+                .press_scale(0.97)
                 .child(icon_box)
                 .child(
                     text(title)
-                        .font(TextStyle::new(12.0, 500.0))
-                        .color(foreground())
-                        .align(Align::Center),
+                        .font(TextStyle::new(11.0, 550.0))
+                        .color(text2())
+                        .align(Align::Center)
+                        .truncate(),
                 );
             tile = match title {
                 "扫描软件" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.scan()),
@@ -761,32 +787,35 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
 fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
     let item_id = item.id;
     let editing = s.console.edit_mode;
-    let card_h = (h_px - CAPTION_H).max(44.0);
+    let card_h = h_px;
     let tools = render_system_tools(s, w_px, card_h);
     let tools = if editing { tools.inert() } else { tools };
+    let card_header = widget_header(item_id, "系统功能".into(), &icons::GRID);
     let card = col()
         .key("system-card")
         .w_full()
         .h(card_h)
         .min_h(0.0)
-        .radius(26.0)
-        .clip_rounded(26.0)
-        .fill(overlay(0.045))
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(card_bg())
         .border(
             1.0,
             if editing {
-                hex(ACCENT).alpha(0.36)
+                accent_color().alpha(0.45)
             } else {
-                overlay(0.09)
+                card_border()
             },
         )
-        .shadow(8.0, 26.0, black(0.20))
+        .shadow(6.0, 18.0, card_shadow())
+        .padding(12.0)
+        .gap(8.0)
+        .child(card_header)
         .child(
             col().key("system-card-body")
                 .w_full()
-                .h_full()
+                .grow(1.0)
                 .min_h(0.0)
-                .padding(14.0)
                 .child(tools),
         );
     let inner = col()
@@ -795,21 +824,7 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .child(card)
-        .child(
-            row()
-                .key(format!("desk-caption-{item_id}"))
-                .w_full()
-                .h(CAPTION_H)
-                .pt(5.0)
-                .items_center()
-                .justify_center()
-                .child(
-                    text("系统功能")
-                        .font(T_MICRO)
-                        .color(if editing { foreground() } else { text2() }),
-                ),
-        );
+        .child(card);
     let is_source = s
         .console
         .drag

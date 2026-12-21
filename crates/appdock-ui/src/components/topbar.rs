@@ -1,395 +1,227 @@
-//! 顶栏：品牌、主导航、搜索框、扫描按钮、通知与头像。
+//! 顶栏：仅保留左上角全局页面切换下拉，其余功能归属各自页面。
 
-use appdock_core::{ToastIcon, ToastKind};
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer, text, text_input};
+use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, spacer, text};
 
-use crate::components::common::{accent_ink, selected_accent};
+use crate::components::common::accent_ink;
+use crate::components::console::widgets::plugin_icon;
 use crate::icons;
 use crate::theme::*;
-use crate::{AppState, Page};
+use crate::AppState;
 
 pub fn topbar(s: &AppState) -> El {
-    let dock = &s.dock;
-    let (accent, accent2) = selected_accent(s);
-    let updates = dock.updates_count();
-    let scanning = dock.scanning;
-    let console_active = s.page == Page::Console && !dock.drawer_open;
-    let library_active = s.page == Page::Library && !dock.drawer_open;
+    /* ---------- 左上角：切换全局内容下拉（内置页面与插件页面统一登记） ---------- */
+    let pages = s.pages();
+    let current_page = pages.iter().find(|entry| s.is_page_active(entry));
+    let current_label = current_page
+        .map(|entry| entry.title.clone())
+        .unwrap_or_else(|| "控制台".into());
+    let current_sub = current_page
+        .map(|entry| {
+            if entry.is_builtin() {
+                "内置页面".to_string()
+            } else {
+                entry.subtitle.clone()
+            }
+        })
+        .unwrap_or_else(|| "内置页面".into());
+    let current_icon: &'static Icon = current_page
+        .map(|entry| plugin_icon(&entry.icon))
+        .unwrap_or(&icons::CONSOLE);
+    let accent = crate::theme::accent();
 
-    /* ---------- 品牌 ---------- */
-    let brand_mark = el()
-        .size(36.0, 36.0)
-        .radius(11.0)
-        .fill(hex(0x6fd3ff))
-        .linear_gradient(
-            2.3,
-            [
-                (0.0, hex(0x6fd3ff)),
-                (0.5, hex(0x8f86ff)),
-                (1.0, hex(0xff86c8)),
-            ],
-        )
-        .shadow(5.0, 16.0, accent.alpha(0.28))
-        .center()
-        .child(icon(&icons::BRAND_STAR, 26.0).color(hex(0x07101a)));
-
-    let brand = row()
-        .key("brand")
-        .gap(10.0)
+    let page_switch = row()
+        .key("nav-dropdown")
+        .role("button")
+        .label(format!("切换页面：{current_label}"))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w(236.0)
+        .h(40.0)
+        .px(7.0)
+        .gap(9.0)
         .items_center()
-        .child(brand_mark)
+        .radius(11.0)
+        .fill(overlay(if s.nav_menu_open { 0.08 } else { 0.045 }))
+        .border(
+            1.0,
+            if s.nav_menu_open {
+                accent.alpha(0.36)
+            } else {
+                overlay(0.08)
+            },
+        )
+        .hover_fill(overlay(0.08))
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.nav_menu_open = !s.nav_menu_open;
+        })
+        .child(
+            el().size(28.0, 28.0)
+                .radius(8.0)
+                .fill(if s.nav_menu_open {
+                    accent.alpha(0.16)
+                } else {
+                    accent.alpha(0.10)
+                })
+                .center()
+                .child(icon(current_icon, 15.0).color(accent_ink(accent))),
+        )
         .child(
             col()
-                .gap(3.0)
-                .child(text("AppDock").font(T_BRAND).color(foreground()))
-                .child(text("软件站台").font(T_BRAND_SUB).color(muted())),
-        )
-        .child(
-            el().h(20.0)
-                .px(7.0)
-                .radius(6.0)
-                .fill(accent.alpha(0.12))
-                .border(1.0, accent.alpha(0.28))
-                .center()
-                .child(text("本机").font(T_DEMO).color(accent_ink(accent))),
-        );
-
-    /* ---------- 主导航 ---------- */
-    let nav_tab = |key: &'static str, label: &'static str, active: bool| {
-        el().key(key)
-            .role("button")
-            .label(label)
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .h(34.0)
-            .px(16.0)
-            .radius(17.0)
-            .gap(6.0)
-            .center()
-            .fill(if active {
-                overlay(0.10)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(overlay(0.08))
-            .child(text(label).font(T_NAV).color(if active {
-                foreground()
-            } else {
-                text2()
-            }))
-    };
-
-    let console_tab = nav_tab("nav-console", "控制台", console_active).on_press(
-        |s: &mut AppState, _tx: &mut Tx| {
-            s.settings_open = false;
-            s.dock.close_drawer();
-            s.go_page(Page::Console);
-        },
-    );
-
-    let library_tab = nav_tab("nav-library", "软件库", library_active).on_press(
-        |s: &mut AppState, _tx: &mut Tx| {
-            s.settings_open = false;
-            s.dock.close_drawer();
-            s.go_page(Page::Library);
-        },
-    );
-
-    let updates_active = dock.drawer_open;
-    let mut updates_tab = nav_tab("nav-updates", "更新中心", updates_active).on_press(
-        |s: &mut AppState, _tx: &mut Tx| {
-            s.settings_open = false;
-            s.detail_app = None;
-            s.console.picker_open = false;
-            s.dock.toggle_drawer();
-        },
-    );
-    if updates > 0 {
-        updates_tab = updates_tab.child(
-            el().h(19.0)
-                .min_w(19.0)
-                .px(6.0)
-                .radius(10.0)
-                .fill(warn_a(0.16))
-                .border(1.0, warn_a(0.24))
-                .center()
-                .child(text(updates.to_string()).font(T_BADGE).color(warn_soft())),
-        );
-    }
-
-    let nav = row()
-        .key("topnav")
-        .gap(4.0)
-        .padding(4.0)
-        .radius(21.0)
-        .fill(overlay(0.035))
-        .border(1.0, overlay(0.05))
-        .child(console_tab)
-        .child(library_tab)
-        .child(updates_tab);
-
-    /* ---------- 搜索框 ---------- */
-    let mut search_row = row()
-        .h(38.0)
-        .w(252.0)
-        .px(11.0)
-        .gap(8.0)
-        .items_center()
-        .radius(19.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .child(icon(&icons::SEARCH, 15.0).color(muted()))
-        .child(
-            text_input(&s.search, T_SEARCH)
-                .key("search")
-                .label("搜索软件")
-                .placeholder("搜索软件、发布者或目录", muted())
-                .color(foreground())
-                .px(0.0)
                 .grow(1.0)
-                .shrink()
                 .min_w(0.0)
-                .h(34.0)
-                .fill(Color::TRANSPARENT)
-                .on_edit(|s: &mut AppState| &mut s.search)
-                .on_input_change(|s: &mut AppState, _| {
-                    let q = s.search.text.trim().to_string();
-                    if !q.is_empty() {
-                        s.page = Page::Library;
-                        s.detail_app = None;
-                        s.console.picker_open = false;
-                    }
-                    s.dock.set_query(q);
-                }),
-        );
-
-    if !dock.query.is_empty() {
-        search_row = search_row.child(
-            el().key("search-clear")
-                .role("button")
-                .label("清空搜索")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .size(20.0, 20.0)
-                .radius(10.0)
-                .fill(overlay(0.10))
-                .center()
-                .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    s.search.replace_text("");
-                    s.dock.set_query(String::new());
-                })
-                .child(icon(&icons::CLOSE, 11.0).color(text2())),
-        );
-    } else {
-        search_row = search_row.child(
-            el().h(21.0)
-                .px(6.0)
-                .radius(6.0)
-                .fill(overlay(0.05))
-                .border(1.0, overlay(0.10))
-                .center()
-                .child(text("Ctrl K").font(T_KBD).color(muted())),
-        );
-    }
-
-    /* ---------- 扫描按钮 ---------- */
-    let scan_btn = el()
-        .key("scan-btn")
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(38.0)
-        .px(14.0)
-        .radius(19.0)
-        .gap(7.0)
-        .center_y()
-        .fill(if scanning {
-            accent.alpha(0.08)
-        } else {
-            overlay(0.06)
-        })
-        .border(
-            1.0,
-            if scanning {
-                accent.alpha(0.35)
-            } else {
-                overlay(0.08)
-            },
+                .gap(1.0)
+                .child(
+                    text(current_label)
+                        .font(T_NAV)
+                        .color(foreground())
+                        .truncate(),
+                )
+                .child(text(current_sub).font(T_MICRO).color(muted()).truncate()),
         )
-        .hover_fill(if scanning {
-            accent.alpha(0.10)
-        } else {
-            overlay(0.10)
-        })
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            tx.instant();
-            s.dock.scan();
-        })
-        .child(icon(&icons::REFRESH, 15.0).color(if scanning {
-            accent_ink(accent)
-        } else {
-            text2()
-        }))
-        .child(
-            text(if scanning {
-                "扫描中…"
-            } else {
-                "扫描软件"
-            })
-            .font(T_BTN)
-            .color(if scanning {
-                accent_ink(accent)
-            } else {
-                foreground()
-            }),
-        );
-
-    /* ---------- 通知按钮 ---------- */
-    let mut bell = el()
-        .key("bell-btn")
-        .role("button")
-        .label("更新通知")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .size(38.0, 38.0)
-        .radius(19.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
-        .center()
-        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-            s.settings_open = false;
-            if s.dock.updates_count() > 0 {
-                s.dock.open_drawer();
-            } else if s.dock.updates_checking {
-                s.dock
-                    .push_toast(ToastKind::Info, ToastIcon::Refresh, "正在检查更新，请稍候…");
-            } else if s.dock.updates_checked_at.is_none() || s.dock.updates_error.is_some() {
-                s.dock.open_drawer();
-                s.dock.check_updates();
-            } else {
-                s.dock
-                    .push_toast(ToastKind::Info, ToastIcon::Info, "所有软件都是最新版本");
-            }
-        })
-        .child(icon(&icons::BELL, 17.0).color(text2()));
-    if updates > 0 {
-        bell = bell.child(el().size(7.0, 7.0).radius(3.5).fill(warn()).pin(
-            None,
-            Some(9.0),
-            Some(9.0),
-            None,
-        ));
-    }
-
-    /* ---------- 主题切换 ---------- */
-    let mode = s.prefs.theme;
-    let mode_active = mode != crate::ThemeMode::System;
-    let theme_btn = el()
-        .key("theme-btn")
-        .role("button")
-        .label(format!("主题：{}，点击切换", mode.label()))
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .size(38.0, 38.0)
-        .radius(19.0)
-        .fill(if mode_active {
-            accent.alpha(0.12)
-        } else {
-            overlay(0.05)
-        })
-        .border(
-            1.0,
-            if mode_active {
-                accent.alpha(0.28)
-            } else {
-                overlay(0.08)
-            },
-        )
-        .hover_fill(overlay(0.10))
-        .center()
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            let next = s.prefs.theme.cycle();
-            s.set_theme(next, tx);
-        })
-        .child(icon(mode.icon(), 17.0).color(if mode_active {
-            accent_ink(accent)
-        } else {
-            text2()
-        }));
-
-    /* ---------- 设置按钮 ---------- */
-    let settings_open = s.settings_open;
-    let settings_btn = el()
-        .key("settings-btn")
-        .role("button")
-        .label("设置")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .size(38.0, 38.0)
-        .radius(19.0)
-        .fill(if settings_open {
-            accent.alpha(0.12)
-        } else {
-            overlay(0.05)
-        })
-        .border(
-            1.0,
-            if settings_open {
-                accent.alpha(0.28)
-            } else {
-                overlay(0.08)
-            },
-        )
-        .hover_fill(overlay(0.10))
-        .center()
-        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-            s.console.picker_open = false;
-            s.settings_open = !s.settings_open;
-            if s.settings_open {
-                s.dock.close_drawer();
-            }
-        })
-        .child(icon(&icons::GEAR, 17.0).color(if settings_open {
-            accent_ink(accent)
-        } else {
-            text2()
-        }));
-
-    let avatar = el()
-        .size(36.0, 36.0)
-        .radius(18.0)
-        .fill(accent)
-        .linear_gradient(2.3, [(0.0, accent), (1.0, accent2)])
-        .center()
-        .child(text("W").font(T_AVATAR).color(ink()));
+        .child(icon(&icons::CHEVRON_DOWN, 14.0).color(muted()));
 
     row()
         .key("topbar")
         .w_full()
-        .h(66.0)
-        .px(22.0)
-        .gap(24.0)
+        .h(56.0)
+        .px(18.0)
+        .gap(14.0)
         .items_center()
-        .fill(topbar_bg())
+        .fill(topbar_bg().alpha(0.86))
         .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08))
-        .child(brand)
-        .child(nav)
+        .child(page_switch)
         .child(spacer())
+}
+
+pub fn nav_menu_backdrop() -> El {
+    el().key("nav-menu-backdrop")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::TRANSPARENT)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.nav_menu_open = false;
+        })
+}
+
+fn nav_menu_item(
+    key: String,
+    ic: &'static Icon,
+    title: String,
+    subtitle: Option<String>,
+    selected: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let accent = crate::theme::accent();
+    let mut body = col().grow(1.0).min_w(0.0).gap(1.0).child(
+        text(title.clone())
+            .font(T_NAV)
+            .color(foreground())
+            .truncate(),
+    );
+    if let Some(subtitle) = subtitle {
+        body = body.child(
+            text(subtitle)
+                .font(T_MICRO)
+                .color(muted())
+                .truncate(),
+        );
+    }
+    let mut item = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(48.0)
+        .px(8.0)
+        .gap(10.0)
+        .items_center()
+        .radius(9.0)
+        .fill(if selected {
+            accent.alpha(0.09)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(overlay(0.055))
+        .on_press(on_press)
+        .child(
+            el().size(30.0, 30.0)
+                .radius(8.0)
+                .fill(if selected {
+                    accent.alpha(0.15)
+                } else {
+                    overlay(0.045)
+                })
+                .center()
+                .child(icon(ic, 15.0).color(if selected {
+                    accent_ink(accent)
+                } else {
+                    text2()
+                })),
+        )
+        .child(body);
+    if selected {
+        item = item.child(icon(&icons::CHECK, 14.0).color(accent_ink(accent)));
+    }
+    item
+}
+
+pub fn nav_menu(s: &AppState) -> El {
+    let mut list = col().w_full().gap(2.0);
+    for entry in s.pages() {
+        let selected = s.is_page_active(&entry);
+        let ic = plugin_icon(&entry.icon);
+        let callback_entry = entry.clone();
+        list = list.child(nav_menu_item(
+            format!("nav-menu-{}", entry.id),
+            ic,
+            entry.title.clone(),
+            Some(entry.subtitle.clone()),
+            selected,
+            move |s: &mut AppState, _tx: &mut Tx| {
+                s.open_page_entry(&callback_entry);
+            },
+        ));
+    }
+    list = list
+        .child(el().w_full().h(1.0).my(4.0).fill(overlay(0.08)))
+        .child(nav_menu_item(
+            "nav-menu-settings".into(),
+            &icons::GEAR,
+            "设置".into(),
+            Some("外观、更新与插件".into()),
+            s.settings_open,
+            |s: &mut AppState, _tx: &mut Tx| {
+                s.nav_menu_open = false;
+                s.console.picker_open = false;
+                s.dock.close_drawer();
+                s.settings_open = true;
+            },
+        ));
+
+    col()
+        .key("nav-menu")
+        .role("dialog")
+        .label("切换页面")
+        .pin(Some(18.0), Some(64.0), None, None)
+        .w(272.0)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(14.0)
+        .fill(modal_bg())
+        .border(1.0, overlay(0.12))
+        .shadow(18.0, 48.0, black(if is_dark() { 0.50 } else { 0.18 }))
         .child(
             row()
-                .gap(9.0)
+                .w_full()
+                .h(28.0)
+                .px(8.0)
                 .items_center()
-                .child(search_row)
-                .child(scan_btn)
-                .child(bell)
-                .child(theme_btn)
-                .child(settings_btn)
-                .child(avatar),
+                .justify_between()
+                .child(text("全局页面").font(T_SIDE_LABEL).color(muted()))
+                .child(text("Esc").font(T_KBD).color(muted())),
         )
+        .child(list)
 }

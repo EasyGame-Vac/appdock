@@ -100,6 +100,7 @@ line_icon!(
     r##"<path d="M19 12H5M11 6l-6 6 6 6"/>"##
 );
 line_icon!(PLUS, "plus", r##"<path d="M12 5v14M5 12h14"/>"##);
+line_icon!(CHEVRON_DOWN, "chevron-down", r##"<path d="m6 9 6 6 6-6"/>"##);
 line_icon!(
     CONSOLE,
     "console",

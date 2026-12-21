@@ -54,9 +54,9 @@ fn icon_action(
 ) -> El {
     let base = el().key(key)
         .size(28.0, 28.0)
-        .radius(14.0)
-        .fill(overlay(0.045))
-        .border(1.0, overlay(0.07))
+        .radius(8.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
         .center();
     if enabled {
         base.role("button")
@@ -76,9 +76,9 @@ fn icon_action(
 fn refresh_button(key: String, label: String, loading: bool) -> El {
     let base = el().key(key)
         .size(28.0, 28.0)
-        .radius(14.0)
-        .fill(overlay(0.045))
-        .border(1.0, overlay(0.07))
+        .radius(8.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
         .center()
         .child(icon(&icons::REFRESH, 13.0).color(if loading { muted() } else { text2() }));
     if loading {
@@ -103,7 +103,7 @@ fn primary_action(s: &AppState, project: &DevProject, accent: Color) -> El {
             .h(28.0)
             .min_w(78.0)
             .px(9.0)
-            .radius(14.0)
+            .radius(8.0)
             .gap(5.0)
             .center()
             .fill(warn_a(0.10))
@@ -122,7 +122,7 @@ fn primary_action(s: &AppState, project: &DevProject, accent: Color) -> El {
             .h(28.0)
             .min_w(66.0)
             .px(10.0)
-            .radius(14.0)
+            .radius(8.0)
             .gap(5.0)
             .center()
             .fill(danger_a(0.10))
@@ -143,12 +143,12 @@ fn primary_action(s: &AppState, project: &DevProject, accent: Color) -> El {
             .h(28.0)
             .min_w(66.0)
             .px(10.0)
-            .radius(14.0)
+            .radius(8.0)
             .gap(5.0)
             .center()
-            .fill(accent.alpha(0.14))
-            .border(1.0, accent.alpha(0.34))
-            .hover_fill(accent.alpha(0.24))
+            .fill(accent.alpha(0.12))
+            .border(1.0, accent.alpha(0.28))
+            .hover_fill(accent.alpha(0.20))
             .press_scale(0.96)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.devctl_start(&start_name))
             .child(icon(&icons::PLAY, 11.0).color(accent_ink(accent)))
@@ -157,7 +157,7 @@ fn primary_action(s: &AppState, project: &DevProject, accent: Color) -> El {
 }
 
 fn project_row(s: &AppState, project: &DevProject) -> El {
-    let accent = hex(0x5be39b);
+    let accent = crate::theme::accent();
     let pending = s.devctl.pending.contains_key(&project.name);
     let (status_text, status_color) = status_info(s, project);
     let mut meta = if let Some(port) = project.port {
@@ -189,9 +189,9 @@ fn project_row(s: &AppState, project: &DevProject) -> El {
         .px(10.0)
         .gap(7.0)
         .items_center()
-        .radius(12.0)
-        .fill(overlay(0.03))
-        .border(1.0, overlay(0.06))
+        .radius(10.0)
+        .fill(overlay(0.025))
+        .border(1.0, overlay(0.05))
         .child(
             col()
                 .grow(1.0)
@@ -286,7 +286,8 @@ pub fn render(s: &AppState) -> El {
             col()
                 .key("devctl-loading")
                 .w_full()
-                .h_full()
+                .grow(1.0)
+                .min_h(0.0)
                 .items_center()
                 .justify_center()
                 .gap(8.0)
@@ -300,23 +301,29 @@ pub fn render(s: &AppState) -> El {
             col()
                 .key("devctl-error")
                 .w_full()
-                .h_full()
+                .grow(1.0)
+                .min_h(0.0)
                 .items_center()
                 .justify_center()
-                .gap(7.0)
-                .child(icon(&icons::SHIELD, 24.0).color(danger_soft()))
+                .gap(4.0)
                 .child(
-                    text("无法读取本地项目")
-                        .font(T_EMPTY_TITLE)
-                        .color(foreground()),
+                    row()
+                        .gap(5.0)
+                        .items_center()
+                        .child(icon(&icons::SHIELD, 15.0).color(danger_soft()))
+                        .child(
+                            text("无法读取本地项目")
+                                .font(rune::tok::TextStyle::new(13.0, 700.0))
+                                .color(foreground()),
+                        ),
                 )
                 .child(
                     text(err.clone())
-                        .font(T_SMALL)
+                        .font(T_MICRO)
                         .color(text2())
                         .align(Align::Center)
                         .wrap()
-                        .max_lines(4)
+                        .max_lines(3)
                         .max_w(390.0),
                 )
                 .child(
@@ -326,7 +333,7 @@ pub fn render(s: &AppState) -> El {
                         .align(Align::Center)
                         .wrap()
                         .max_lines(2)
-                        .max_w(370.0),
+                        .max_w(360.0),
                 )
                 .child(
                     el().key("devctl-retry")
@@ -335,17 +342,17 @@ pub fn render(s: &AppState) -> El {
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(32.0)
-                        .px(13.0)
-                        .radius(16.0)
-                        .gap(6.0)
+                        .h(26.0)
+                        .px(10.0)
+                        .radius(7.0)
+                        .gap(5.0)
                         .center()
-                        .fill(overlay(0.06))
-                        .border(1.0, overlay(0.09))
-                        .hover_fill(overlay(0.10))
+                        .fill(overlay(0.04))
+                        .border(1.0, overlay(0.07))
+                        .hover_fill(overlay(0.08))
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.devctl_refresh())
-                        .child(icon(&icons::REFRESH, 13.0).color(text2()))
-                        .child(text("重新读取").font(T_BTN).color(foreground())),
+                        .child(icon(&icons::REFRESH, 11.0).color(text2()))
+                        .child(text("重新读取").font(T_MICRO).color(foreground())),
                 )
         } else {
             col()
@@ -354,20 +361,20 @@ pub fn render(s: &AppState) -> El {
                 .h_full()
                 .items_center()
                 .justify_center()
-                .gap(8.0)
-                .child(icon(&icons::TERMINAL, 24.0).color(muted()))
+                .gap(4.0)
+                .child(icon(&icons::TERMINAL, 20.0).color(muted()))
                 .child(
                     text("还没有登记项目")
-                        .font(T_EMPTY_TITLE)
+                        .font(rune::tok::TextStyle::new(14.0, 700.0))
                         .color(foreground()),
                 )
                 .child(
                     text("在项目目录执行 devctl up 登记并启动项目，或用 devctl add 添加后点击刷新。")
-                        .font(T_SMALL)
+                        .font(T_MICRO)
                         .color(muted())
                         .align(Align::Center)
                         .wrap()
-                        .max_w(330.0),
+                        .max_w(320.0),
                 )
                 .child(
                     el().key("devctl-empty-refresh")
@@ -376,17 +383,17 @@ pub fn render(s: &AppState) -> El {
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(32.0)
-                        .px(13.0)
-                        .radius(16.0)
-                        .gap(6.0)
+                        .h(28.0)
+                        .px(11.0)
+                        .radius(8.0)
+                        .gap(5.0)
                         .center()
-                        .fill(overlay(0.06))
-                        .border(1.0, overlay(0.09))
-                        .hover_fill(overlay(0.10))
+                        .fill(overlay(0.04))
+                        .border(1.0, overlay(0.07))
+                        .hover_fill(overlay(0.08))
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.devctl_refresh())
-                        .child(icon(&icons::REFRESH, 13.0).color(text2()))
-                        .child(text("刷新").font(T_BTN).color(foreground())),
+                        .child(icon(&icons::REFRESH, 12.0).color(text2()))
+                        .child(text("刷新").font(T_MICRO).color(foreground())),
                 )
         }
     } else {
@@ -405,7 +412,7 @@ pub fn render(s: &AppState) -> El {
         let mut root = col()
             .key("devctl-projects")
             .w_full()
-            .h_full()
+            .grow(1.0)
             .min_h(0.0)
             .gap(6.0);
         if let Some(err) = &dev.error {
@@ -440,7 +447,7 @@ pub fn render(s: &AppState) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .gap(8.0)
+        .gap(6.0)
         .child(header)
         .child(body)
 }

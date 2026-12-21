@@ -1,8 +1,10 @@
 //! 插件组件通用渲染器：把插件返回的声明式 UI 树渲染为 AppDock 原生 Rune 组件。
 
-use appdock_core::plugins::{PluginAlign, PluginLayout, PluginTextSize, PluginTone, PluginUiNode};
+use appdock_core::plugins::{
+    PluginAlign, PluginLayout, PluginSurface, PluginTextSize, PluginTone, PluginUiNode,
+};
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, Color, Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text};
 use serde_json::Value;
 
 use crate::AppState;
@@ -10,10 +12,50 @@ use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
 
-const PLUGIN_ACCENT: u32 = 0x62c8ff;
+fn plugin_accent() -> Color {
+    crate::theme::accent()
+}
+
+/// 声明式 UI 的宿主实例：控制台小组件或顶级插件页面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginTarget {
+    Widget(u64),
+    Page { plugin_id: String, page_id: String },
+}
+
+impl PluginTarget {
+    fn node_key(&self, path: &str) -> String {
+        match self {
+            PluginTarget::Widget(item_id) => format!("plugin-node-{item_id}-{path}"),
+            PluginTarget::Page { plugin_id, page_id } => {
+                format!("plugin-page-node-{plugin_id}-{page_id}-{path}")
+            }
+        }
+    }
+}
 
 struct RenderCtx {
-    item_id: u64,
+    target: PluginTarget,
+    /// 当前实例有 action 正在执行：按钮统一置灰且不响应点击，避免点击被静默丢弃。
+    pending: bool,
+}
+
+fn input_edit_for<'a>(s: &'a mut AppState, target: &PluginTarget, key: &str) -> &'a mut TextEdit {
+    match target {
+        PluginTarget::Widget(item_id) => s.plugins.input_edit_mut(*item_id, key),
+        PluginTarget::Page { plugin_id, page_id } => {
+            s.plugins.page_input_edit_mut(plugin_id, page_id, key)
+        }
+    }
+}
+
+fn dispatch_action(s: &mut AppState, target: &PluginTarget, action: String, args: Value) {
+    match target {
+        PluginTarget::Widget(item_id) => s.plugin_widget_action(*item_id, action, args),
+        PluginTarget::Page { plugin_id, page_id } => {
+            s.plugin_page_action(plugin_id, page_id, action, args)
+        }
+    }
 }
 
 fn tone_color(tone: PluginTone, accent: Color) -> Color {
@@ -24,30 +66,33 @@ fn tone_color(tone: PluginTone, accent: Color) -> Color {
         PluginTone::Warn => warn_soft(),
         PluginTone::Danger => danger_soft(),
         PluginTone::Accent => accent_ink(accent),
+        PluginTone::Header => crate::theme::header_text(),
+        PluginTone::HeaderMuted => crate::theme::header_muted(),
     }
 }
 
 fn tone_surface(tone: PluginTone, accent: Color) -> (Color, Color) {
     match tone {
-        PluginTone::Default => (overlay(0.06), overlay(0.10)),
-        PluginTone::Muted => (overlay(0.04), overlay(0.07)),
-        PluginTone::Ok => (ok_a(0.12), ok_a(0.28)),
-        PluginTone::Warn => (warn_a(0.12), warn_a(0.28)),
-        PluginTone::Danger => (danger_a(0.12), danger_a(0.28)),
-        PluginTone::Accent => (accent.alpha(0.14), accent.alpha(0.32)),
+        PluginTone::Default => (overlay(0.05), overlay(0.08)),
+        PluginTone::Muted => (overlay(0.035), overlay(0.06)),
+        PluginTone::Ok => (ok_a(0.10), ok_a(0.22)),
+        PluginTone::Warn => (warn_a(0.10), warn_a(0.22)),
+        PluginTone::Danger => (danger_a(0.10), danger_a(0.22)),
+        PluginTone::Accent => (accent.alpha(0.12), accent.alpha(0.22)),
+        PluginTone::Header | PluginTone::HeaderMuted => (white(0.10), white(0.20)),
     }
 }
 
 fn style_for_size(size: PluginTextSize) -> TextStyle {
     match size {
-        PluginTextSize::Body => TextStyle::new(12.5, 500.0).lh(19.0),
+        PluginTextSize::Body => TextStyle::new(13.0, 500.0).lh(19.0),
         PluginTextSize::Small => T_SMALL,
         PluginTextSize::Micro => T_MICRO,
-        PluginTextSize::Title => TextStyle::new(16.0, 700.0),
+        PluginTextSize::Title => TextStyle::new(17.0, 700.0),
     }
 }
 
-fn plugin_icon(name: &str) -> &'static Icon {
+pub(crate) fn plugin_icon(name: &str) -> &'static Icon {
     match name {
         "terminal" => &icons::TERMINAL,
         "folder" => &icons::FOLDER,
@@ -97,7 +142,7 @@ fn apply_align_col(base: El, align: PluginAlign) -> El {
         PluginAlign::Start => base.items_start(),
         PluginAlign::Center => base.items_center(),
         PluginAlign::End => base.items_end(),
-        PluginAlign::Stretch => base,
+        PluginAlign::Stretch => base.items_stretch(),
     }
 }
 
@@ -111,23 +156,24 @@ fn apply_justify(base: El, justify: PluginAlign) -> El {
 
 fn apply_row_align(base: El, align: PluginAlign) -> El {
     match align {
-        PluginAlign::Start | PluginAlign::Stretch => base.items_start(),
+        PluginAlign::Start => base.items_start(),
         PluginAlign::Center => base.items_center(),
         PluginAlign::End => base.items_end(),
+        PluginAlign::Stretch => base.items_stretch(),
     }
 }
 
 fn render_layout(
+    s: &AppState,
     ctx: &RenderCtx,
     is_row: bool,
     layout: &PluginLayout,
     path: &str,
     depth: usize,
 ) -> El {
-    let accent = hex(PLUGIN_ACCENT);
     let mut node = if is_row {
         let base = row()
-            .key(format!("plugin-node-{}-{path}", ctx.item_id))
+            .key(ctx.target.node_key(path))
             .gap(layout.gap)
             .min_w(0.0);
         let base = apply_row_align(base, layout.align);
@@ -139,36 +185,68 @@ fn render_layout(
         }
     } else {
         let base = col()
-            .key(format!("plugin-node-{}-{path}", ctx.item_id))
+            .key(ctx.target.node_key(path))
             .gap(layout.gap)
             .min_w(0.0);
         let base = apply_align_col(base, layout.align);
         apply_justify(base, layout.justify)
     };
-    if is_row {
-        node = node.w_full();
+    if let Some(width) = layout.width {
+        node = node.w(width).shrink_by(0.0);
     } else {
         node = node.w_full();
     }
-    if layout.grow {
-        node = node.grow(1.0).min_h(0.0);
+    if let Some(height) = layout.height {
+        node = node.h(height);
     }
-    let _ = accent;
+    if let Some(px) = layout.pad_x {
+        node = node.px(px);
+    }
+    if let Some(py) = layout.pad_y {
+        node = node.py(py);
+    }
+    if layout.grow {
+        node = node.grow(1.0).min_w(0.0).min_h(0.0);
+    }
+    if layout.scroll {
+        node = node
+            .shrink_by(0.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            });
+    }
+    match layout.surface {
+        PluginSurface::None => {}
+        PluginSurface::Panel => {
+            node = node
+                .fill(crate::theme::panel_bg())
+                .border(1.0, overlay(0.11));
+        }
+        PluginSurface::Muted => {
+            node = node
+                .fill(crate::theme::panel_muted_bg())
+                .border(1.0, overlay(0.08));
+        }
+        PluginSurface::Header => {
+            node = node.fill(crate::theme::header_bg());
+        }
+    }
     for (index, child) in layout.children.iter().enumerate() {
         let child_path = format!("{path}-{index}");
-        node = node.child(render_node(ctx, child, &child_path, depth + 1));
+        node = node.child(render_node(s, ctx, child, &child_path, depth + 1));
     }
     node
 }
 
-fn render_node(ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> El {
-    let accent = hex(PLUGIN_ACCENT);
-    let key = format!("plugin-node-{}-{path}", ctx.item_id);
+fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> El {
+    let accent = plugin_accent();
+    let key = ctx.target.node_key(path);
     match ui {
-        PluginUiNode::Col(layout) => render_layout(ctx, false, layout, path, depth),
-        PluginUiNode::Row(layout) => render_layout(ctx, true, layout, path, depth),
+        PluginUiNode::Col(layout) => render_layout(s, ctx, false, layout, path, depth),
+        PluginUiNode::Row(layout) => render_layout(s, ctx, true, layout, path, depth),
         PluginUiNode::Spacer => spacer().key(key),
-        PluginUiNode::Divider => el().key(key).w_full().h(1.0).fill(overlay(0.09)),
+        PluginUiNode::Divider => el().key(key).w_full().h(1.0).fill(overlay(0.07)),
         PluginUiNode::Text {
             text: content,
             tone,
@@ -177,11 +255,15 @@ fn render_node(ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> 
             truncate,
             wrap,
             max_lines,
+            mono,
+            background,
         } => {
             let color = tone_color(*tone, accent);
+            let style = style_for_size(*size);
+            let style = if *mono { style.mono() } else { style };
             let mut t = text(content.clone())
                 .key(key.clone())
-                .font(style_for_size(*size))
+                .font(style)
                 .color(color);
             if *grow {
                 t = t.grow(1.0).min_w(0.0);
@@ -194,19 +276,104 @@ fn render_node(ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> 
             if let Some(lines) = max_lines {
                 t = t.max_lines(*lines as usize);
             }
+            if let Some(bg_tone) = background {
+                let bg = match bg_tone {
+                    PluginTone::Ok => ok_a(if is_dark() { 0.16 } else { 0.15 }),
+                    PluginTone::Danger => danger_a(if is_dark() { 0.16 } else { 0.12 }),
+                    PluginTone::Warn => warn_a(0.14),
+                    PluginTone::Accent => accent.alpha(0.10),
+                    PluginTone::Header | PluginTone::HeaderMuted => Color::TRANSPARENT,
+                    _ => overlay(0.04),
+                };
+                t = t
+                    .w_full()
+                    .fill(bg)
+                    .px(8.0)
+                    .py(2.0)
+                    .radius(4.0);
+            }
             t
+        }
+        PluginUiNode::Input {
+            key: input_key,
+            value,
+            placeholder,
+            label,
+            multiline,
+            submit_action,
+            submit_args,
+            grow,
+        } => {
+            let fallback = TextEdit::new(value.clone());
+            let edit = match &ctx.target {
+                PluginTarget::Widget(item_id) => s.plugins.input(*item_id, input_key),
+                PluginTarget::Page { plugin_id, page_id } => {
+                    s.plugins.page_input(plugin_id, page_id, input_key)
+                }
+            }
+            .unwrap_or(&fallback);
+            let mut field = rune::text_input(edit, TextStyle::new(12.5, 500.0).lh(19.0))
+                .key(format!("{key}-input-{input_key}"))
+                .label(if label.is_empty() {
+                    input_key.clone()
+                } else {
+                    label.clone()
+                })
+                .color(foreground())
+                .px(10.0)
+                .py(if *multiline { 8.0 } else { 0.0 })
+                .radius(8.0)
+                .fill(overlay(0.035))
+                .border(1.0, overlay(0.08))
+                .shrink_by(0.0);
+            if !placeholder.is_empty() {
+                field = field.placeholder(placeholder.clone(), muted());
+            }
+            if *multiline {
+                field = field
+                    .h(72.0)
+                    .min_h(52.0)
+                    .return_inserts_newline(true);
+            } else {
+                field = field.single_line().h(34.0);
+            }
+            if *grow {
+                field = field.grow(1.0).min_w(0.0);
+            } else {
+                field = field.w_full();
+            }
+            let edit_target = ctx.target.clone();
+            let edit_key = input_key.clone();
+            field = field.on_edit(move |s: &mut AppState| {
+                input_edit_for(s, &edit_target, &edit_key)
+            });
+            if let Some(action) = submit_action {
+                let target = ctx.target.clone();
+                let action = action.clone();
+                let args: Value = submit_args.clone();
+                field = field.on_submit(move |s: &mut AppState, _tx: &mut Tx| {
+                    dispatch_action(s, &target, action.clone(), args.clone())
+                });
+            }
+            if ctx.pending {
+                field = field.read_only(true).opacity(0.6);
+            }
+            field
         }
         PluginUiNode::Badge {
             text: content,
             tone,
             dot,
         } => {
-            let fg = tone_color(*tone, accent);
+            let fg = match tone {
+                PluginTone::Default => text2(),
+                _ => tone_color(*tone, accent),
+            };
             let (bg, border) = tone_surface(*tone, accent);
             let mut pill = el().key(key)
-                .h(22.0)
-                .px(8.0)
-                .radius(11.0)
+                .h(21.0)
+                .px(7.0)
+                .radius(6.0)
                 .fill(bg)
                 .border(1.0, border);
             if *dot {
@@ -242,8 +409,51 @@ fn render_node(ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> 
                 .fill(overlay(0.10))
                 .child(fill)
         }
+        PluginUiNode::Checkbox {
+            key: checkbox_key,
+            checked,
+            label,
+            action,
+            args,
+            disabled,
+        } => {
+            let mut box_el = el().key(format!("{key}-checkbox-{checkbox_key}"))
+                .size(18.0, 18.0)
+                .radius(5.0)
+                .center()
+                .fill(if *checked { accent } else { overlay(0.03) })
+                .border(
+                    1.0,
+                    if *checked {
+                        accent
+                    } else {
+                        overlay(0.14)
+                    },
+                );
+            if *checked {
+                box_el = box_el.child(icon(&icons::CHECK, 12.0).color(Color::WHITE));
+            }
+            if !*disabled && !ctx.pending {
+                let target = ctx.target.clone();
+                let action = action.clone();
+                let args: Value = args.clone();
+                box_el = box_el
+                    .role("checkbox")
+                    .label(label.clone())
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(overlay(0.06))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        dispatch_action(s, &target, action.clone(), args.clone())
+                    });
+            } else {
+                box_el = box_el.opacity(0.45);
+            }
+            box_el
+        }
         PluginUiNode::Button {
-            key: plugin_key,
+            key: _,
             label,
             icon: icon_name,
             tone,
@@ -251,35 +461,55 @@ fn render_node(ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> 
             action,
             args,
             grow,
+            primary,
+            align_start,
         } => {
-            let fg = match tone {
-                PluginTone::Default => foreground(),
-                _ => tone_color(*tone, accent),
+            let solid = match tone {
+                PluginTone::Ok => ok(),
+                PluginTone::Warn => warn(),
+                PluginTone::Danger => danger(),
+                _ => accent,
             };
-            let (bg, border) = tone_surface(*tone, accent);
-            let hover_bg = match tone {
-                PluginTone::Danger => danger_a(0.20),
-                PluginTone::Ok => ok_a(0.20),
-                PluginTone::Warn => warn_a(0.20),
-                PluginTone::Accent => accent.alpha(0.24),
-                PluginTone::Default => overlay(0.10),
-                PluginTone::Muted => overlay(0.08),
+            let (fg, bg, border, hover_bg) = if *primary {
+                (Color::WHITE, solid, solid, solid)
+            } else {
+                let (bg, border) = tone_surface(*tone, accent);
+                let fg = match tone {
+                    PluginTone::Default => foreground(),
+                    PluginTone::Muted => text2(),
+                    _ => tone_color(*tone, accent),
+                };
+                let hover = match tone {
+                    PluginTone::Danger => danger_a(0.16),
+                    PluginTone::Ok => ok_a(0.16),
+                    PluginTone::Warn => warn_a(0.16),
+                    PluginTone::Accent => accent.alpha(0.18),
+                    PluginTone::Default => overlay(0.08),
+                    PluginTone::Muted => overlay(0.06),
+                    PluginTone::Header | PluginTone::HeaderMuted => white(0.16),
+                };
+                (fg, bg, border, hover)
             };
-            let mut btn = el().key(format!("{key}-btn-{plugin_key}"))
-                .h(32.0)
-                .px(12.0)
-                .radius(16.0)
+            let mut btn = el().key(format!("{key}-btn"))
+                .h(30.0)
+                .px(11.0)
+                .radius(8.0)
                 .gap(6.0)
                 .center_y()
                 .fill(bg)
                 .border(1.0, border);
             if *grow {
-                btn = btn.grow(1.0).justify_center();
+                btn = btn.grow(1.0);
+                if *align_start {
+                    btn = btn.justify_start();
+                } else {
+                    btn = btn.justify_center();
+                }
             } else {
                 btn = btn.center();
             }
-            if !*disabled {
-                let item_id = ctx.item_id;
+            if !*disabled && !ctx.pending {
+                let target = ctx.target.clone();
                 let action = action.clone();
                 let args: Value = args.clone();
                 btn = btn
@@ -288,11 +518,15 @@ fn render_node(ctx: &RenderCtx, ui: &PluginUiNode, path: &str, depth: usize) -> 
                     .focusable(true)
                     .press_on_return()
                     .cursor(Cursor::Pointer)
-                    .hover_fill(hover_bg)
-                    .press_scale(0.97)
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.plugin_widget_action(item_id, action.clone(), args.clone())
-                    });
+                    .press_scale(0.98);
+                if *primary {
+                    btn = btn.hover_brightness(1.07);
+                } else {
+                    btn = btn.hover_fill(hover_bg);
+                }
+                btn = btn.on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    dispatch_action(s, &target, action.clone(), args.clone())
+                });
             } else {
                 btn = btn.opacity(0.45);
             }
@@ -418,6 +652,20 @@ fn loading_card(item_id: u64, label: &str) -> El {
         .child(text(label.to_string()).font(T_SMALL).color(muted()))
 }
 
+/// 将插件返回的声明式 UI 树渲染为原生 Rune 组件（组件与页面共用）。
+pub(crate) fn render_tree(
+    s: &AppState,
+    target: &PluginTarget,
+    pending: bool,
+    ui: &PluginUiNode,
+) -> El {
+    let ctx = RenderCtx {
+        target: target.clone(),
+        pending,
+    };
+    render_node(s, &ctx, ui, "root", 0)
+}
+
 pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> El {
     if let Some(reason) = s.plugins.widget_blocked_reason(plugin_id, widget_id) {
         return plugin_error_card(
@@ -455,8 +703,12 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
         );
     };
 
-    let ctx = RenderCtx { item_id };
-    let ui_el = render_node(&ctx, ui, "root", 0);
+    let ui_el = render_tree(
+        s,
+        &PluginTarget::Widget(item_id),
+        render.pending_action.is_some(),
+        ui,
+    );
     let mut root = col()
         .key(format!("plugin-widget-{item_id}"))
         .w_full()
@@ -473,13 +725,13 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
                 .gap(6.0)
                 .items_center()
                 .radius(8.0)
-                .fill(hex(PLUGIN_ACCENT).alpha(0.10))
-                .border(1.0, hex(PLUGIN_ACCENT).alpha(0.24))
-                .child(icon(&icons::REFRESH, 12.0).color(accent_ink(hex(PLUGIN_ACCENT))))
+                .fill(plugin_accent().alpha(0.10))
+                .border(1.0, plugin_accent().alpha(0.24))
+                .child(icon(&icons::REFRESH, 12.0).color(accent_ink(plugin_accent())))
                 .child(
                     text(format!("正在执行 {action}…"))
                         .font(T_MICRO)
-                        .color(accent_ink(hex(PLUGIN_ACCENT)))
+                        .color(accent_ink(plugin_accent()))
                         .truncate(),
                 ),
         );

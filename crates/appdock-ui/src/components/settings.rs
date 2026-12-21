@@ -7,11 +7,11 @@ use crate::AppState;
 use crate::ThemeMode;
 use crate::plugin_market::MarketTab;
 use crate::update;
-use crate::components::common::{accent_ink, selected_accent};
+use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
 
-const SETTINGS_W: f32 = 468.0;
+const SETTINGS_W: f32 = 460.0;
 
 pub fn settings_backdrop() -> El {
     el().key("settings-backdrop")
@@ -22,31 +22,31 @@ pub fn settings_backdrop() -> El {
 
 fn section_label(label: &'static str) -> El {
     text(label)
-        .font(T_SIDE_LABEL)
+        .font(rune::tok::TextStyle::new(11.0, 700.0).tracking(1.2))
         .color(muted())
-        .px(4.0)
-        .pt(4.0)
+        .px(2.0)
+        .pt(2.0)
 }
 
 fn toggle_switch(on: bool, accent: Color) -> El {
     let mut track = el()
-        .w(44.0)
-        .h(24.0)
-        .radius(12.0)
-        .padding(3.0)
+        .w(40.0)
+        .h(22.0)
+        .radius(11.0)
+        .padding(2.5)
         .items_center()
-        .fill(if on { accent } else { overlay(0.24) })
-        .border(1.0, if on { accent } else { overlay(0.12) });
+        .fill(if on { accent } else { overlay(0.18) })
+        .border(1.0, if on { accent } else { overlay(0.10) });
     track = if on {
         track.justify_end()
     } else {
         track.justify_start()
     };
     track.child(
-        el().size(18.0, 18.0)
-            .radius(9.0)
+        el().size(17.0, 17.0)
+            .radius(8.5)
             .fill(white(0.98))
-            .shadow(2.0, 6.0, black(0.30)),
+            .shadow(2.0, 5.0, black(0.24)),
     )
 }
 
@@ -65,11 +65,11 @@ fn toggle_row(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .padding(12.0)
-        .radius(14.0)
-        .fill(overlay(0.04))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.07))
+        .px(12.0)
+        .py(11.0)
+        .radius(10.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(overlay(0.04))
         .on_press(move |s: &mut AppState, _tx: &mut Tx| action(s))
         .child(
             row()
@@ -81,8 +81,18 @@ fn toggle_row(
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(3.0)
-                        .child(text(title).font(T_SIDE_ITEM).color(foreground()))
-                        .child(text(desc).font(T_SMALL).color(muted()).wrap().max_lines(2)),
+                        .child(
+                            text(title)
+                                .font(rune::tok::TextStyle::new(12.5, 650.0))
+                                .color(foreground()),
+                        )
+                        .child(
+                            text(desc)
+                                .font(T_SMALL)
+                                .color(muted())
+                                .wrap()
+                                .max_lines(2),
+                        ),
                 )
                 .child(toggle_switch(on, accent)),
         )
@@ -91,13 +101,14 @@ fn toggle_row(
 fn surface_button(key: &'static str, label: &'static str, enabled: bool) -> El {
     let mut b = el()
         .key(key)
-        .h(38.0)
+        .h(36.0)
         .px(14.0)
-        .radius(19.0)
+        .min_w(124.0)
+        .radius(9.0)
         .gap(6.0)
-        .center_y()
-        .fill(overlay(0.06))
-        .border(1.0, overlay(0.09))
+        .center()
+        .fill(overlay(0.045))
+        .border(1.0, overlay(0.075))
         .child(
             text(label)
                 .font(T_BTN)
@@ -110,7 +121,7 @@ fn surface_button(key: &'static str, label: &'static str, enabled: bool) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .hover_fill(overlay(0.11));
+            .hover_fill(overlay(0.08));
     } else {
         b = b.opacity(0.55);
     }
@@ -119,12 +130,12 @@ fn surface_button(key: &'static str, label: &'static str, enabled: bool) -> El {
 
 fn stat_chip(label: String) -> El {
     el().h(24.0)
-        .px(9.0)
-        .radius(12.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
+        .px(8.0)
+        .radius(6.0)
+        .fill(overlay(0.045))
+        .border(1.0, overlay(0.07))
         .center()
-        .child(text(label).font(T_BADGE).color(muted()))
+        .child(text(label).font(T_BADGE).color(text2()))
 }
 
 fn app_update_section(s: &AppState, accent: Color) -> El {
@@ -175,9 +186,9 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
                 .w_full()
                 .padding(14.0)
                 .gap(10.0)
-                .radius(16.0)
-                .fill(overlay(0.04))
-                .border(1.0, overlay(0.08))
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
                 .child(
                     row()
                         .w_full()
@@ -215,26 +226,27 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
 
 fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: bool, danger: bool) -> El {
     let label: String = label.into();
+    let accent = crate::theme::accent();
     let base = el().key(key.into())
         .h(28.0)
         .px(9.0)
-        .radius(14.0)
+        .radius(8.0)
         .center()
         .fill(if danger {
             danger_a(0.10)
         } else if primary {
-            hex(0x8f86ff)
+            accent
         } else {
-            overlay(0.05)
+            overlay(0.045)
         })
         .border(
             1.0,
             if danger {
-                danger_a(0.28)
+                danger_a(0.26)
             } else if primary {
-                hex(0x8f86ff)
+                accent
             } else {
-                overlay(0.08)
+                overlay(0.075)
             },
         )
         .child(
@@ -248,12 +260,17 @@ fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: 
                     foreground()
                 }),
         );
-    base.role("button")
+    let base = base
+        .role("button")
         .label(label)
         .focusable(true)
         .press_on_return()
-        .cursor(Cursor::Pointer)
-        .hover_fill(overlay(0.10))
+        .cursor(Cursor::Pointer);
+    if primary {
+        base.hover_brightness(1.05)
+    } else {
+        base.hover_fill(overlay(0.08))
+    }
 }
 
 fn plugins_section(s: &AppState, accent: Color) -> El {
@@ -270,13 +287,13 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
     let mut list = col().w_full().gap(8.0);
     if s.plugins.plugins.is_empty() {
         list = list.child(
-            col()
+            row()
                 .w_full()
                 .padding(14.0)
                 .gap(4.0)
-                .radius(14.0)
-                .fill(overlay(0.035))
-                .border(1.0, overlay(0.07))
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
                 .child(
                     text("还没有安装插件")
                         .font(T_SIDE_ITEM)
@@ -310,6 +327,16 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                     }
                 })
                 .unwrap_or_default();
+            let features = info.manifest.as_ref().map(|m| {
+                let mut parts = Vec::new();
+                for p in &m.pages {
+                    parts.push(format!("页面：{}", p.title));
+                }
+                for w in &m.widgets {
+                    parts.push(format!("组件：{}", w.title));
+                }
+                parts.join(" · ")
+            });
             let source_label = id
                 .as_deref()
                 .and_then(|pid| s.plugins.source_for(pid))
@@ -354,11 +381,22 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                             .max_lines(2),
                     );
                 }
+                if let Some(features) = features.as_deref()
+                    && !features.is_empty()
+                {
+                    col_info = col_info.child(
+                        text(features.to_string())
+                            .font(T_MICRO)
+                            .color(text2())
+                            .wrap()
+                            .max_lines(2),
+                    );
+                }
                 if let Some(src) = &source_label {
                     col_info = col_info.child(
                         text(format!("来源：{src}"))
                             .font(T_MICRO)
-                            .color(hex(0xc4b5fd))
+                            .color(accent_ink(accent))
                             .truncate(),
                     );
                 }
@@ -389,20 +427,20 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                     .focusable(true)
                     .press_on_return()
                     .cursor(Cursor::Pointer)
-                    .h(28.0)
-                    .px(10.0)
-                    .radius(14.0)
+                    .h(26.0)
+                    .px(9.0)
+                    .radius(7.0)
                     .center()
-                    .fill(if on { accent.alpha(0.14) } else { overlay(0.06) })
+                    .fill(if on { accent.alpha(0.12) } else { overlay(0.045) })
                     .border(
                         1.0,
                         if on {
-                            accent.alpha(0.32)
+                            accent.alpha(0.26)
                         } else {
-                            overlay(0.09)
+                            overlay(0.075)
                         },
                     )
-                    .hover_fill(overlay(0.10))
+                    .hover_fill(overlay(0.08))
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         s.plugin_set_enabled(&id_clone, !on)
                     })
@@ -476,16 +514,16 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                 .padding(12.0)
                 .gap(10.0)
                 .items_start()
-                .radius(14.0)
-                .fill(overlay(0.04))
-                .border(1.0, overlay(0.08))
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
                 .child(
                     el().size(32.0, 32.0)
-                        .radius(10.0)
-                        .fill(hex(0x8f86ff).alpha(0.14))
-                        .border(1.0, hex(0x8f86ff).alpha(0.24))
+                        .radius(9.0)
+                        .fill(accent.alpha(0.10))
+                        .border(1.0, accent.alpha(0.18))
                         .center()
-                        .child(icon(&icons::TERMINAL, 16.0).color(hex(0xa5b4fc))),
+                        .child(icon(&icons::TERMINAL, 16.0).color(accent_ink(accent))),
                 )
                 .child(col_info)
                 .child(actions);
@@ -517,7 +555,7 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
 
 pub fn settings_panel(s: &AppState) -> El {
     let dock = &s.dock;
-    let (accent, _) = selected_accent(s);
+    let accent = crate::theme::accent();
     let accent_fg = accent_ink(accent);
     let dark = crate::theme::is_dark();
 
@@ -529,27 +567,32 @@ pub fn settings_panel(s: &AppState) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(38.0, 38.0)
-        .radius(19.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .size(34.0, 34.0)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.09))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
-        .child(icon(&icons::CLOSE, 17.0).color(text2()));
+        .child(icon(&icons::CLOSE, 16.0).color(text2()));
 
     let header = row()
         .w_full()
-        .pt(24.0)
-        .px(24.0)
+        .pt(20.0)
+        .px(22.0)
+        .pb(6.0)
         .justify_between()
         .items_start()
         .gap(12.0)
         .child(
             col()
-                .gap(6.0)
+                .gap(4.0)
                 .child(text("SETTINGS").font(T_DRAWER_EYEBROW).color(accent_fg))
-                .child(text("设置").font(T_DRAWER_TITLE).color(foreground()))
+                .child(
+                    text("设置")
+                        .font(rune::tok::TextStyle::new(22.0, 750.0).tracking(-0.3))
+                        .color(foreground()),
+                )
                 .child(
                     text("修改后立即生效，并自动保存到本机配置")
                         .font(T_DRAWER_SUB)
@@ -566,48 +609,129 @@ pub fn settings_panel(s: &AppState) -> El {
         current.label().to_string()
     };
 
-    let mut theme_buttons = row().w_full().gap(8.0);
+    let mut theme_buttons = row()
+        .w_full()
+        .gap(3.0)
+        .padding(3.0)
+        .radius(11.0)
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.06));
     for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
         let selected = current == mode;
         let key = format!("theme-option-{}", mode.key());
-        theme_buttons = theme_buttons.child(
-            el().key(key)
+        let mut option = el().key(key)
+            .role("button")
+            .label(format!("主题：{}", mode.label()))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .h(34.0)
+            .radius(8.0)
+            .gap(6.0)
+            .items_center()
+            .justify_center()
+            .fill(if selected {
+                panel_bg()
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if selected {
+                    overlay(0.08)
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover_fill(if selected {
+                panel_bg()
+            } else {
+                overlay(0.04)
+            })
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_theme(mode, tx))
+            .child(icon(mode.icon(), 15.0).color(if selected { accent_fg } else { muted() }))
+            .child(text(mode.label()).font(T_SMALL).color(if selected {
+                foreground()
+            } else {
+                text2()
+            }));
+        if selected {
+            option = option.shadow(2.0, 6.0, black(if dark { 0.24 } else { 0.09 }));
+        }
+        theme_buttons = theme_buttons.child(option);
+    }
+
+    let current_palette = s.prefs.color_theme;
+    let mut palette_cards = row().w_full().gap(8.0).flex_wrap();
+    for theme in ColorTheme::ALL {
+        let selected = current_palette == theme;
+        let (pbg, psurface, pacc) = theme.preview(dark);
+        let mut label_row = row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
+                text(theme.label())
+                    .font(rune::tok::TextStyle::new(11.5, 650.0))
+                    .color(if selected { foreground() } else { text2() }),
+            );
+        if selected {
+            label_row = label_row.child(icon(&icons::CHECK, 12.0).color(accent_ink(accent)));
+        }
+        palette_cards = palette_cards.child(
+            col()
+                .key(format!("palette-option-{}", theme.key()))
                 .role("button")
-                .label(format!("主题：{}", mode.label()))
+                .label(format!("配色主题：{}", theme.label()))
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .grow(1.0)
-                .h(46.0)
-                .radius(13.0)
-                .gap(7.0)
+                .w(133.0)
+                .h(74.0)
+                .px(7.0)
+                .py(7.0)
+                .gap(6.0)
+                .radius(10.0)
                 .items_center()
-                .justify_center()
                 .fill(if selected {
-                    accent.alpha(0.14)
+                    accent.alpha(0.06)
                 } else {
-                    overlay(0.04)
+                    overlay(0.025)
                 })
                 .border(
                     if selected { 1.4 } else { 1.0 },
                     if selected {
-                        accent.alpha(0.48)
+                        accent.alpha(0.55)
                     } else {
-                        overlay(0.08)
+                        overlay(0.075)
                     },
                 )
                 .hover_fill(if selected {
-                    accent.alpha(0.16)
+                    accent.alpha(0.09)
                 } else {
-                    overlay(0.08)
+                    overlay(0.05)
                 })
-                .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_theme(mode, tx))
-                .child(icon(mode.icon(), 16.0).color(if selected { accent_fg } else { muted() }))
-                .child(text(mode.label()).font(T_SMALL).color(if selected {
-                    foreground()
-                } else {
-                    text2()
-                })),
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_color_theme(theme, tx))
+                .child(
+                    row()
+                        .w_full()
+                        .h(34.0)
+                        .px(7.0)
+                        .gap(5.0)
+                        .items_center()
+                        .radius(7.0)
+                        .fill(hex(pbg))
+                        .border(1.0, overlay(0.12))
+                        .child(el().size(9.0, 9.0).radius(4.5).fill(hex(psurface)))
+                        .child(el().size(9.0, 9.0).radius(4.5).fill(hex(pacc)))
+                        .child(el().size(9.0, 9.0).radius(4.5).fill(if dark {
+                            hex(0xe8edf5)
+                        } else {
+                            hex(0x1a2230)
+                        })),
+                )
+                .child(label_row),
         );
     }
 
@@ -616,11 +740,23 @@ pub fn settings_panel(s: &AppState) -> El {
         .gap(8.0)
         .child(section_label("外观主题"))
         .child(theme_buttons)
+        .child(section_label("配色主题"))
+        .child(palette_cards)
         .child(
-            text(format!("当前生效：{effective}"))
+            text(format!(
+                "配色：{} · {}",
+                current_palette.label(),
+                current_palette.desc()
+            ))
+            .font(T_MICRO)
+            .color(muted())
+            .px(2.0),
+        )
+        .child(
+            text(format!("当前生效：{effective} · {}配色", current_palette.label()))
                 .font(T_MICRO)
                 .color(muted())
-                .px(4.0),
+                .px(2.0),
         );
 
     /* ---------- 扫描与更新 ---------- */
@@ -631,30 +767,40 @@ pub fn settings_panel(s: &AppState) -> El {
         .w_full()
         .gap(8.0)
         .child(section_label("扫描与更新"))
-        .child(toggle_row(
-            "pref-auto-check-updates",
-            "自动检查更新",
-            "扫描完成后自动通过 winget 检查可用更新",
-            auto_check,
-            accent_fg,
-            |s| s.set_auto_check_updates(!s.prefs.auto_check_updates),
-        ))
-        .child(toggle_row(
-            "pref-watch-running",
-            "检测运行中的软件",
-            "每 1.5 秒枚举系统进程，在软件列表与控制台显示运行状态",
-            watch_running,
-            accent_fg,
-            |s| s.set_watch_running(!s.prefs.watch_running),
-        ))
-        .child(toggle_row(
-            "pref-show-store-apps",
-            "显示 Store / UWP 应用",
-            "在软件库中显示计算器、记事本、终端等 Store 应用",
-            show_store,
-            accent_fg,
-            |s| s.set_show_store_apps(!s.prefs.show_store_apps),
-        ));
+        .child(
+            col()
+                .w_full()
+                .py(2.0)
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
+                .child(toggle_row(
+                    "pref-auto-check-updates",
+                    "自动检查更新",
+                    "扫描完成后自动通过 winget 检查可用更新",
+                    auto_check,
+                    accent,
+                    |s| s.set_auto_check_updates(!s.prefs.auto_check_updates),
+                ))
+                .child(el().w_full().h(1.0).fill(overlay(0.055)))
+                .child(toggle_row(
+                    "pref-watch-running",
+                    "检测运行中的软件",
+                    "每 1.5 秒枚举系统进程，在软件列表与控制台显示运行状态",
+                    watch_running,
+                    accent,
+                    |s| s.set_watch_running(!s.prefs.watch_running),
+                ))
+                .child(el().w_full().h(1.0).fill(overlay(0.055)))
+                .child(toggle_row(
+                    "pref-show-store-apps",
+                    "显示 Store / UWP 应用",
+                    "在软件库中显示计算器、记事本、终端等 Store 应用",
+                    show_store,
+                    accent,
+                    |s| s.set_show_store_apps(!s.prefs.show_store_apps),
+                )),
+        );
 
     /* ---------- 立即操作 ---------- */
     let scanning = dock.scanning;
@@ -695,9 +841,9 @@ pub fn settings_panel(s: &AppState) -> El {
 
     /* ---------- AppDock 自身更新 ---------- */
     /* ---------- 插件 ---------- */
-    let plugins = plugins_section(s, accent_fg);
+    let plugins = plugins_section(s, accent);
 
-    let app_update = app_update_section(s, accent_fg);
+    let app_update = app_update_section(s, accent);
 
     /* ---------- 关于 ---------- */
     let app_count = dock.active_count();
@@ -709,8 +855,8 @@ pub fn settings_panel(s: &AppState) -> El {
     let config_dir_label = config_dir.display().to_string();
     let config_dir_for_btn = config_dir_label.clone();
     let brand_mark = el()
-        .size(42.0, 42.0)
-        .radius(12.0)
+        .size(40.0, 40.0)
+        .radius(11.0)
         .fill(hex(0x6fd3ff))
         .linear_gradient(
             2.3,
@@ -720,9 +866,8 @@ pub fn settings_panel(s: &AppState) -> El {
                 (1.0, hex(0xff86c8)),
             ],
         )
-        .shadow(5.0, 16.0, accent.alpha(0.22))
         .center()
-        .child(icon(&icons::BRAND_STAR, 30.0).color(hex(0x07101a)));
+        .child(icon(&icons::BRAND_STAR, 28.0).color(hex(0x07101a)));
 
     let github_btn = el()
         .key("settings-github")
@@ -731,13 +876,13 @@ pub fn settings_panel(s: &AppState) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(36.0)
-        .px(13.0)
-        .radius(18.0)
+        .h(34.0)
+        .px(12.0)
+        .radius(9.0)
         .center()
-        .fill(overlay(0.06))
-        .border(1.0, overlay(0.09))
-        .hover_fill(overlay(0.11))
+        .fill(overlay(0.045))
+        .border(1.0, overlay(0.075))
+        .hover_fill(overlay(0.08))
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_project_page())
         .child(text("GitHub 仓库").font(T_BTN).color(foreground()));
 
@@ -748,13 +893,13 @@ pub fn settings_panel(s: &AppState) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(36.0)
-        .px(13.0)
-        .radius(18.0)
+        .h(34.0)
+        .px(12.0)
+        .radius(9.0)
         .center()
-        .fill(overlay(0.06))
-        .border(1.0, overlay(0.09))
-        .hover_fill(overlay(0.11))
+        .fill(overlay(0.045))
+        .border(1.0, overlay(0.075))
+        .hover_fill(overlay(0.08))
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             let dir = config_dir_for_btn.clone();
             if let Err(e) = appdock_core::actions::open_folder(&dir) {
@@ -776,9 +921,9 @@ pub fn settings_panel(s: &AppState) -> El {
                 .w_full()
                 .padding(14.0)
                 .gap(10.0)
-                .radius(16.0)
-                .fill(overlay(0.04))
-                .border(1.0, overlay(0.08))
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
                 .child(
                     row()
                         .items_center()
@@ -840,10 +985,10 @@ pub fn settings_panel(s: &AppState) -> El {
         .key("settings-body")
         .w_full()
         .shrink_by(0.0)
-        .px(24.0)
-        .pt(16.0)
-        .pb(24.0)
-        .gap(16.0)
+        .px(22.0)
+        .pt(14.0)
+        .pb(22.0)
+        .gap(18.0)
         .child(appearance)
         .child(behavior)
         .child(actions)
@@ -868,21 +1013,17 @@ pub fn settings_panel(s: &AppState) -> El {
         .h_full()
         .min_h(0.0)
         .fill(drawer_bg())
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, drawer_bg()), (1.0, drawer_bg_deep())],
-        )
         .border_sides([0.0, 0.0, 0.0, 1.0], overlay(0.10))
-        .shadow(0.0, 48.0, black(0.50))
+        .shadow(0.0, 48.0, black(if dark { 0.55 } else { 0.18 }))
         .child(header)
         .child(body_scroll)
         .child(
             row()
                 .w_full()
-                .px(24.0)
+                .px(22.0)
                 .pt(12.0)
-                .pb(16.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.08))
+                .pb(14.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.06))
                 .child(
                     text("图标与背景来自本机真实图标 · 更新由 winget 执行")
                         .font(T_MICRO)

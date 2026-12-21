@@ -6,11 +6,11 @@ use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::art::art_layers;
-use crate::components::common::{accent_ink, selected_accent};
+use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
 
-const DRAWER_W: f32 = 430.0;
+const DRAWER_W: f32 = 448.0;
 
 pub fn drawer_backdrop() -> El {
     el().key("drawer-backdrop")
@@ -21,7 +21,8 @@ pub fn drawer_backdrop() -> El {
 
 pub fn drawer(s: &AppState) -> El {
     let dock = &s.dock;
-    let (accent, accent2) = selected_accent(s);
+    let accent = crate::theme::accent();
+    let accent2 = crate::theme::accent_2();
     let pending = dock.update_entries();
     let is_active = |winget_id: &str| dock.active_update.as_deref() == Some(winget_id);
     let idle = pending
@@ -38,31 +39,36 @@ pub fn drawer(s: &AppState) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(38.0, 38.0)
-        .radius(19.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .size(34.0, 34.0)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.09))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
-        .child(icon(&icons::CLOSE, 17.0).color(text2()));
+        .child(icon(&icons::CLOSE, 16.0).color(text2()));
 
     let header = row()
         .w_full()
-        .pt(24.0)
-        .px(24.0)
+        .pt(20.0)
+        .px(22.0)
+        .pb(6.0)
         .justify_between()
         .items_start()
         .gap(12.0)
         .child(
             col()
-                .gap(7.0)
+                .gap(4.0)
                 .child(
                     text("UPDATE CENTER")
                         .font(T_DRAWER_EYEBROW)
                         .color(accent_ink(accent)),
                 )
-                .child(text("更新中心").font(T_DRAWER_TITLE).color(foreground()))
+                .child(
+                    text("更新中心")
+                        .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
+                        .color(foreground()),
+                )
                 .child(
                     text(dock.updates_summary())
                         .font(T_DRAWER_SUB)
@@ -81,19 +87,17 @@ pub fn drawer(s: &AppState) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .h(40.0)
-            .px(18.0)
-            .radius(20.0)
-            .gap(7.0)
-            .center_y()
+            .h(36.0)
+            .px(12.0)
+            .radius(9.0)
+            .gap(6.0)
+            .center()
             .fill(accent)
-            .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(8.0, 24.0, accent.alpha(0.26))
-            .hover_brightness(1.07)
+            .hover_brightness(1.06)
             .press_scale(0.985)
             .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.update_all())
-            .child(icon(&icons::DOWNLOAD, 15.0).color(ink()))
-            .child(text(format!("全部更新 ({idle})")).font(T_BTN).color(ink()))
+            .child(icon(&icons::DOWNLOAD, 14.0).color(Color::WHITE))
+            .child(text(format!("全部更新 ({idle})")).font(T_BTN).color(Color::WHITE))
     } else {
         let label = if busy > 0 {
             format!("正在更新 {busy} 项…")
@@ -101,25 +105,25 @@ pub fn drawer(s: &AppState) -> El {
             "全部更新".to_string()
         };
         el().key("drawer-update-all")
-            .h(40.0)
-            .px(18.0)
-            .radius(20.0)
-            .gap(7.0)
-            .center_y()
-            .fill(overlay(0.06))
-            .border(1.0, overlay(0.08))
+            .h(36.0)
+            .px(12.0)
+            .radius(9.0)
+            .gap(6.0)
+            .center()
+            .fill(overlay(0.04))
+            .border(1.0, overlay(0.06))
             .opacity(0.55)
-            .child(icon(&icons::DOWNLOAD, 15.0).color(muted()))
+            .child(icon(&icons::DOWNLOAD, 14.0).color(muted()))
             .child(text(label).font(T_BTN).color(muted()))
     };
 
     let check_btn = if dock.updates_checking {
         el().key("drawer-check-all")
-            .h(40.0)
-            .px(16.0)
-            .radius(20.0)
+            .h(36.0)
+            .px(12.0)
+            .radius(9.0)
             .center()
-            .fill(overlay(0.04))
+            .fill(overlay(0.035))
             .border(1.0, overlay(0.06))
             .opacity(0.60)
             .child(text("检查中…").font(T_BTN).color(muted()))
@@ -130,22 +134,22 @@ pub fn drawer(s: &AppState) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .h(40.0)
-            .px(16.0)
-            .radius(20.0)
+            .h(36.0)
+            .px(12.0)
+            .radius(9.0)
             .center()
-            .fill(overlay(0.06))
-            .border(1.0, overlay(0.08))
-            .hover_fill(overlay(0.10))
+            .fill(overlay(0.04))
+            .border(1.0, overlay(0.07))
+            .hover_fill(overlay(0.08))
             .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.check_updates())
             .child(text("检查更新").font(T_BTN).color(foreground()))
     };
 
     let toolbar = row()
         .w_full()
-        .px(24.0)
-        .pt(16.0)
-        .pb(12.0)
+        .px(22.0)
+        .pt(14.0)
+        .pb(10.0)
         .gap(8.0)
         .items_center()
         .child(all_btn)
@@ -155,11 +159,11 @@ pub fn drawer(s: &AppState) -> El {
     let mut body = col()
         .w_full()
         .shrink_by(0.0)
-        .pl(24.0)
-        .pr(16.0)
+        .pl(22.0)
+        .pr(14.0)
         .pt(4.0)
-        .pb(24.0)
-        .gap(10.0);
+        .pb(22.0)
+        .gap(8.0);
 
     if pending.is_empty() && dock.updated_log.is_empty() {
         let (ic, ic_color, title, desc): (&'static rune::Icon, Color, &'static str, String) =
@@ -203,11 +207,12 @@ pub fn drawer(s: &AppState) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(
-                    el().size(64.0, 64.0)
-                        .radius(32.0)
-                        .fill(ic_color.alpha(0.12))
+                    el().size(48.0, 48.0)
+                        .radius(12.0)
+                        .fill(ic_color.alpha(0.10))
+                        .border(1.0, ic_color.alpha(0.16))
                         .center()
-                        .child(icon(ic, 28.0).color(ic_color)),
+                        .child(icon(ic, 22.0).color(ic_color)),
                 )
                 .child(text(title).font(T_EMPTY_TITLE).color(foreground()))
                 .child(
@@ -260,15 +265,15 @@ pub fn drawer(s: &AppState) -> El {
                         .gap(10.0)
                         .items_center()
                         .padding(9.0)
-                        .radius(12.0)
+                        .radius(10.0)
                         .fill(ok_a(0.05))
                         .border(1.0, ok_a(0.12))
                         .child(
                             el().size(24.0, 24.0)
-                                .radius(12.0)
-                                .fill(ok_a(0.16))
+                                .radius(7.0)
+                                .fill(ok_a(0.14))
                                 .center()
-                                .child(icon(&icons::CHECK, 13.0).color(ok_soft())),
+                                .child(icon(&icons::CHECK, 12.0).color(ok_soft())),
                         )
                         .child(
                             col()
@@ -306,10 +311,10 @@ pub fn drawer(s: &AppState) -> El {
     /* ---------- 底部说明 ---------- */
     let foot = col()
         .w_full()
-        .px(24.0)
-        .pt(14.0)
-        .pb(18.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.08))
+        .px(22.0)
+        .pt(12.0)
+        .pb(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.06))
         .child(
             text(
                 "更新由 winget 执行（winget upgrade），过程中可能弹出权限确认 · 完成后自动重新扫描",
@@ -326,12 +331,8 @@ pub fn drawer(s: &AppState) -> El {
         .h_full()
         .min_h(0.0)
         .fill(drawer_bg())
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, drawer_bg()), (1.0, drawer_bg_deep())],
-        )
-        .border_sides([0.0, 0.0, 0.0, 1.0], overlay(0.10))
-        .shadow(0.0, 48.0, black(0.55))
+        .border_sides([0.0, 0.0, 0.0, 1.0], overlay(0.08))
+        .shadow(0.0, 48.0, black(if is_dark() { 0.55 } else { 0.18 }))
         .child(header)
         .child(toolbar)
         .child(body_scroll)
@@ -353,22 +354,22 @@ fn update_item(
     let p = &art_app.art;
 
     let thumb = if let Some(pixels) = s.icon_pixels(art_app) {
-        el().size(68.0, 68.0)
-            .radius(13.0)
-            .clip_rounded(13.0)
-            .shadow(6.0, 16.0, black(0.32))
+        el().size(56.0, 56.0)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .shadow(4.0, 12.0, black(0.24))
             .pixels(&pixels)
     } else {
         let mut thumb = el()
-            .size(68.0, 68.0)
-            .radius(13.0)
-            .clip_rounded(13.0)
+            .size(56.0, 56.0)
+            .radius(12.0)
+            .clip_rounded(12.0)
             .fill(hex(p.bg2))
             .linear_gradient(
                 2.2,
                 [(0.0, hex(p.bg1)), (0.52, hex(p.bg2)), (1.0, hex(p.bg3))],
             );
-        for layer in art_layers(art_app, 68.0, false) {
+        for layer in art_layers(art_app, 56.0, false) {
             thumb = thumb.child(layer);
         }
         thumb.child(
@@ -441,11 +442,11 @@ fn update_item(
     let mut item = row()
         .key(format!("u-{id}"))
         .w_full()
-        .padding(12.0)
-        .gap(12.0)
+        .padding(11.0)
+        .gap(11.0)
         .items_center()
-        .radius(16.0)
-        .fill(overlay(0.04))
+        .radius(12.0)
+        .fill(panel_muted_bg())
         .border(
             1.0,
             if active {
@@ -453,7 +454,7 @@ fn update_item(
             } else if queued {
                 accent.alpha(0.14)
             } else {
-                overlay(0.08)
+                card_border()
             },
         )
         .child(thumb)
@@ -481,15 +482,14 @@ fn update_item(
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .h(30.0)
-                .px(13.0)
-                .radius(15.0)
+                .px(12.0)
+                .radius(8.0)
                 .fill(accent)
-                .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-                .hover_brightness(1.08)
+                .hover_brightness(1.07)
                 .press_scale(0.96)
                 .center()
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.start_update(&start_id))
-                .child(text("更新").font(T_U_BTN).color(ink())),
+                .child(text("更新").font(T_U_BTN).color(Color::WHITE)),
         );
     }
 

@@ -1043,10 +1043,14 @@ impl ConsoleState {
         widget_id: &str,
         default_w: u8,
         default_h: u8,
+        min_w: u8,
+        min_h: u8,
     ) -> u64 {
         let id = self.alloc_id();
-        let w = default_w.clamp(PLUGIN_MIN_SIZE.0, MAX_WIDGET_W);
-        let h = default_h.clamp(PLUGIN_MIN_SIZE.1, MAX_WIDGET_H);
+        let min_w = min_w.max(PLUGIN_MIN_SIZE.0);
+        let min_h = min_h.max(PLUGIN_MIN_SIZE.1);
+        let w = default_w.clamp(min_w, MAX_WIDGET_W);
+        let h = default_h.clamp(min_h, MAX_WIDGET_H);
         let item = DeskItem {
             id,
             kind: DeskItemKind::Plugin {
@@ -1834,5 +1838,56 @@ mod tests {
     fn music_track_title_uses_file_stem() {
         let track = MusicTrack::from_path(r"C:\Music\夜的第七章.mp3");
         assert_eq!(track.title, "夜的第七章");
+    }
+}
+
+#[cfg(test)]
+mod plugin_size_tests {
+    use super::*;
+
+    fn test_console_state() -> ConsoleState {
+        ConsoleState {
+            items: default_items(Some(3)),
+            next_item_id: 5,
+            picker_open: false,
+            picker_tab: PickerTab::Recommended,
+            picker_category: PickerCategory::All,
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            resize: None,
+            app_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        }
+    }
+
+    #[test]
+    fn plugin_widget_creation_respects_manifest_min_size() {
+        let mut state = test_console_state();
+        let id = state.add_plugin_widget("demo.plugin", "workbench", 2, 2, 4, 3);
+        let item = state.item(id).expect("plugin item inserted");
+        assert_eq!((item.w, item.h), (4, 3));
+        let id2 = state.add_plugin_widget("demo.plugin", "repos", 5, 5, 1, 1);
+        let item2 = state.item(id2).expect("plugin item inserted");
+        // 清单最小尺寸低于通用下限时按 PLUGIN_MIN_SIZE 兜底
+        assert_eq!((item2.w, item2.h), (5, 5));
+        let id3 = state.add_plugin_widget("demo.plugin", "small", 1, 1, 1, 1);
+        let item3 = state.item(id3).expect("plugin item inserted");
+        assert_eq!((item3.w, item3.h), PLUGIN_MIN_SIZE);
     }
 }

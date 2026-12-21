@@ -42,6 +42,15 @@ fn valid_relative_path(s: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
 }
 
+fn valid_ref(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && !s.contains("..")
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#' | '@'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubSource {
     pub owner: String,
@@ -105,7 +114,7 @@ impl GitHubSource {
             return Err(format!("GitHub 仓库名不合法：{repo}"));
         }
         if let Some(r) = &ref_
-            && (r.len() > 100 || r.contains("..") || r.contains(' ') || r.contains('\\'))
+            && !valid_ref(r)
         {
             return Err(format!("GitHub ref 不合法：{r}"));
         }
@@ -201,6 +210,9 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
         if let Some(r) = item.get("ref").and_then(Value::as_str) {
             let r = r.trim();
             if !r.is_empty() {
+                if !valid_ref(r) {
+                    return Err(format!("索引第 {pos} 项 ref 不合法：{r}"));
+                }
                 source.ref_ = Some(r.to_string());
             }
         }
@@ -504,10 +516,12 @@ fn cleanup_dir(path: &Path) {
 /// 下载 GitHub 仓库 zip，解压并安装/更新到 `plugins_dir/<plugin.id>`。
 ///
 /// 如果同名插件已存在则安全替换（先安装到临时目录，再备份旧目录、替换、清理备份）。
+/// `expected` 为安装前向用户展示并确认的清单，安装时会校验实际下载到的清单与之一致，
+/// 防止预览后仓库内容变化导致入口命令等与确认内容不符。
 pub fn install_github_plugin(
     source: &GitHubSource,
     plugins_dir: &Path,
-    expected_id: Option<&str>,
+    expected: Option<&PluginManifest>,
 ) -> Result<PluginManifest, String> {
     std::fs::create_dir_all(plugins_dir)
         .map_err(|e| format!("无法创建插件目录 {}：{e}", plugins_dir.display()))?;
@@ -554,13 +568,22 @@ pub fn install_github_plugin(
         extract_zip(&zip_path, &extract_dir)?;
         let root = find_plugin_root(&extract_dir, source)?;
         let manifest = load_manifest_from_dir(&root)?;
-        if let Some(expected) = expected_id
-            && manifest.id != expected
-        {
-            return Err(format!(
-                "仓库中的插件 id 为 {}，与预期 {} 不一致",
-                manifest.id, expected
-            ));
+        if let Some(expected) = expected {
+            if manifest.id != expected.id {
+                return Err(format!(
+                    "仓库中的插件 id 为 {}，与预期 {} 不一致",
+                    manifest.id, expected.id
+                ));
+            }
+            if !manifest.same_definition(expected) {
+                return Err(format!(
+                    "仓库中的 plugin.json 与确认预览不一致（预览 v{} / 入口 {}，实际 v{} / 入口 {}）；仓库可能已更新，请重新读取插件信息后再确认安装",
+                    expected.version,
+                    expected.entry.join(" "),
+                    manifest.version,
+                    manifest.entry.join(" ")
+                ));
+            }
         }
         let plugin_id = manifest.id.clone();
         let staging = plugins_dir.join(format!(

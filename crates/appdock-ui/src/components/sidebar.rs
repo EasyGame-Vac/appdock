@@ -1,12 +1,23 @@
 //! 左侧栏：软件分类、快捷筛选、存储占用与扫描状态。
 
 use appdock_core::{CATEGORIES, Scope, category_color};
+use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer, text};
 
 use crate::AppState;
-use crate::components::common::{accent_ink, count_badge, dot, micro, selected_accent};
+use crate::components::common::{accent_ink, dot, micro, selected_accent};
 use crate::icons;
 use crate::theme::*;
+
+fn count_pill(count: usize, fg: Color, bg: Color) -> El {
+    el().min_w(22.0)
+        .h(20.0)
+        .px(6.0)
+        .radius(6.0)
+        .fill(bg)
+        .center()
+        .child(text(count.to_string()).font(T_SIDE_COUNT).color(fg))
+}
 
 pub fn sidebar(s: &AppState) -> El {
     let dock = &s.dock;
@@ -16,13 +27,13 @@ pub fn sidebar(s: &AppState) -> El {
         text(txt)
             .font(T_SIDE_LABEL)
             .color(muted())
-            .px(10.0)
-            .pt(6.0)
-            .pb(9.0)
+            .px(8.0)
+            .pt(4.0)
+            .pb(8.0)
     };
 
     /* ---------- 分类 ---------- */
-    let mut categories = col().gap(3.0);
+    let mut categories = col().gap(2.0);
     for cat in CATEGORIES {
         let key = cat.key;
         let active = dock.scope_is_category(key);
@@ -36,41 +47,37 @@ pub fn sidebar(s: &AppState) -> El {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(40.0)
-            .px(12.0)
-            .gap(10.0)
+            .h(36.0)
+            .px(9.0)
+            .gap(9.0)
             .center_y()
-            .radius(13.0)
+            .radius(9.0)
             .fill(if active {
-                accent.alpha(0.14)
+                accent.alpha(0.11)
             } else {
                 Color::TRANSPARENT
             })
-            .border(
-                1.0,
-                if active {
-                    accent.alpha(0.22)
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
             .hover_fill(if active {
-                accent.alpha(0.14)
+                accent.alpha(0.11)
             } else {
-                overlay(0.05)
+                overlay(0.045)
             })
             .on_press(move |s: &mut AppState, _tx: &mut Tx| s.dock.set_category(key))
-            .child(icon(icons::category_icon(key), 17.0).color(if active {
+            .child(icon(icons::category_icon(key), 16.0).color(if active {
                 accent_ink(accent)
             } else {
-                text2()
+                muted()
             }))
             .child(text(cat.label).font(T_SIDE_ITEM).color(fg))
             .child(spacer())
-            .child(count_badge(
+            .child(count_pill(
                 count,
-                if active { foreground() } else { muted() },
-                if active { overlay(0.12) } else { overlay(0.05) },
+                if active { accent_ink(accent) } else { muted() },
+                if active {
+                    accent.alpha(0.14)
+                } else {
+                    overlay(0.045)
+                },
             ));
         categories = categories.child(item);
     }
@@ -86,34 +93,26 @@ pub fn sidebar(s: &AppState) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(40.0)
-        .px(12.0)
-        .gap(10.0)
+        .h(36.0)
+        .px(9.0)
+        .gap(9.0)
         .center_y()
-        .radius(13.0)
+        .radius(9.0)
         .fill(if up_active {
-            accent.alpha(0.14)
+            accent.alpha(0.11)
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            1.0,
-            if up_active {
-                accent.alpha(0.22)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover_fill(if up_active {
-            accent.alpha(0.14)
+            accent.alpha(0.11)
         } else {
-            overlay(0.05)
+            overlay(0.045)
         })
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.toggle_filter(Scope::Updates))
-        .child(icon(&icons::UPDATES, 17.0).color(if up_active {
+        .child(icon(&icons::UPDATES, 16.0).color(if up_active {
             accent_ink(accent)
         } else {
-            text2()
+            muted()
         }))
         .child(text("可更新").font(T_SIDE_ITEM).color(if up_active {
             foreground()
@@ -121,13 +120,13 @@ pub fn sidebar(s: &AppState) -> El {
             text2()
         }))
         .child(spacer())
-        .child(count_badge(
+        .child(count_pill(
             up_count,
             if up_count > 0 { warn_soft() } else { muted() },
             if up_count > 0 {
-                warn_a(0.14)
+                warn_a(0.12)
             } else {
-                overlay(0.05)
+                overlay(0.045)
             },
         ));
 
@@ -141,34 +140,26 @@ pub fn sidebar(s: &AppState) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(40.0)
-        .px(12.0)
-        .gap(10.0)
+        .h(36.0)
+        .px(9.0)
+        .gap(9.0)
         .center_y()
-        .radius(13.0)
+        .radius(9.0)
         .fill(if run_active {
-            accent.alpha(0.14)
+            accent.alpha(0.11)
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            1.0,
-            if run_active {
-                accent.alpha(0.22)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover_fill(if run_active {
-            accent.alpha(0.14)
+            accent.alpha(0.11)
         } else {
-            overlay(0.05)
+            overlay(0.045)
         })
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.toggle_filter(Scope::Running))
-        .child(icon(&icons::ACTIVITY, 17.0).color(if run_active {
+        .child(icon(&icons::ACTIVITY, 16.0).color(if run_active {
             accent_ink(accent)
         } else {
-            text2()
+            muted()
         }))
         .child(text("运行中").font(T_SIDE_ITEM).color(if run_active {
             foreground()
@@ -176,25 +167,25 @@ pub fn sidebar(s: &AppState) -> El {
             text2()
         }))
         .child(spacer())
-        .child(count_badge(
+        .child(count_pill(
             run_count,
             if run_count > 0 { ok_soft() } else { muted() },
             if run_count > 0 {
-                ok_a(0.13)
+                ok_a(0.11)
             } else {
-                overlay(0.05)
+                overlay(0.045)
             },
         ));
 
     /* ---------- 存储卡（来自注册表 EstimatedSize 等真实字段） ---------- */
-    let mut bar = row().w_full().h(6.0).gap(3.0);
+    let mut bar = row().w_full().h(5.0).gap(2.0);
     for key in ["game", "media", "dev", "design", "system"] {
         let mb = dock.category_size_mb(key);
         if mb > 0 {
             bar = bar.child(
-                el().h(6.0)
+                el().h(5.0)
                     .grow(mb as f32)
-                    .radius(3.0)
+                    .radius(2.5)
                     .fill(hex(category_color(key))),
             );
         }
@@ -208,24 +199,29 @@ pub fn sidebar(s: &AppState) -> El {
     };
 
     let storage = col()
-        .padding(14.0)
+        .padding(12.0)
         .gap(0.0)
-        .radius(16.0)
-        .fill(overlay(0.04))
-        .border(1.0, overlay(0.08))
+        .radius(12.0)
+        .fill(panel_bg())
+        .border(1.0, card_border())
+        .shadow(4.0, 12.0, card_shadow_soft())
         .child(
             row()
                 .w_full()
                 .justify_between()
                 .items_center()
-                .child(text("应用占用").font(T_STORAGE_LABEL).color(muted()))
+                .child(
+                    text("应用占用")
+                        .font(TextStyle::new(11.0, 650.0))
+                        .color(muted()),
+                )
                 .child(
                     text(dock.total_size_label())
                         .font(T_STORAGE_VALUE)
                         .color(foreground()),
                 ),
         )
-        .child(bar.mt(12.0).mb(10.0))
+        .child(bar.mt(10.0).mb(8.0))
         .child(
             row()
                 .w_full()
@@ -260,29 +256,29 @@ pub fn sidebar(s: &AppState) -> El {
     };
 
     let scan_note = row()
-        .gap(7.0)
+        .gap(6.0)
         .items_center()
-        .mt(10.0)
+        .mt(8.0)
         .px(6.0)
         .child(dot(dot_color, 6.0))
         .child(micro(note, muted()));
 
     col()
         .key("sidebar")
-        .w(248.0)
+        .w(236.0)
         .h_full()
         .min_h(0.0)
-        .pt(20.0)
-        .pb(16.0)
-        .pl(18.0)
+        .pt(16.0)
+        .pb(14.0)
+        .pl(14.0)
         .pr(14.0)
-        .gap(3.0)
-        .fill(sidebar_bg())
-        .border_sides([0.0, 1.0, 0.0, 0.0], overlay(0.05))
+        .gap(2.0)
+        .fill(sidebar_bg().alpha(0.80))
+        .border_sides([0.0, 1.0, 0.0, 0.0], overlay(0.06))
         .child(label("软件分类"))
         .child(categories)
-        .child(label("快捷筛选").mt(17.0))
-        .child(col().gap(3.0).child(updates_item).child(running_item))
+        .child(label("快捷筛选").mt(14.0))
+        .child(col().gap(2.0).child(updates_item).child(running_item))
         .child(spacer())
         .child(storage)
         .child(scan_note)

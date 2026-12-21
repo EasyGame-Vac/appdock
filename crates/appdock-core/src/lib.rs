@@ -9,6 +9,7 @@ pub mod github;
 pub mod plugins;
 pub mod running;
 pub mod scan;
+pub mod wallpaper;
 pub mod winget;
 
 pub use data::{

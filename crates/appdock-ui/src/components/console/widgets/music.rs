@@ -26,14 +26,14 @@ fn round_button(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .size(size, size)
-        .radius(size * 0.5)
-        .fill(overlay(0.055))
-        .border(1.0, overlay(0.085))
-        .hover_fill(overlay(0.11))
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.09))
         .press_scale(0.94)
         .center()
         .on_press(action)
-        .child(icon(ic, size * 0.44).color(text2()))
+        .child(icon(ic, size * 0.42).color(text2()))
 }
 
 fn small_text_button(
@@ -49,10 +49,10 @@ fn small_text_button(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .size(26.0, 26.0)
-        .radius(13.0)
-        .fill(overlay(0.045))
-        .border(1.0, overlay(0.07))
-        .hover_fill(overlay(0.10))
+        .radius(8.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.09))
         .center()
         .on_press(action)
         .child(text(glyph).font(T_BTN).color(text2()))
@@ -95,20 +95,18 @@ pub fn render(s: &AppState, card_height: f32) -> El {
         ("点击播放开始".into(), muted())
     };
 
-    let disc = el().size(48.0, 48.0)
-        .radius(14.0)
-        .fill(hex(0x8f86ff))
+    let accent = crate::theme::accent();
+    let accent2 = accent_2();
+    let disc = el().size(46.0, 46.0)
+        .radius(12.0)
+        .fill(accent)
         .linear_gradient(
             2.2,
-            [
-                (0.0, hex(0x8f86ff)),
-                (0.55, hex(0xff86c8)),
-                (1.0, hex(0xffb86b)),
-            ],
+            [(0.0, accent), (1.0, accent2)],
         )
-        .shadow(6.0, 16.0, hex(0x8f86ff).alpha(0.28))
+        .shadow(5.0, 14.0, accent.alpha(0.24))
         .center()
-        .child(icon(&icons::MUSIC, 22.0).color(hex(0x120c1f)));
+        .child(icon(&icons::MUSIC, 21.0).color(Color::WHITE));
 
     let now_playing = row()
         .key("music-now")
@@ -147,7 +145,7 @@ pub fn render(s: &AppState, card_height: f32) -> El {
             .h(4.0)
             .w_frac(frac)
             .radius(2.0)
-            .fill(hex(0xff86c8))
+            .fill(crate::theme::accent())
     } else {
         el().key("music-progress-fill")
             .h(4.0)
@@ -207,16 +205,16 @@ pub fn render(s: &AppState, card_height: f32) -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(44.0, 44.0)
-        .radius(22.0)
-        .fill(hex(0xff86c8))
-        .linear_gradient(2.2, [(0.0, hex(0xff86c8)), (1.0, hex(0x8f86ff))])
-        .shadow(8.0, 20.0, hex(0xff86c8).alpha(0.28))
+        .size(42.0, 42.0)
+        .radius(21.0)
+        .fill(accent)
+        .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
+        .shadow(6.0, 16.0, accent.alpha(0.26))
         .hover_brightness(1.06)
         .press_scale(0.94)
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.console_music_toggle())
-        .child(icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 17.0).color(hex(0x120c1f)));
+        .child(icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0).color(Color::WHITE));
 
     let mute_btn = round_button(
         "music-mute".into(),
@@ -285,14 +283,14 @@ pub fn render(s: &AppState, card_height: f32) -> El {
                 .items_center()
                 .radius(9.0)
                 .fill(if is_current {
-                    hex(0xff86c8).alpha(0.14)
+                    crate::theme::accent().alpha(0.12)
                 } else {
                     Color::TRANSPARENT
                 })
                 .hover_fill(overlay(0.05))
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_music_play(index))
                 .child(icon(&icons::MUSIC, 13.0).color(if is_current {
-                    hex(0xff86c8)
+                    crate::theme::accent()
                 } else {
                     muted()
                 }))
@@ -362,12 +360,12 @@ pub fn render(s: &AppState, card_height: f32) -> El {
         .cursor(Cursor::Pointer)
         .w_full()
         .h(32.0)
-        .radius(16.0)
+        .radius(9.0)
         .gap(6.0)
         .center()
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.09))
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.07))
+        .hover_fill(overlay(0.08))
         .press_scale(0.985)
         .on_press(|_s: &mut AppState, tx: &mut Tx| {
             let options = rune::FileDialogOptions {

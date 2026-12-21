@@ -5,12 +5,14 @@ use rune::tok::TextStyle;
 use rune::{Align, Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 
 use crate::AppState;
-use crate::components::common::dot;
+use crate::components::common::{accent_ink, dot};
 use crate::console::{PickerCategory, PickerTab, WidgetKind};
 use crate::icons;
 use crate::theme::*;
 
-const ACCENT: u32 = 0x3b82f6;
+fn accent_color() -> rune::Color {
+    crate::theme::accent()
+}
 
 pub fn widget_picker_backdrop() -> El {
     el().key("widget-picker-backdrop")
@@ -26,11 +28,11 @@ fn close_picker_button() -> El {
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .size(32.0, 32.0)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.08))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.console.picker_open = false)
         .child(icon(&icons::CLOSE, 15.0).color(text2()))
@@ -44,11 +46,12 @@ fn tab_button(label: &'static str, active: bool, tab: PickerTab) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .grow(1.0)
-        .h(34.0)
-        .radius(17.0)
+        .h(32.0)
+        .radius(8.0)
         .center()
-        .fill(if active { overlay(0.11) } else { Color::TRANSPARENT })
-        .border(1.0, if active { overlay(0.10) } else { Color::TRANSPARENT })
+        .fill(if active { panel_bg() } else { Color::TRANSPARENT })
+        .border(1.0, if active { overlay(0.08) } else { Color::TRANSPARENT })
+        .hover_fill(if active { panel_bg() } else { overlay(0.04) })
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.console.picker_tab = tab;
         })
@@ -76,9 +79,9 @@ fn preview_stage_projects(s: &AppState) -> El {
                     .px(9.0)
                     .gap(7.0)
                     .items_center()
-                    .radius(10.0)
-                    .fill(overlay(0.055))
-                    .border(1.0, overlay(0.07))
+                    .radius(8.0)
+                    .fill(panel_bg())
+                    .border(1.0, overlay(0.06))
                     .child(icon(&icons::TERMINAL, 12.0).color(if online { ok() } else { muted() }))
                     .child(
                         text(p.name.clone())
@@ -99,8 +102,7 @@ fn preview_stage_projects(s: &AppState) -> El {
     }
     let online = s.devctl.projects.iter().filter(|p| p.is_online()).count();
     col().w_full().h_full().padding(12.0).gap(6.0)
-        .fill(hex(0x10b981).alpha(0.08))
-        .linear_gradient(2.4, [(0.0, hex(0x10b981).alpha(0.20)), (1.0, hex(0x0ea5e9).alpha(0.08))])
+        .fill(panel_muted_bg())
         .child(list)
         .child(spacer())
         .child(
@@ -125,11 +127,10 @@ fn preview_stage_note(s: &AppState) -> El {
         .unwrap_or_else(|| "随手记点想法，自动保存到本机…".into());
     let preview: String = note_text.lines().take(4).collect::<Vec<_>>().join("\n");
     col().w_full().h_full().padding(12.0)
-        .fill(hex(0xf59e0b).alpha(0.08))
-        .linear_gradient(2.4, [(0.0, hex(0xf59e0b).alpha(0.22)), (1.0, hex(0xf59e0b).alpha(0.05))])
+        .fill(panel_muted_bg())
         .child(
-            col().w_full().h_full().padding(11.0).gap(5.0).radius(12.0)
-                .fill(overlay(0.06)).border(1.0, overlay(0.08))
+            col().w_full().h_full().padding(11.0).gap(5.0).radius(10.0)
+                .fill(panel_bg()).border(1.0, overlay(0.07))
                 .child(text(preview).font(T_MICRO).color(text2()).wrap().max_lines(5)),
         )
 }
@@ -155,21 +156,20 @@ fn preview_stage_music(s: &AppState) -> El {
     } else {
         "已暂停"
     };
-    let cover = el().size(38.0, 38.0).radius(11.0)
-        .fill(hex(0xec4899))
-        .linear_gradient(2.2, [(0.0, hex(0xec4899)), (1.0, hex(0x8b5cf6))])
+    let cover = el().size(38.0, 38.0).radius(10.0)
+        .fill(accent_color())
+        .linear_gradient(2.2, [(0.0, accent_color()), (1.0, accent_2())])
         .center()
         .child(icon(&icons::MUSIC, 18.0).color(Color::WHITE));
     let mut rows = col().gap(4.0);
     for t in s.console.music_tracks.iter().take(2) {
         rows = rows.child(
-            row().w_full().h(20.0).px(7.0).gap(8.0).items_center().radius(6.0).fill(overlay(0.05))
+            row().w_full().h(20.0).px(7.0).gap(8.0).items_center().radius(6.0).fill(panel_bg())
                 .child(text(t.title.clone()).font(T_MICRO).color(text2()).truncate().grow(1.0).min_w(0.0)),
         );
     }
     col().w_full().h_full().padding(12.0).gap(8.0)
-        .fill(hex(0xec4899).alpha(0.08))
-        .linear_gradient(2.4, [(0.0, hex(0xec4899).alpha(0.20)), (1.0, hex(0x8b5cf6).alpha(0.12))])
+        .fill(panel_muted_bg())
         .child(
             row().w_full().items_center().gap(9.0)
                 .child(cover)
@@ -179,7 +179,7 @@ fn preview_stage_music(s: &AppState) -> El {
                         .child(text(status).font(T_MICRO).color(muted()).truncate()),
                 ),
         )
-        .child(el().w_full().h(4.0).radius(2.0).fill(overlay(0.10)).child(el().h(4.0).w_frac(0.34).radius(2.0).fill(hex(0xec4899))))
+        .child(el().w_full().h(4.0).radius(2.0).fill(overlay(0.10)).child(el().h(4.0).w_frac(0.34).radius(2.0).fill(accent_color())))
         .child(rows)
 }
 
@@ -196,12 +196,12 @@ fn preview_stage(s: &AppState, kind: WidgetKind) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(156.0)
-        .radius(20.0)
-        .clip_rounded(20.0)
-        .fill(overlay(0.04))
+        .h(144.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(panel_muted_bg())
         .border(1.0, overlay(0.08))
-        .hover_border(hex(ACCENT).alpha(0.45))
+        .hover_border(accent_color().alpha(0.45))
         .press_scale(0.985)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_add_widget(kind))
         .child(visual)
@@ -225,9 +225,10 @@ fn preview_card(s: &AppState, kind: WidgetKind) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .h(28.0)
-        .px(11.0)
-        .radius(14.0)
-        .fill(if count > 0 { overlay(0.08) } else { hex(ACCENT) })
+        .px(10.0)
+        .radius(8.0)
+        .fill(if count > 0 { overlay(0.05) } else { accent_color() })
+        .border(1.0, if count > 0 { overlay(0.07) } else { accent_color() })
         .center()
         .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_add_widget(kind))
         .child(
@@ -298,26 +299,26 @@ fn plugin_card(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(64.0)
-        .px(12.0)
-        .gap(11.0)
+        .h(60.0)
+        .px(11.0)
+        .gap(10.0)
         .items_center()
-        .radius(16.0)
-        .fill(overlay(0.035))
+        .radius(12.0)
+        .fill(overlay(0.025))
         .border(1.0, overlay(0.07))
-        .hover_fill(overlay(0.075))
-        .hover_border(hex(ACCENT).alpha(0.35))
+        .hover_fill(overlay(0.05))
+        .hover_border(accent_color().alpha(0.35))
         .press_scale(0.99)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.console_add_plugin_widget(&plugin_id, &widget_id)
         })
         .child(
-            el().size(38.0, 38.0)
-                .radius(11.0)
-                .fill(hex(0x8f86ff).alpha(0.16))
-                .border(1.0, hex(0x8f86ff).alpha(0.28))
+            el().size(36.0, 36.0)
+                .radius(10.0)
+                .fill(accent_color().alpha(0.10))
+                .border(1.0, accent_color().alpha(0.18))
                 .center()
-                .child(icon(plugin_icon(&icon_name), 18.0).color(hex(0xa5b4fc))),
+                .child(icon(plugin_icon(&icon_name), 17.0).color(accent_color())),
         )
         .child(
             col()
@@ -339,9 +340,9 @@ fn plugin_card(
         )
         .child(
             el().h(28.0)
-                .px(11.0)
-                .radius(14.0)
-                .fill(hex(ACCENT))
+                .px(10.0)
+                .radius(8.0)
+                .fill(accent_color())
                 .center()
                 .child(text("+ 添加").font(T_BADGE).color(Color::WHITE)),
         )
@@ -415,25 +416,24 @@ fn category_card(
         .cursor(Cursor::Pointer)
         .grow(1.0)
         .h(60.0)
-        .px(12.0)
-        .gap(11.0)
+        .px(11.0)
+        .gap(10.0)
         .items_center()
-        .radius(18.0)
-        .fill(overlay(0.035))
-        .border(1.0, if active { hex(ACCENT) } else { overlay(0.07) })
-        .hover_fill(overlay(0.07))
+        .radius(12.0)
+        .fill(overlay(0.025))
+        .border(1.0, if active { accent_color().alpha(0.55) } else { overlay(0.07) })
+        .hover_fill(overlay(0.05))
         .press_scale(0.99)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.console.picker_category = category;
         })
         .child(
-            el().size(40.0, 40.0)
-                .radius(12.0)
-                .fill(hex(color_a))
-                .linear_gradient(2.2, [(0.0, hex(color_a)), (1.0, hex(color_b))])
+            el().size(36.0, 36.0)
+                .radius(10.0)
+                .fill(hex(color_a).alpha(0.14))
+                .border(1.0, hex(color_b).alpha(0.20))
                 .center()
-                .shadow(4.0, 12.0, hex(color_a).alpha(0.28))
-                .child(icon(ic, 18.0).color(Color::WHITE)),
+                .child(icon(ic, 17.0).color(accent_ink(hex(color_b)))),
         )
         .child(
             col().grow(1.0).min_w(0.0).gap(1.0)
@@ -469,8 +469,8 @@ fn app_drawer_list(s: &AppState) -> El {
         for app in chunk {
             let app_id = app.id.clone();
             line = line.child(
-                row().grow(1.0).min_w(0.0).padding(10.0).gap(10.0).items_center().radius(14.0)
-                    .fill(overlay(0.04)).border(1.0, overlay(0.07))
+                row().grow(1.0).min_w(0.0).padding(9.0).gap(10.0).items_center().radius(12.0)
+                    .fill(overlay(0.025)).border(1.0, overlay(0.07))
                     .child(crate::art::app_icon_tile(s, app, 38.0, 10.0, 12.0))
                     .child(
                         col().grow(1.0).min_w(0.0).gap(1.0)
@@ -485,8 +485,8 @@ fn app_drawer_list(s: &AppState) -> El {
                             .cursor(Cursor::Pointer)
                             .h(28.0)
                             .px(10.0)
-                            .radius(14.0)
-                            .fill(hex(ACCENT))
+                            .radius(8.0)
+                            .fill(accent_color())
                             .center()
                             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                                 s.console_add_app_to_desktop(&app_id)
@@ -520,23 +520,23 @@ fn quick_tool_row(
         .cursor(Cursor::Pointer)
         .grow(1.0)
         .min_w(0.0)
-        .h(58.0)
-        .px(12.0)
-        .gap(11.0)
+        .h(56.0)
+        .px(11.0)
+        .gap(10.0)
         .items_center()
-        .radius(16.0)
-        .fill(overlay(0.035))
+        .radius(12.0)
+        .fill(overlay(0.025))
         .border(1.0, overlay(0.07))
-        .hover_fill(overlay(0.075))
+        .hover_fill(overlay(0.05))
         .press_scale(0.99)
         .on_press(action)
         .child(
-            el().size(38.0, 38.0)
-                .radius(11.0)
-                .fill(hex(color_a))
-                .linear_gradient(2.2, [(0.0, hex(color_a)), (1.0, hex(color_b))])
+            el().size(36.0, 36.0)
+                .radius(10.0)
+                .fill(hex(color_a).alpha(0.14))
+                .border(1.0, hex(color_b).alpha(0.20))
                 .center()
-                .child(icon(ic, 17.0).color(Color::WHITE)),
+                .child(icon(ic, 17.0).color(accent_ink(hex(color_b)))),
         )
         .child(
             col().grow(1.0).min_w(0.0).gap(1.0)
@@ -567,8 +567,8 @@ fn quick_tab(s: &AppState) -> El {
     }
     col().w_full().gap(12.0)
         .child(
-            row().w_full().padding(14.0).gap(12.0).items_center().radius(18.0)
-                .fill(hex(ACCENT).alpha(0.06)).border(1.0, hex(ACCENT).alpha(0.16))
+            row().w_full().padding(12.0).gap(12.0).items_center().radius(12.0)
+                .fill(accent_color().alpha(0.06)).border(1.0, accent_color().alpha(0.16))
                 .child(
                     col().w_full().gap(3.0)
                         .child(text("系统功能 · 常驻桌面").font(T_CARD_NAME).color(foreground()))
@@ -584,33 +584,35 @@ fn quick_tab(s: &AppState) -> El {
 }
 
 pub fn widget_picker(s: &AppState) -> El {
-    let grip = row().w_full().justify_center().pt(10.0).pb(4.0)
-        .child(el().w(58.0).h(5.0).radius(2.5).fill(overlay(0.20)));
     let add_app_btn = el().key("picker-add-apps")
         .role("button")
         .label("添加应用到桌面")
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.08))
-        .hover_fill(overlay(0.10))
+        .size(32.0, 32.0)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.08))
         .center()
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             s.console.picker_tab = PickerTab::Recommended;
             s.console.picker_category = PickerCategory::AddApps;
         })
         .child(icon(&icons::PLUS, 15.0).color(text2()));
-    let header = row().w_full().h(46.0).px(24.0).items_center().justify_between()
+    let header = row().w_full().h(48.0).px(22.0).pt(6.0).items_center().justify_between()
         .child(add_app_btn)
-        .child(text("添加小部件").font(T_MODAL_TITLE).color(foreground()))
+        .child(
+            text("添加小部件")
+                .font(TextStyle::new(16.5, 700.0))
+                .color(foreground()),
+        )
         .child(close_picker_button());
     let tabs = row().w_full().justify_center().pb(12.0)
         .child(
-            row().w(420.0).h(42.0).padding(4.0).gap(4.0).items_center().radius(21.0)
-                .fill(overlay(0.04)).border(1.0, overlay(0.08))
+            row().w(360.0).h(38.0).padding(3.0).gap(3.0).items_center().radius(10.0)
+                .fill(overlay(0.05)).border(1.0, overlay(0.06))
                 .child(tab_button("推荐", s.console.picker_tab == PickerTab::Recommended, PickerTab::Recommended))
                 .child(tab_button("快捷功能", s.console.picker_tab == PickerTab::Quick, PickerTab::Quick)),
         );
@@ -684,21 +686,19 @@ pub fn widget_picker(s: &AppState) -> El {
             .child(main)
     };
     let body_scroll = col().key("picker-body").w_full().grow(1.0).min_h(0.0)
-        .pl(24.0).pr(24.0).pb(20.0)
+        .pl(22.0).pr(22.0).pb(20.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(body);
 
     let sheet = col().key("widget-picker")
         .role("dialog")
         .label("添加小部件")
-        .w(1040.0)
-        .h(760.0)
-        .radius(30.0)
+        .w(1020.0)
+        .h(720.0)
+        .radius(20.0)
         .fill(modal_bg())
-        .linear_gradient(std::f32::consts::PI, [(0.0, modal_bg()), (1.0, modal_bg_deep())])
         .border(1.0, overlay(0.12))
-        .shadow(22.0, 60.0, black(0.50))
-        .child(grip)
+        .shadow(22.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .child(header)
         .child(tabs)
         .child(body_scroll);

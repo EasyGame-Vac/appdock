@@ -90,10 +90,19 @@ fn windows_update_hooks() {}
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
+        s.settings_open = false;
+        s.nav_menu_open = false;
+        s.dock.close_drawer();
+        s.close_detail();
+        s.go_page(Page::Library);
         tx.focus("search", true);
         return true;
     }
     if matches!(ev.key, Key::Escape) {
+        if s.nav_menu_open {
+            s.nav_menu_open = false;
+            return true;
+        }
         if s.market.open {
             s.close_plugin_market(tx);
             return true;
@@ -167,6 +176,14 @@ fn scene_plugin(s: &mut AppState) {
     prime_console(s);
     if let Some((plugin_id, widget_id)) = s.plugins.first_widget() {
         s.console_add_plugin_widget(&plugin_id, &widget_id);
+        s.prime_plugins_blocking(0.0);
+    }
+}
+
+fn scene_plugin_page(s: &mut AppState) {
+    prime_console(s);
+    if let Some((plugin_id, page_id)) = s.plugins.first_page() {
+        s.open_plugin_page(&plugin_id, &page_id);
         s.prime_plugins_blocking(0.0);
     }
 }
@@ -427,6 +444,7 @@ fn main() {
             ("detail", scene_detail),
             ("picker", scene_picker),
             ("plugin", scene_plugin),
+            ("plugin-page", scene_plugin_page),
             ("plugin-market", scene_plugin_market),
             ("plugin-github", scene_plugin_github),
             ("devlogs", scene_devlogs),

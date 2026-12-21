@@ -22,7 +22,9 @@ use crate::theme::*;
 pub use overlays::{app_action_menu, folder_backdrop, folder_panel, rename_backdrop, rename_dialog};
 pub use picker::{widget_picker, widget_picker_backdrop};
 
-const ACCENT: u32 = 0x3b82f6;
+fn accent_color() -> Color {
+    crate::theme::accent()
+}
 
 fn dock_ids(s: &AppState) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
@@ -91,23 +93,22 @@ fn header_button(
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(38.0)
-        .px(16.0)
-        .radius(19.0)
-        .gap(7.0)
-        .center_y()
+        .h(36.0)
+        .px(12.0)
+        .radius(9.0)
+        .gap(6.0)
+        .center()
         .press_scale(0.97)
         .on_press(action)
         .child(content);
     if primary {
-        base.fill(hex(ACCENT))
-            .border(1.0, hex(ACCENT))
-            .shadow(8.0, 20.0, hex(ACCENT).alpha(0.28))
+        base.fill(accent_color())
+            .border(1.0, accent_color())
             .hover_brightness(1.06)
     } else {
-        base.fill(overlay(0.06))
-            .border(1.0, overlay(0.09))
-            .hover_fill(overlay(0.11))
+        base.fill(overlay(0.04))
+            .border(1.0, overlay(0.07))
+            .hover_fill(overlay(0.08))
     }
 }
 
@@ -115,13 +116,13 @@ fn header(s: &AppState, page: usize, pages: usize) -> El {
     let editing = s.console.edit_mode;
     let sub = if editing {
         format!(
-            "编辑桌面 · 拖动排序/调大小，把 App 叠到另一个上合并文件夹 · 第 {}/{} 页",
+            "拖动排序或调整大小 · 把 App 叠到另一个上合并文件夹 · 第 {}/{} 页",
             page + 1,
             pages
         )
     } else {
         format!(
-            "桌面 · 第 {}/{} 页 · 点击 App 直接启动 · 长按弹出操作",
+            "第 {}/{} 页 · 点击应用直接启动，长按打开更多操作",
             page + 1,
             pages
         )
@@ -131,9 +132,9 @@ fn header(s: &AppState, page: usize, pages: usize) -> El {
         "编辑桌面",
         false,
         row()
-            .gap(7.0)
+            .gap(6.0)
             .items_center()
-            .child(icon(&icons::NOTE, 14.0).color(foreground()))
+            .child(icon(&icons::NOTE, 14.0).color(text2()))
             .child(text("编辑桌面").font(T_BTN).color(foreground())),
         |s: &mut AppState, _tx: &mut Tx| s.console_edit_enter(),
     );
@@ -142,7 +143,7 @@ fn header(s: &AppState, page: usize, pages: usize) -> El {
         "添加小部件",
         true,
         row()
-            .gap(7.0)
+            .gap(6.0)
             .items_center()
             .child(icon(&icons::PLUS, 14.0).color(Color::WHITE))
             .child(text("添加小部件").font(T_BTN).color(Color::WHITE)),
@@ -152,17 +153,21 @@ fn header(s: &AppState, page: usize, pages: usize) -> El {
         .key("console-header")
         .w_full()
         .h(62.0)
-        .px(28.0)
-        .pt(8.0)
+        .px(24.0)
+        .pt(6.0)
         .items_center()
         .justify_between()
         .gap(16.0)
         .child(
-            col().gap(2.0)
-                .child(text("控制台").font(T_SECTION).color(foreground()))
+            col().gap(3.0)
+                .child(
+                    text("控制台")
+                        .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
+                        .color(foreground()),
+                )
                 .child(text(sub).font(T_SECTION_SUB).color(muted())),
         )
-        .child(row().gap(10.0).items_center().child(edit_btn).child(add_btn));
+        .child(row().gap(8.0).items_center().child(edit_btn).child(add_btn));
     if editing {
         header.opacity(0.0).inert()
     } else {
@@ -175,7 +180,7 @@ fn dock_bar(s: &AppState) -> El {
     if ids.is_empty() {
         return row().w_full().h(88.0).items_center().justify_center();
     }
-    let mut items_row = row().items_center().gap(14.0);
+    let mut items_row = row().items_center().gap(10.0);
     for id in ids {
         let Some(app) = s.dock.app(&id) else {
             continue;
@@ -187,47 +192,51 @@ fn dock_bar(s: &AppState) -> El {
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .size(54.0, 54.0)
-            .radius(16.0)
+            .size(52.0, 52.0)
+            .radius(13.0)
             .center()
-            .hover_fill(overlay(0.10))
+            .hover_fill(overlay(0.06))
             .press_scale(0.94)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 s.console_launch_app(&launch_id)
             })
-            .child(crate::art::app_icon_tile(s, app, 54.0, 15.0, 18.0));
+            .child(crate::art::app_icon_tile(s, app, 52.0, 14.5, 18.0));
         if s.dock.is_running(&app.id) {
             btn = btn.child(
-                el().pin(Some(24.0), None, None, Some(-2.0))
+                el().pin(Some(23.0), None, None, Some(-3.0))
                     .size(6.0, 6.0)
                     .radius(3.0)
-                    .fill(hex(0x34d399)),
+                    .fill(ok()),
             );
         }
         if s.dock.update_for_app(&app.id).is_some() {
             btn = btn.child(
                 el().pin(None, Some(-3.0), Some(-3.0), None)
-                    .h(17.0)
-                    .min_w(17.0)
+                    .h(16.0)
+                    .min_w(16.0)
                     .px(4.0)
-                    .radius(8.5)
-                    .fill(hex(0xff453a))
-                    .border(2.0, bg())
+                    .radius(8.0)
+                    .fill(danger())
+                    .border(2.0, panel_bg())
                     .center()
                     .child(text("!").font(T_BADGE).color(Color::WHITE)),
             );
         }
         items_row = items_row.child(btn);
     }
-    row().w_full().h(88.0).items_center().justify_center().child(
+    row().w_full().h(84.0).items_center().justify_center().pb(6.0).child(
         items_row
             .key("console-dock")
-            .h(66.0)
-            .px(18.0)
-            .radius(26.0)
-            .fill(overlay(0.055))
-            .border(1.0, overlay(0.10))
-            .shadow(10.0, 26.0, black(0.35)),
+            .h(64.0)
+            .px(14.0)
+            .radius(20.0)
+            .fill(panel_bg())
+            .border(1.0, card_border())
+            .shadow(
+                10.0,
+                28.0,
+                black(if is_dark() { 0.38 } else { 0.10 }),
+            ),
     )
 }
 
@@ -244,43 +253,53 @@ fn edit_tool(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .items_center()
-        .gap(6.0)
+        .gap(5.0)
         .padding(4.0)
-        .radius(16.0)
+        .radius(12.0)
         .hover_fill(overlay(0.05))
         .press_scale(0.95)
         .on_press(action)
         .child(
-            el().size(54.0, 54.0)
-                .radius(27.0)
-                .fill(overlay(0.09))
-                .border(1.0, overlay(0.14))
+            el().size(44.0, 44.0)
+                .radius(11.0)
+                .fill(overlay(0.05))
+                .border(1.0, overlay(0.07))
                 .center()
-                .child(icon(ic, 23.0).color(foreground())),
+                .child(icon(ic, 20.0).color(foreground())),
         )
         .child(
             text(label)
-                .font(TextStyle::new(12.0, 500.0))
-                .color(foreground()),
+                .font(TextStyle::new(11.5, 550.0))
+                .color(text2()),
         )
 }
 
 fn edit_bar(_s: &AppState) -> El {
-    row().w_full().h(88.0).items_center().justify_center().child(
+    row().w_full().h(84.0).items_center().justify_center().pb(6.0).child(
         row()
             .key("console-edit-bar")
-            .gap(30.0)
+            .h(64.0)
+            .px(18.0)
+            .gap(24.0)
             .items_center()
+            .radius(20.0)
+            .fill(panel_bg())
+            .border(1.0, card_border())
+            .shadow(
+                10.0,
+                28.0,
+                black(if is_dark() { 0.38 } else { 0.10 }),
+            )
             .child(edit_tool(
                 "console-edit-wallpaper",
                 &icons::DESIGN,
-                "壁纸",
+                "背景",
                 |s: &mut AppState, _tx: &mut Tx| s.console_cycle_wallpaper(),
             ))
             .child(edit_tool(
                 "console-edit-effect",
                 &icons::SPARKLE,
-                "壁纸效果",
+                "背景遮罩",
                 |s: &mut AppState, _tx: &mut Tx| s.console_toggle_wallpaper_effect(),
             ))
             .child(edit_tool(
@@ -366,7 +385,7 @@ pub fn console_view(s: &AppState) -> El {
     let mut dots = row()
         .key("console-pager-dots")
         .w_full()
-        .h(24.0)
+        .h(22.0)
         .justify_center()
         .items_center()
         .gap(6.0);
@@ -379,10 +398,10 @@ pub fn console_view(s: &AppState) -> El {
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .size(if active { 18.0 } else { 6.0 }, 6.0)
-                .radius(3.0)
-                .fill(if active { hex(ACCENT) } else { overlay(0.22) })
-                .hover_fill(if active { hex(ACCENT) } else { overlay(0.40) })
+                .size(if active { 20.0 } else { 5.0 }, 5.0)
+                .radius(2.5)
+                .fill(if active { accent_color() } else { overlay(0.20) })
+                .hover_fill(if active { accent_color() } else { overlay(0.38) })
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     let pages = s.console.page_count();
                     let p = i.min(pages.saturating_sub(1));
@@ -393,26 +412,13 @@ pub fn console_view(s: &AppState) -> El {
         );
     }
 
-    /* ---------- 根布局 ---------- */
-    let (glow_a, glow_b, strength) = match s.console.wallpaper_variant {
-        0 => (0x3b82f6, 0x10b981, if s.console.wallpaper_soft { 0.05 } else { 0.11 }),
-        1 => (0x38bdf8, 0x8b5cf6, if s.console.wallpaper_soft { 0.06 } else { 0.14 }),
-        _ => (0xfb923c, 0xec4899, if s.console.wallpaper_soft { 0.06 } else { 0.13 }),
-    };
+    /* ---------- 根布局（背景由根视图统一渲染：系统壁纸或主题背景） ---------- */
     let mut root = col()
         .key("console-root")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(bg())
-        .linear_gradient(
-            1.3,
-            [
-                (0.0, hex(glow_a).alpha(strength)),
-                (0.52, Color::TRANSPARENT),
-                (1.0, hex(glow_b).alpha(strength * 0.6)),
-            ],
-        )
+        .fill(Color::TRANSPARENT)
         .on_layout(|s: &mut AppState, rect: [f32; 4]| {
             let _ = s.console.set_window_rect(rect);
         });
@@ -420,7 +426,7 @@ pub fn console_view(s: &AppState) -> El {
         root = root.child(
             el().key("console-edit-scrim")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(black(0.24)),
+                .fill(black(0.20)),
         );
     }
     root = root
@@ -437,34 +443,34 @@ pub fn console_view(s: &AppState) -> El {
                     .press_on_return()
                     .cursor(Cursor::Pointer)
                     .pin(None, Some(10.0), Some(28.0), None)
-                    .h(38.0)
-                    .min_w(82.0)
-                    .px(22.0)
-                    .radius(19.0)
-                    .fill(hex(ACCENT))
-                    .shadow(8.0, 22.0, hex(ACCENT).alpha(0.36))
+                    .h(36.0)
+                    .min_w(80.0)
+                    .px(18.0)
+                    .radius(9.0)
+                    .fill(accent_color())
+                    .shadow(6.0, 16.0, accent_color().alpha(0.28))
                     .hover_brightness(1.07)
                     .press_scale(0.97)
                     .center()
                     .on_press(|s: &mut AppState, tx: &mut Tx| s.console_edit_exit(tx))
                     .child(
                         text("完成")
-                            .font(TextStyle::new(14.0, 600.0))
+                            .font(TextStyle::new(13.0, 600.0))
                             .color(Color::WHITE),
                     ),
             );
             root = root.child(
                 el().key("console-edit-hint")
-                    .pin(Some(28.0), Some(13.0), None, None)
+                    .pin(Some(24.0), Some(12.0), None, None)
                     .h(34.0)
-                    .px(14.0)
-                    .radius(17.0)
-                    .fill(overlay(0.04))
-                    .border(1.0, overlay(0.08))
+                    .px(12.0)
+                    .radius(9.0)
+                    .fill(panel_bg())
+                    .border(1.0, card_border())
                     .center()
                     .child(
-                        text("直接拖动单元调整位置/排序 · 拖右下角蓝色手柄调整大小 · 松手自动排列整齐")
-                            .font(TextStyle::new(12.0, 500.0))
+                        text("直接拖动单元调整位置/排序 · 拖右下角手柄调整大小 · 松手自动排列整齐")
+                            .font(TextStyle::new(11.5, 500.0))
                             .color(text2()),
                     ),
             );
