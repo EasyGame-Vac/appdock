@@ -1955,6 +1955,18 @@ impl AppState {
         self.console.background_open = false;
     }
 
+    pub fn set_grid_size(&mut self, size: console::GridSize) {
+        if self.console.set_grid_size(size) {
+            self.console.drag = None;
+            self.console.folder_drag = None;
+            self.console.resize = None;
+            self.console.app_menu = None;
+            self.console.desktop_menu = None;
+            self.console.clamp_page();
+            self.persist_console();
+        }
+    }
+
     pub fn console_set_wallpaper_variant(&mut self, variant: u8) {
         self.console.wallpaper_variant = variant.min(2);
         self.persist_console();
@@ -2238,13 +2250,8 @@ impl AppState {
         };
         let (new_w, new_h) = match kind {
             DeskItemKind::App { .. } => {
-                let delta = if dx.abs() >= dy.abs() { d_w } else { d_h };
-                let max_size = console::MAX_ICON_LEVEL
-                    .min(metrics.cols as u8)
-                    .min(metrics.rows as u8)
-                    .max(1);
-                let s = (ctx.start_w as i32 + delta).clamp(1, max_size as i32) as u8;
-                (s, s)
+                // App 图标统一为 1×1；大小由全局网格档位控制，不再单项缩放。
+                (1, 1)
             }
             DeskItemKind::Folder { .. } => {
                 let max_w = console::MAX_WIDGET_W.min(metrics.cols as u8).max(1);
@@ -4927,6 +4934,7 @@ mod preference_tests {
         }];
         s.console.edit_mode = false;
         s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Medium;
         s.console.drag = None;
         s.console_begin_drag(99, [10.0, 10.0], true);
         let drag = s.console.drag.as_ref().expect("normal drag state");
@@ -4945,6 +4953,7 @@ mod preference_tests {
         s.console.pinned_apps.clear();
         s.console.edit_mode = false;
         s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Medium;
         s.console.items = vec![
             console::DeskItem {
                 id: 99,
@@ -4998,6 +5007,7 @@ mod preference_tests {
         s.console.pinned_apps.clear();
         s.console.edit_mode = false;
         s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Medium;
         s.console.page = 0;
         s.console.items = vec![console::DeskItem {
             id: 1,

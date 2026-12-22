@@ -5,7 +5,7 @@ use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, t
 use crate::AppState;
 use crate::MotionPref;
 use crate::ThemeMode;
-use crate::console::WidgetKind;
+use crate::console::{GridSize, WidgetKind};
 use crate::plugin_market::MarketTab;
 use crate::update;
 use crate::components::common::accent_ink;
@@ -99,6 +99,81 @@ fn toggle_row(
                         ),
                 )
                 .child(toggle_switch(on, accent)),
+        )
+}
+
+fn grid_size_control(s: &AppState, accent: Color) -> El {
+    let current = s.console.grid_size;
+    let mut buttons = row()
+        .w_full()
+        .gap(6.0)
+        .padding(3.0)
+        .radius(11.0)
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.06));
+    for size in GridSize::ALL {
+        let selected = current == size;
+        buttons = buttons.child(
+            col()
+                .key(format!("grid-size-option-{}", size.key()))
+                .role("button")
+                .label(format!("桌面网格：{}", size.label()))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(52.0)
+                .padding(6.0)
+                .radius(8.0)
+                .items_center()
+                .justify_center()
+                .gap(2.0)
+                .fill(if selected {
+                    panel_bg()
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if selected {
+                        accent.alpha(0.55)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_fill(if selected {
+                    panel_bg()
+                } else {
+                    overlay(0.04)
+                })
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_grid_size(size))
+                .child(
+                    text(size.label())
+                        .font(rune::tok::TextStyle::new(13.0, 700.0))
+                        .color(if selected {
+                            accent_ink(accent)
+                        } else {
+                            foreground()
+                        }),
+                )
+                .child(
+                    text(size.desc())
+                        .font(T_MICRO)
+                        .color(muted())
+                        .truncate(),
+                ),
+        );
+    }
+    col().w_full().gap(5.0)
+        .child(buttons)
+        .child(
+            text("网格大小是全局标准：图标、文件夹预览、小组件和拖拽吸附一起缩放；切换不会自动整理已有布局。")
+                .font(T_MICRO)
+                .color(muted())
+                .px(2.0)
+                .wrap()
+                .max_lines(2),
         )
 }
 
@@ -930,6 +1005,8 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .color(muted())
                 .px(2.0),
         )
+        .child(section_label("桌面网格"))
+        .child(grid_size_control(s, accent))
         .child(section_label("界面透明度"))
         .child(ui_opacity_control(s, accent))
         .child(section_label("动效"))

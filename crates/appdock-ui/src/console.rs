@@ -251,9 +251,9 @@ impl DeskItem {
     pub fn clamp_size(&mut self) {
         match &self.kind {
             DeskItemKind::App { .. } => {
-                let s = self.w.clamp(1, MAX_ICON_LEVEL);
-                self.w = s;
-                self.h = s;
+                // App 图标尺寸由全局网格档位统一决定，自身恒为 1×1。
+                self.w = 1;
+                self.h = 1;
             }
             DeskItemKind::Folder { .. } => {
                 self.w = self.w.clamp(1, MAX_WIDGET_W);
@@ -275,6 +275,82 @@ impl DeskItem {
             }
         }
     }
+}
+
+/// 控制台桌面网格的全局标准档位：小 / 中 / 大。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GridSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl GridSize {
+    pub const ALL: [GridSize; 3] = [GridSize::Small, GridSize::Medium, GridSize::Large];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            GridSize::Small => "small",
+            GridSize::Medium => "medium",
+            GridSize::Large => "large",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "small" | "s" => Some(GridSize::Small),
+            "medium" | "m" => Some(GridSize::Medium),
+            "large" | "l" => Some(GridSize::Large),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GridSize::Small => "小",
+            GridSize::Medium => "中",
+            GridSize::Large => "大",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            GridSize::Small => "更紧凑，更多行列",
+            GridSize::Medium => "默认标准",
+            GridSize::Large => "图标更大，行列更少",
+        }
+    }
+}
+
+fn nearest_fit_in_occ(
+    occ: &HashSet<(usize, usize)>,
+    cols: usize,
+    rows: usize,
+    w: usize,
+    h: usize,
+    desired_col: usize,
+    desired_row: usize,
+) -> Option<(usize, usize)> {
+    let max_col = cols.saturating_sub(w);
+    let max_row = rows.saturating_sub(h);
+    let dc = desired_col.min(max_col);
+    let dr = desired_row.min(max_row);
+    let mut best: Option<((usize, usize, usize), usize, usize)> = None;
+    for row in 0..=max_row {
+        for col in 0..=max_col {
+            let fits = (0..h)
+                .all(|dy| (0..w).all(|dx| !occ.contains(&(col + dx, row + dy))));
+            if !fits {
+                continue;
+            }
+            let key = (col.abs_diff(dc).pow(2) + row.abs_diff(dr).pow(2), row, col);
+            if best.is_none_or(|(best_key, _, _)| key < best_key) {
+                best = Some((key, col, row));
+            }
+        }
+    }
+    best.map(|(_, col, row)| (col, row))
 }
 
 /// 网格度量与分页。
@@ -453,6 +529,8 @@ pub struct ConsoleState {
     /// 显式网格槽位（按桌面项 id 存储）。未记录槽位的新项只做一次性兜底摆放；
     /// 已有槽位的项不会被自动整理 / 补位移动。
     pub slots: HashMap<u64, GridSlot>,
+    /// 全局网格标准档位（小 / 中 / 大）：决定单元格、行列密度和图标标准尺寸。
+    pub grid_size: GridSize,
     pub next_item_id: u64,
     pub picker_open: bool,
     pub picker_tab: PickerTab,
@@ -647,6 +725,7 @@ impl ConsoleState {
         let mut state = Self {
             items: Vec::new(),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             next_item_id: 1,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -687,6 +766,7 @@ impl ConsoleState {
             let ids: HashSet<u64> = state.items.iter().map(|i| i.id).collect();
             state.slots = parsed.slots;
             state.slots.retain(|id, _| ids.contains(id));
+            state.grid_size = parsed.grid_size;
             state.pinned_apps = parsed.pinned_apps;
             state.music_volume = parsed.music_volume.clamp(0.0, 1.0);
             state.music_muted = parsed.music_muted;
@@ -790,6 +870,7 @@ impl ConsoleState {
         Some(ParsedConfig {
             items: default_items(note_id),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             pinned_apps: pinned,
             music_volume,
             music_muted,
@@ -799,6 +880,7 @@ impl ConsoleState {
     fn parse_v2_config(text: &str) -> Option<ParsedConfig> {
         let mut items: Vec<DeskItem> = Vec::new();
         let mut slots: HashMap<u64, GridSlot> = HashMap::new();
+        let mut grid_size = GridSize::Medium;
         let mut pinned_apps: Vec<String> = Vec::new();
         let mut music_volume = 0.8f32;
         let mut music_muted = false;
@@ -965,6 +1047,11 @@ impl ConsoleState {
                         );
                     }
                 }
+                "grid_size" => {
+                    if let Some(size) = GridSize::from_key(value) {
+                        grid_size = size;
+                    }
+                }
                 "hidden" => {
                     // 旧版 v2 配置的已隐藏列表：桌面 App 改为用户手动添加后不再使用该字段。
                 }
@@ -991,6 +1078,7 @@ impl ConsoleState {
         Some(ParsedConfig {
             items,
             slots,
+            grid_size,
             pinned_apps,
             music_volume,
             music_muted,
@@ -1007,7 +1095,7 @@ impl ConsoleState {
     }
 
     pub(crate) fn config_text(&self) -> String {
-        let mut out = String::from("version=2\n");
+        let mut out = format!("version=2\ngrid_size={}\n", self.grid_size.key());
         for item in &self.items {
             match &item.kind {
                 DeskItemKind::System => {
@@ -1097,11 +1185,31 @@ impl ConsoleState {
         let root_h = self.root_rect[3].max(204.0);
         let pager_h = (root_h - DOTS_H - dock_h).max(160.0);
         let avail_w = (root_w - 56.0).max(320.0);
-        let gap = if avail_w < 900.0 { 12.0 } else { 16.0 };
-        let cols = (((avail_w + gap) / (98.0 + gap)).floor() as usize).clamp(4, 14);
+        // 全局网格三档：小 / 中 / 大。单元格保持正方形，行列数随可用空间自动推导。
+        let (target, gap, max_cols, max_rows) = match self.grid_size {
+            GridSize::Small => (
+                80.0,
+                if avail_w < 900.0 { 10.0 } else { 12.0 },
+                18usize,
+                16usize,
+            ),
+            GridSize::Medium => (
+                98.0,
+                if avail_w < 900.0 { 12.0 } else { 16.0 },
+                14usize,
+                12usize,
+            ),
+            GridSize::Large => (
+                130.0,
+                if avail_w < 900.0 { 14.0 } else { 18.0 },
+                10usize,
+                10usize,
+            ),
+        };
+        let cols = (((avail_w + gap) / (target + gap)).floor() as usize).clamp(4, max_cols);
         let cell = (avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32;
         let inner_h = (pager_h - PAGE_PAD_V).max(120.0);
-        let rows = (((inner_h + gap) / (cell + gap)).floor() as usize).clamp(2, 12);
+        let rows = (((inner_h + gap) / (cell + gap)).floor() as usize).clamp(2, max_rows);
         let grid_w = cols as f32 * cell + (cols - 1) as f32 * gap;
         let grid_h = rows as f32 * cell + (rows - 1) as f32 * gap;
         DeskMetrics {
@@ -1240,6 +1348,95 @@ impl ConsoleState {
             page_w: root[2].max(360.0),
             pages,
         }
+    }
+
+    /// 切换全局网格标准（小 / 中 / 大）：按当前布局的归一化相对位置换算槽位；
+    /// 只有撞格 / 越界的项才就近找空闲格，不整体整理其他项。
+    pub fn set_grid_size(&mut self, size: GridSize) -> bool {
+        if self.grid_size == size {
+            return false;
+        }
+        let old_layout = self.layout();
+        let old_cols = old_layout.metrics.cols.max(1) as f32;
+        let old_rows = old_layout.metrics.rows.max(1) as f32;
+        let captures: Vec<(u64, usize, f32, f32)> = self
+            .items
+            .iter()
+            .map(|item| {
+                if let Some(p) = old_layout.placed(item.id) {
+                    (
+                        item.id,
+                        p.page.min(64),
+                        (p.x as f32 + p.w as f32 * 0.5) / old_cols,
+                        (p.y as f32 + p.h as f32 * 0.5) / old_rows,
+                    )
+                } else {
+                    (item.id, 0, 0.0, 0.0)
+                }
+            })
+            .collect();
+
+        self.grid_size = size;
+        let metrics = self.metrics();
+        let cols = metrics.cols;
+        let rows = metrics.rows;
+        let mut occ: Vec<HashSet<(usize, usize)>> = vec![HashSet::new()];
+        let mut new_slots: HashMap<u64, GridSlot> = HashMap::new();
+        for (id, old_page, nx, ny) in captures {
+            let Some(item) = self.item(id).cloned() else {
+                continue;
+            };
+            let w = (item.w as usize).clamp(1, cols);
+            let h = (item.h as usize).clamp(1, rows);
+            let desired_col = (nx * cols as f32 - w as f32 * 0.5)
+                .round()
+                .clamp(0.0, cols.saturating_sub(w) as f32) as usize;
+            let desired_row = (ny * rows as f32 - h as f32 * 0.5)
+                .round()
+                .clamp(0.0, rows.saturating_sub(h) as f32) as usize;
+            let page = old_page.min(64);
+            if occ.len() <= page {
+                occ.resize_with(page + 1, HashSet::new);
+            }
+            let mut chosen: Option<(usize, usize, usize)> = None;
+            if let Some((col, row)) =
+                nearest_fit_in_occ(&occ[page], cols, rows, w, h, desired_col, desired_row)
+            {
+                chosen = Some((page, col, row));
+            } else {
+                for extra in 1..=200usize {
+                    let p = page + extra;
+                    if occ.len() <= p {
+                        occ.resize_with(p + 1, HashSet::new);
+                    }
+                    if let Some((col, row)) =
+                        nearest_fit_in_occ(&occ[p], cols, rows, w, h, desired_col, desired_row)
+                    {
+                        chosen = Some((p, col, row));
+                        break;
+                    }
+                }
+            }
+            let (pg, col, row) = chosen.unwrap_or((page, 0, 0));
+            if occ.len() <= pg {
+                occ.resize_with(pg + 1, HashSet::new);
+            }
+            for dy in 0..h {
+                for dx in 0..w {
+                    occ[pg].insert((col + dx, row + dy));
+                }
+            }
+            new_slots.insert(
+                id,
+                GridSlot {
+                    page: pg,
+                    col,
+                    row,
+                },
+            );
+        }
+        self.slots = new_slots;
+        true
     }
 
     /// 把当前布局的槽位固化到 `slots`（只补缺失项）：之后增删、拖动只改目标项，
@@ -1746,13 +1943,11 @@ impl ConsoleState {
             return false;
         };
         self.freeze_slots();
-        let folder_level;
         if let DeskItemKind::Folder { apps, .. } = &mut self.items[idx].kind {
             if !apps.iter().any(|id| id == app_id) {
                 return false;
             }
             apps.retain(|id| id != app_id);
-            folder_level = self.items[idx].size_level();
         } else {
             return false;
         }
@@ -1783,8 +1978,8 @@ impl ConsoleState {
                         DeskItem {
                             id: new_id,
                             kind: DeskItemKind::App { app_id: id },
-                            w: folder_level,
-                            h: folder_level,
+                            w: 1,
+                            h: 1,
                         },
                     );
                     insert_at += 1;
@@ -2062,6 +2257,7 @@ impl ConsoleState {
 struct ParsedConfig {
     items: Vec<DeskItem>,
     slots: HashMap<u64, GridSlot>,
+    grid_size: GridSize,
     pinned_apps: Vec<String>,
     music_volume: f32,
     music_muted: bool,
@@ -2134,7 +2330,7 @@ mod tests {
         );
         assert_eq!((folder.w, folder.h), (2, 2));
         let app = parsed.items.iter().find(|i| i.id == 10).unwrap();
-        assert_eq!((app.w, app.h), (2, 2));
+        assert_eq!((app.w, app.h), (1, 1), "App 图标统一 1×1，大小由全局网格决定");
         assert_eq!(parsed.music_volume, 0.4);
         assert!(parsed.music_muted);
     }
@@ -2167,7 +2363,7 @@ mod tests {
                 app_id: "wechat".into()
             }
         );
-        assert_eq!((items[0].w, items[0].h), (2, 2));
+        assert_eq!((items[0].w, items[0].h), (1, 1));
         // 重复的 App 项会被丢弃
         assert_eq!(items.len(), 1);
 
@@ -2175,6 +2371,7 @@ mod tests {
         let mut state = ConsoleState {
             items: default_items(Some(3)),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             next_item_id: 9,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2216,6 +2413,7 @@ mod tests {
         let mut state = ConsoleState {
             items: default_items(Some(3)),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2280,6 +2478,7 @@ mod tests {
         let mut state = ConsoleState {
             items: default_items(Some(3)),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2340,6 +2539,7 @@ mod tests {
         let mut state = ConsoleState {
             items: default_items(Some(3)),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2432,6 +2632,107 @@ mod tests {
     }
 
     #[test]
+    fn grid_size_tiers_scale_grid_and_remap_slots_without_losing_items() {
+        let mut state = ConsoleState {
+            items: vec![
+                DeskItem {
+                    id: 10,
+                    kind: DeskItemKind::App {
+                        app_id: "a".into(),
+                    },
+                    w: 1,
+                    h: 1,
+                },
+                DeskItem {
+                    id: 11,
+                    kind: DeskItemKind::App {
+                        app_id: "b".into(),
+                    },
+                    w: 1,
+                    h: 1,
+                },
+            ],
+            slots: HashMap::from([
+                (
+                    10,
+                    GridSlot {
+                        page: 0,
+                        col: 10,
+                        row: 5,
+                    },
+                ),
+                (
+                    11,
+                    GridSlot {
+                        page: 0,
+                        col: 0,
+                        row: 0,
+                    },
+                ),
+            ]),
+            grid_size: GridSize::Medium,
+            next_item_id: 12,
+            picker_open: false,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            background_open: false,
+            undo: None,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            folder_drag: None,
+            resize: None,
+            app_menu: None,
+            desktop_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            rename_error: None,
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        };
+        let medium = state.layout();
+        assert_eq!((medium.metrics.cols, medium.metrics.rows), (12, 7));
+        assert!(state.set_grid_size(GridSize::Large));
+        let large = state.layout();
+        assert_eq!((large.metrics.cols, large.metrics.rows), (9, 5));
+        assert!(large.metrics.cell > medium.metrics.cell);
+        assert_eq!(state.slots.len(), 2);
+        assert_eq!(large.placed(10).unwrap().page, 0);
+        assert_eq!(large.placed(11).unwrap().page, 0);
+        let text = state.config_text();
+        assert!(text.contains("grid_size=large"));
+        let parsed = ConsoleState::parse_config(&text).expect("grid config parses");
+        assert_eq!(parsed.grid_size, GridSize::Large);
+        assert_eq!(parsed.slots.len(), 2);
+
+        assert!(state.set_grid_size(GridSize::Small));
+        let small = state.layout();
+        assert_eq!((small.metrics.cols, small.metrics.rows), (15, 8));
+        assert!(small.metrics.cell < medium.metrics.cell);
+        assert_eq!(state.slots.len(), 2);
+        let a = small.placed(10).unwrap();
+        let b = small.placed(11).unwrap();
+        let overlaps = a.x < b.x + b.w
+            && b.x < a.x + a.w
+            && a.y < b.y + b.h
+            && b.y < a.y + a.h;
+        assert!(!overlaps, "网格切档后槽位不能重叠");
+        assert!(!state.set_grid_size(GridSize::Small));
+    }
+
+    #[test]
     fn folders_support_rectangular_sizes() {
         let mut folder = DeskItem {
             id: 1,
@@ -2459,7 +2760,7 @@ mod tests {
             h: 1,
         };
         app.clamp_size();
-        assert_eq!((app.w, app.h), (2, 2));
+        assert_eq!((app.w, app.h), (1, 1), "App 不再单项缩放，固定 1×1");
         assert!(app.is_square());
     }
 
@@ -2478,6 +2779,7 @@ mod plugin_size_tests {
         ConsoleState {
             items: default_items(Some(3)),
             slots: HashMap::new(),
+            grid_size: GridSize::Medium,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,

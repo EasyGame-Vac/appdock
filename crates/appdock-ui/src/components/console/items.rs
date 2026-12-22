@@ -19,11 +19,58 @@ fn accent_color() -> Color {
 }
 const CAPTION_H: f32 = 22.0;
 
+fn grid_visual_scale(w_px: f32, h_px: f32) -> f32 {
+    (w_px.min(h_px) / 100.0).clamp(0.78, 1.38)
+}
+
 /// 桌面 App 图标的标准边长；文件夹内图标复用同一尺寸，保持内外一致。
 fn app_icon_side(w_px: f32, h_px: f32) -> f32 {
-    (h_px - CAPTION_H - 12.0)
+    let scale = grid_visual_scale(w_px, h_px);
+    let caption_and_gap = (CAPTION_H + 12.0) * scale;
+    (h_px - caption_and_gap)
         .clamp(34.0, 340.0)
-        .min((w_px - 12.0).max(34.0))
+        .min((w_px - 12.0 * scale).max(34.0))
+}
+
+/// 文件夹与「系统功能」卡片共用的自适应网格尺寸：按实际 n×m 卡片和全局格子档位
+/// 计算内边距、图标基准边长与最多可排下的行列数，内容统一从左上角铺开。
+#[derive(Clone, Copy)]
+struct TileGrid {
+    pad: f32,
+    header_gap: f32,
+    gap: f32,
+    inner_h: f32,
+    mini: f32,
+    max_cols: usize,
+}
+
+fn tile_grid(s: &AppState, w_px: f32, h_px: f32) -> TileGrid {
+    let card_w = w_px.max(40.0);
+    let card_h = h_px.max(40.0);
+    let dense = card_w.min(card_h) < 150.0;
+    let pad = if dense { 8.0 } else { 12.0 };
+    let header_h = 20.0;
+    let header_gap = if dense { 6.0 } else { 8.0 };
+    let gap = if dense { 5.0 } else { 8.0 };
+    let inner_w = (card_w - pad * 2.0).max(20.0);
+    let inner_h = (card_h - pad * 2.0 - header_h - header_gap).max(20.0);
+    let standard_icon = app_icon_side(s.console.metrics().cell, s.console.metrics().cell);
+    let mini = if dense {
+        ((inner_w - gap) / 2.0)
+            .min((inner_h - gap) / 2.0)
+            .clamp(10.0, standard_icon)
+    } else {
+        standard_icon
+    };
+    let max_cols = (((inner_w + gap) / (mini + gap)).floor() as usize).clamp(1, 6);
+    TileGrid {
+        pad,
+        header_gap,
+        gap,
+        inner_h,
+        mini,
+        max_cols,
+    }
 }
 
 const DIRECT_DRAG_SLOP: f32 = 6.0;
@@ -198,7 +245,7 @@ fn rename_badge(key: String, folder_id: u64) -> El {
         .child(text("✎").font(T_MICRO).color(foreground()))
 }
 
-fn app_badge(s: &AppState, app_id: &str, level: u8) -> Option<El> {
+fn app_badge(s: &AppState, app_id: &str, scale: f32) -> Option<El> {
     let (color, label) = if s.dock.is_app_upgrading(app_id)
         || s.dock.launching.as_deref() == Some(app_id)
         || s.dock.is_uninstalling(app_id)
@@ -211,12 +258,9 @@ fn app_badge(s: &AppState, app_id: &str, level: u8) -> Option<El> {
     } else {
         return None;
     };
-    let base = match level {
-        1 => 17.0,
-        2 => 21.0,
-        _ => 25.0,
-    };
-    let size = if label.is_empty() { 12.0 } else { base };
+    let base = (17.0 * scale).clamp(13.0, 24.0);
+    let dot = (12.0 * scale).clamp(9.0, 17.0);
+    let size = if label.is_empty() { dot } else { base };
     let mut badge = el()
         .pin(None, Some(-4.0), Some(-4.0), None)
         .size(size, size)
@@ -225,7 +269,14 @@ fn app_badge(s: &AppState, app_id: &str, level: u8) -> Option<El> {
         .border(2.0, bg())
         .center();
     if !label.is_empty() {
-        badge = badge.child(text(label).font(T_BADGE).color(Color::WHITE));
+        badge = badge.child(
+            text(label)
+                .font(TextStyle::new(
+                    (10.5 * scale).clamp(8.5, 14.0),
+                    700.0,
+                ))
+                .color(Color::WHITE),
+        );
     }
     Some(badge)
 }
@@ -238,22 +289,12 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         return el();
     };
     let item_id = item.id;
-    let level = item.size_level();
     let editing = s.console.edit_mode && !ghost;
     let icon_side = app_icon_side(w_px, h_px);
-    let glyph_font = match level {
-        1 => 17.0,
-        2 => 48.0,
-        _ => 82.0,
-    };
-    let name_font = TextStyle::new(
-        match level {
-            1 => 12.5,
-            2 => 14.5,
-            _ => 16.5,
-        },
-        500.0,
-    );
+    // 图标与字体随全局网格档位统一缩放，而不是按单个图标档位。
+    let visual_scale = grid_visual_scale(w_px, h_px);
+    let glyph_font = icon_side * 0.255;
+    let name_font = TextStyle::new((12.5 * visual_scale).clamp(10.0, 17.5), 500.0);
     let mut shell = el().size(icon_side, icon_side).child(crate::art::app_icon_tile(
         s,
         app,
@@ -261,7 +302,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         icon_side * 0.26,
         glyph_font,
     ));
-    if let Some(b) = app_badge(s, &app.id, level) {
+    if let Some(b) = app_badge(s, &app.id, visual_scale) {
         shell = shell.child(b);
     }
     let inner = col()
@@ -269,8 +310,8 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         .h_full()
         .items_center()
         .justify_center()
-        .gap(6.0)
-        .padding(4.0)
+        .gap((6.0 * visual_scale).clamp(4.0, 9.0))
+        .padding((4.0 * visual_scale).clamp(2.0, 6.0))
         .child(shell)
         .child(
             text(app.name.clone())
@@ -332,8 +373,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
                 move |s: &mut AppState, _tx: &mut Tx| {
                     s.console_delete_app_from_desktop(&remove_app_id)
                 },
-            ))
-            .child(resize_handle(item_id));
+            ));
         return root;
     }
 
@@ -372,26 +412,66 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     // 标题像小组件一样放在卡片内部左上角，不再额外占下方 caption，底边自然对齐。
     let card_w = w_px.max(40.0);
     let card_h = h_px.max(40.0);
-    let dense = card_w.min(card_h) < 150.0;
-    let pad = if dense { 8.0 } else { 12.0 };
+    let min_card = card_w.min(card_h);
+    let tiny = min_card < 190.0;
+    let compact = min_card < 230.0;
+    let pad = if tiny {
+        6.0
+    } else if compact {
+        8.0
+    } else {
+        12.0
+    };
     let header_h = 20.0;
-    let header_gap = if dense { 6.0 } else { 8.0 };
-    let gap = if dense { 5.0 } else { 8.0 };
+    let header_gap = if tiny {
+        4.0
+    } else if compact {
+        6.0
+    } else {
+        8.0
+    };
+    let col_gap = if tiny {
+        5.0
+    } else if compact {
+        6.0
+    } else {
+        8.0
+    };
+    let row_gap = if tiny {
+        3.0
+    } else if compact {
+        4.0
+    } else {
+        6.0
+    };
+    let label_gap = if tiny { 1.0 } else { 2.0 };
+    let label_font_size = if tiny {
+        9.5
+    } else if compact {
+        10.5
+    } else {
+        (10.5 * grid_visual_scale(card_w, card_h)).clamp(10.0, 12.0)
+    };
+    let label_h = label_font_size * 1.35;
     let inner_w = (card_w - pad * 2.0).max(20.0);
     let inner_h = (card_h - pad * 2.0 - header_h - header_gap).max(20.0);
 
-    // 与桌面普通 App 图标同尺寸；1×1 小文件夹空间不足时才退化为 2×2 微缩预览。
-    let standard_icon = app_icon_side(s.console.metrics().cell, s.console.metrics().cell);
-    let mini = if dense {
-        ((inner_w - gap) / 2.0)
-            .min((inner_h - gap) / 2.0)
-            .clamp(10.0, standard_icon)
-    } else {
+    // 与桌面普通 App 图标同尺寸；空间足够时在图标下方显示软件名称，极小卡片退化为纯图标预览。
+    let cell = s.console.metrics().cell;
+    let standard_icon = app_icon_side(cell, cell);
+    let names_slot_h = standard_icon + label_gap + label_h;
+    let show_names = inner_w >= standard_icon && inner_h >= names_slot_h;
+    let mini = if show_names {
         standard_icon
+    } else {
+        ((inner_w - col_gap) / 2.0)
+            .min((inner_h - row_gap) / 2.0)
+            .clamp(10.0, standard_icon)
     };
+    let slot_h = if show_names { names_slot_h } else { mini };
     let total = apps.len();
-    let max_cols = (((inner_w + gap) / (mini + gap)).floor() as usize).clamp(1, 6);
-    let max_rows = (((inner_h + gap) / (mini + gap)).floor() as usize).clamp(1, 4);
+    let max_cols = (((inner_w + col_gap) / (mini + col_gap)).floor() as usize).clamp(1, 6);
+    let max_rows = (((inner_h + row_gap) / (slot_h + row_gap)).floor() as usize).clamp(1, 4);
     let cap = max_cols * max_rows;
     let overflow = total > cap;
     let shown_count = if overflow {
@@ -403,25 +483,42 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     // 固定图标尺寸，按可用宽度尽量多排；按行从左到右、从上到下铺开并锚定左上角。
     let cols = max_cols.min(slot_count.max(1));
     let rows = ((slot_count.max(1) + cols - 1) / cols).max(1);
-    let mut grid_col = col().gap(gap).items_start().justify_start();
+    let mut grid_col = col().gap(row_gap).items_start().justify_start();
     for r in 0..rows {
         let start = r * cols;
         if start >= slot_count {
             break;
         }
         let count = cols.min(slot_count - start);
-        let mut line = row().gap(gap).items_start().justify_start();
+        let mut line = row().gap(col_gap).items_start().justify_start();
         for c in 0..count {
             let idx = start + c;
             let slot = if idx < shown_count {
                 if let Some(app) = apps.get(idx).and_then(|id| s.dock.app(id)) {
-                    crate::art::app_icon_tile(s, app, mini, mini * 0.28, mini * 0.42)
+                    let mut slot = col()
+                        .w(mini)
+                        .items_center()
+                        .gap(label_gap)
+                        .child(crate::art::app_icon_tile(s, app, mini, mini * 0.28, mini * 0.42));
+                    if show_names {
+                        slot = slot.child(
+                            text(app.name.clone())
+                                .font(TextStyle::new(label_font_size, 500.0))
+                                .color(foreground())
+                                .align(Align::Center)
+                                .truncate()
+                                .w(mini),
+                        );
+                    }
+                    slot
+                } else if show_names {
+                    el().size(mini, slot_h)
                 } else {
                     el().size(mini, mini).radius(mini * 0.28).fill(overlay(0.06))
                 }
             } else if overflow {
                 let plus = total.saturating_sub(shown_count);
-                el().size(mini, mini)
+                let plus_tile = el().size(mini, mini)
                     .radius(mini * 0.28)
                     .fill(overlay(0.10))
                     .center()
@@ -429,7 +526,25 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                         text(format!("+{plus}"))
                             .font(TextStyle::new((mini * 0.32).max(10.0), 700.0))
                             .color(text2()),
-                    )
+                    );
+                if show_names {
+                    col()
+                        .w(mini)
+                        .items_center()
+                        .gap(label_gap)
+                        .child(plus_tile)
+                        .child(
+                            text("更多")
+                                .font(TextStyle::new(label_font_size, 500.0))
+                                .color(muted())
+                                .align(Align::Center)
+                                .w(mini),
+                        )
+                } else {
+                    plus_tile
+                }
+            } else if show_names {
+                el().size(mini, slot_h)
             } else {
                 el().size(mini, mini)
             };
@@ -725,24 +840,29 @@ fn system_tool_defs(theme_icon: &'static Icon) -> Vec<SystemTool> {
     ]
 }
 
-fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
-    let inner_w = (w_px - 28.0).max(120.0);
-    let cols: usize = if inner_w >= 520.0 {
-        6
-    } else if inner_w >= 270.0 {
-        3
-    } else {
-        2
-    };
-    let gap = 6.0f32;
-    let tile_w = ((inner_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(48.0);
-    let icon_s = if cols == 6 { 34.0 } else { 38.0 };
+fn render_system_tools(s: &AppState, grid: &TileGrid) -> El {
     let updates = s.dock.updates_count();
     let theme_icon = s.prefs.theme.icon();
     let tools = system_tool_defs(theme_icon);
-    let mut grid = col().w_full().h_full().gap(10.0).items_center().justify_center();
+    let cols = grid.max_cols.min(tools.len()).max(1);
+    let rows = tools.len().div_ceil(cols).max(1);
+    let gap = grid.gap;
+    let tile_w = grid.mini;
+    // 与文件夹图标同一套尺寸基准；给图标下方的文字留出高度，保证最小 3×2 也不溢出。
+    let label_size = (grid.mini * 0.165).clamp(10.0, 12.0);
+    let label_lh = label_size * 1.25;
+    let desired_icon = (grid.mini * 0.78).clamp(24.0, 72.0);
+    let row_budget =
+        ((grid.inner_h - gap * rows.saturating_sub(1) as f32) / rows as f32).max(24.0);
+    let icon_s = (row_budget - 4.0 - label_lh).min(desired_icon).max(20.0);
+    let mut table = col()
+        .w_full()
+        .h_full()
+        .gap(gap)
+        .items_start()
+        .justify_start();
     for chunk in tools.chunks(cols) {
-        let mut line = row().w_full().gap(gap).items_center().justify_center();
+        let mut line = row().gap(gap).items_start().justify_start();
         for tool in chunk {
             let key = tool.key.to_string();
             let title = tool.title;
@@ -750,7 +870,7 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
             let icon_ref = tool.icon;
             let mut icon_box = el()
                 .size(icon_s, icon_s)
-                .radius(11.0)
+                .radius(icon_s * 0.28)
                 .fill(accent.alpha(0.12))
                 .border(1.0, accent.alpha(0.20))
                 .center()
@@ -777,18 +897,18 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
                 .cursor(Cursor::Pointer)
                 .w(tile_w)
                 .items_center()
-                .gap(6.0)
-                .padding(6.0)
+                .gap(4.0)
                 .radius(10.0)
                 .hover_fill(overlay(0.04))
                 .press_scale(0.97)
                 .child(icon_box)
                 .child(
                     text(title)
-                        .font(TextStyle::new(11.0, 550.0))
+                        .font(TextStyle::new(label_size, 550.0))
                         .color(text2())
                         .align(Align::Center)
-                        .truncate(),
+                        .truncate()
+                        .w_full(),
                 );
             tile = match title {
                 "扫描软件" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.scan()),
@@ -807,22 +927,17 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
             };
             line = line.child(tile);
         }
-        if chunk.len() < cols {
-            for _ in chunk.len()..cols {
-                line = line.child(el().w(tile_w).h(1.0));
-            }
-        }
-        grid = grid.child(line);
+        table = table.child(line);
     }
-    let _ = h_px;
-    grid
+    table
 }
 
 fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     let item_id = item.id;
     let editing = s.console.edit_mode && !ghost;
     let card_h = h_px;
-    let tools = render_system_tools(s, w_px, card_h);
+    let grid = tile_grid(s, w_px, card_h);
+    let tools = render_system_tools(s, &grid);
     let tools = if editing { tools.inert() } else { tools };
     let card_header = widget_header(item_id, "系统功能".into(), &icons::GRID);
     let card = col()
@@ -842,14 +957,16 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
             },
         )
         .shadow(6.0, 18.0, card_shadow())
-        .padding(12.0)
-        .gap(8.0)
+        .padding(grid.pad)
+        .gap(grid.header_gap)
         .child(card_header)
         .child(
             col().key("system-card-body")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .items_start()
+                .justify_start()
                 .child(tools),
         );
     let inner = col()
