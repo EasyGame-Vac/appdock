@@ -436,7 +436,14 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
     } else if updating {
         let sweep = 0.14 + 0.68 * (((s.dock.clock as f32) * 0.9) % 1.0);
         cta_base()
-            .label("正在更新")
+            .role("button")
+            .label("停止更新队列")
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                s.dock.cancel_updates();
+            })
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
             .shadow(12.0, 30.0, accent.alpha(0.30))
@@ -446,15 +453,27 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
                     .radius(12.0)
                     .fill(white(0.28)),
             )
-            .child(icon(&icons::DOWNLOAD, 17.0).color(Color::WHITE))
-            .child(text("更新中…").font(T_DETAIL_CTA).color(Color::WHITE))
+            .child(icon(&icons::STOP, 17.0).color(Color::WHITE))
+            .child(text("更新中 · 点击停止").font(T_DETAIL_CTA).color(Color::WHITE))
     } else if queued {
+        let queued_id = app_id.clone();
         cta_base()
-            .label("排队更新中")
+            .role("button")
+            .label("取消排队")
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                if let Some(u) = s.dock.update_for_app(&queued_id) {
+                    let wid = u.winget_id.clone();
+                    s.dock.cancel_queued_update(&wid);
+                }
+            })
             .fill(overlay(0.05))
             .border(1.0, overlay(0.08))
-            .child(icon(&icons::DOWNLOAD, 17.0).color(muted()))
-            .child(text("排队更新中…").font(T_DETAIL_CTA).color(muted()))
+            .hover_fill(overlay(0.09))
+            .child(icon(&icons::CLOSE, 17.0).color(muted()))
+            .child(text("排队中 · 点击取消").font(T_DETAIL_CTA).color(muted()))
     } else if launching {
         cta_base()
             .label("启动中")

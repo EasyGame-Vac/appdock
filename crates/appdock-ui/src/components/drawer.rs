@@ -155,7 +155,7 @@ pub fn drawer(s: &AppState, viewport: Viewport) -> El {
             .child(text("检查更新").font(T_BTN).color(foreground()))
     };
 
-    let toolbar = row()
+    let mut toolbar = row()
         .w_full()
         .px(22.0)
         .pt(14.0)
@@ -164,6 +164,31 @@ pub fn drawer(s: &AppState, viewport: Viewport) -> El {
         .items_center()
         .child(all_btn)
         .child(check_btn);
+    if dock.has_update_work() {
+        toolbar = toolbar.child(
+            el().key("drawer-stop-updates")
+                .role("button")
+                .label("停止更新并清空队列")
+                .help("终止正在执行的 winget 更新并清空剩余队列")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(36.0)
+                .px(12.0)
+                .radius(9.0)
+                .gap(6.0)
+                .center()
+                .fill(danger_a(0.14))
+                .border(1.0, danger_a(0.34))
+                .hover_fill(danger_a(0.22))
+                .press_scale(0.985)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.dock.cancel_updates();
+                })
+                .child(icon(&icons::STOP, 13.0).color(danger_soft()))
+                .child(text("停止更新").font(T_BTN).color(danger_soft())),
+        );
+    }
 
     /* ---------- 列表 ---------- */
     let mut body = col()
@@ -483,17 +508,60 @@ fn update_item(
         .child(main);
 
     if active {
-        item = item.child(
-            el().min_w(52.0)
-                .center_y()
-                .child(text("更新中…").font(T_VER).color(accent_ink(accent))),
-        );
+        item = item
+            .child(
+                el().min_w(46.0)
+                    .center_y()
+                    .child(text("更新中…").font(T_VER).color(accent_ink(accent))),
+            )
+            .child(
+                el().key(format!("u-stop-{id}"))
+                    .role("button")
+                    .label(format!("停止更新 {}", app.name))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .h(30.0)
+                    .px(11.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(danger_a(0.14))
+                    .border(1.0, danger_a(0.32))
+                    .hover_fill(danger_a(0.22))
+                    .press_scale(0.96)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.dock.cancel_updates();
+                    })
+                    .child(text("停止").font(T_U_BTN).color(danger_soft())),
+            );
     } else if queued {
-        item = item.child(
-            el().min_w(46.0)
-                .center_y()
-                .child(text("排队中").font(T_VER).color(muted())),
-        );
+        let queued_id = app.winget_id.clone();
+        item = item
+            .child(
+                el().min_w(46.0)
+                    .center_y()
+                    .child(text("排队中").font(T_VER).color(muted())),
+            )
+            .child(
+                el().key(format!("u-dequeue-{id}"))
+                    .role("button")
+                    .label(format!("取消排队 {}", app.name))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .h(30.0)
+                    .px(11.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(overlay(0.05))
+                    .border(1.0, overlay(0.09))
+                    .hover_fill(overlay(0.10))
+                    .press_scale(0.96)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.dock.cancel_queued_update(&queued_id);
+                    })
+                    .child(text("取消").font(T_U_BTN).color(text2())),
+            );
     } else {
         let start_id = app.winget_id.clone();
         item = item.child(

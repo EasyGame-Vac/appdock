@@ -14,7 +14,7 @@ use crate::actions::{self, Launched};
 use crate::data::{AppItem, AppSource, category_label, format_size_mb};
 use crate::running::{self, RUNNING_POLL_SECS, RunningMatcher};
 use crate::scan;
-use crate::winget::{self, UpdateInfo};
+use crate::winget::{self, UpdateInfo, UpdateCancel, UpgradeOutcome};
 
 /// 每页展示的卡片数量，避免软件数量多时一次性构建整棵组件树。
 pub const PAGE_SIZE: usize = 24;
@@ -106,10 +106,11 @@ enum WorkerMsg {
     },
     Updates(Result<Vec<UpdateInfo>, String>),
     Upgrade {
+        seq: u64,
         winget_id: String,
         name: String,
         version: String,
-        result: Result<(), String>,
+        result: Result<UpgradeOutcome, String>,
     },
     Running(HashMap<String, Vec<u32>>),
     Stopped {
@@ -157,6 +158,10 @@ pub struct Dock {
     pub active_update: Option<String>,
     pub update_queue: VecDeque<String>,
     pub uninstalling: Vec<String>,
+    update_cancel: Option<Arc<UpdateCancel>>,
+    update_seq: u64,
+    /// 用户手动停止了更新队列（供活动中心区分“已取消”和“失败”）。
+    pub update_cancelled: bool,
     /// 卸载流程结果日志（按完成顺序追加），由 UI 同步到活动中心后清空消费游标。
     pub uninstall_log: Vec<UninstallRecord>,
     ignore_scans: usize,
@@ -252,6 +257,9 @@ impl Dock {
             active_update: None,
             update_queue: VecDeque::new(),
             uninstalling: Vec::new(),
+            update_cancel: None,
+            update_seq: 0,
+            update_cancelled: false,
             uninstall_log: Vec::new(),
             ignore_scans: 0,
             clock: 0.0,
@@ -1014,6 +1022,7 @@ impl Dock {
         if ids.is_empty() {
             return;
         }
+        self.update_cancelled = false;
         for id in ids {
             if let Some(u) = self.updates.iter_mut().find(|u| u.winget_id == id) {
                 u.error = None;
@@ -1026,6 +1035,46 @@ impl Dock {
         }
     }
 
+    /// 是否有正在执行或排队中的 winget 更新。
+    pub fn has_update_work(&self) -> bool {
+        self.active_update.is_some() || !self.update_queue.is_empty()
+    }
+
+    /// 停止当前更新并清空剩余队列：终止正在运行的 winget 进程树，迟到的后台结果会被丢弃。
+    pub fn cancel_updates(&mut self) -> bool {
+        if !self.has_update_work() {
+            return false;
+        }
+        self.update_seq = self.update_seq.wrapping_add(1);
+        if let Some(token) = self.update_cancel.take() {
+            token.cancel();
+        }
+        self.active_update = None;
+        self.update_queue.clear();
+        self.update_cancelled = true;
+        self.push_toast(ToastKind::Info, ToastIcon::Stop, "已停止更新队列");
+        true
+    }
+
+    /// 取消队列中的某一项（不影响正在执行的更新）。
+    pub fn cancel_queued_update(&mut self, winget_id: &str) -> bool {
+        let Some(pos) = self.update_queue.iter().position(|q| q == winget_id) else {
+            return false;
+        };
+        self.update_queue.remove(pos);
+        true
+    }
+
+    /// 应用退出时停止 winget 更新并终止子进程树，避免残留 winget/安装器继续占用系统。
+    pub fn shutdown_updates(&mut self) {
+        self.update_seq = self.update_seq.wrapping_add(1);
+        if let Some(token) = self.update_cancel.take() {
+            token.cancel();
+        }
+        self.active_update = None;
+        self.update_queue.clear();
+    }
+
     fn begin_upgrade(&mut self, winget_id: String, _notice: bool) {
         let Some(u) = self.updates.iter().find(|u| u.winget_id == winget_id) else {
             self.active_update = None;
@@ -1036,12 +1085,18 @@ impl Dock {
         if let Some(u) = self.updates.iter_mut().find(|u| u.winget_id == winget_id) {
             u.error = None;
         }
+        self.update_cancelled = false;
+        self.update_seq = self.update_seq.wrapping_add(1);
+        let seq = self.update_seq;
+        let cancel = Arc::new(UpdateCancel::new());
+        self.update_cancel = Some(cancel.clone());
         self.active_update = Some(winget_id.clone());
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         thread::spawn(move || {
-            let result = winget::upgrade(&winget_id);
+            let result = winget::upgrade_with_cancel(&winget_id, &cancel);
             let _ = tx.send(WorkerMsg::Upgrade {
+                seq,
                 winget_id,
                 name,
                 version,
@@ -1055,13 +1110,23 @@ impl Dock {
 
     fn handle_upgrade(
         &mut self,
+        seq: u64,
         winget_id: String,
         name: String,
         version: String,
-        result: Result<(), String>,
+        result: Result<UpgradeOutcome, String>,
     ) -> bool {
+        // 已取消/已被新一轮更新取代的旧任务结果直接丢弃，不能污染当前队列状态。
+        if seq != self.update_seq || self.active_update.as_deref() != Some(winget_id.as_str()) {
+            return false;
+        }
+        self.update_cancel = None;
         match result {
-            Ok(()) => {
+            Ok(UpgradeOutcome::Cancelled) => {
+                self.active_update = None;
+                self.update_cancelled = true;
+            }
+            Ok(UpgradeOutcome::Updated) => {
                 self.updates.retain(|u| u.winget_id != winget_id);
                 self.updated_log.insert(
                     0,
@@ -1087,6 +1152,7 @@ impl Dock {
             }
         }
         if self.active_update.is_none()
+            && !self.update_cancelled
             && let Some(next) = self.update_queue.pop_front()
         {
             self.begin_upgrade(next, false);
@@ -1221,6 +1287,7 @@ impl Dock {
                 let valid: Vec<String> = self.updates.iter().map(|u| u.winget_id.clone()).collect();
                 self.update_queue.retain(|q| valid.contains(q));
                 if self.active_update.is_none()
+                    && !self.update_cancelled
                     && let Some(next) = self.update_queue.pop_front()
                 {
                     self.begin_upgrade(next, false);
@@ -1338,13 +1405,15 @@ impl Dock {
                     changed |= self.handle_updates(r);
                 }
                 Ok(WorkerMsg::Upgrade {
+                    seq,
                     winget_id,
                     name,
                     version,
                     result,
                 }) => {
-                    changed = true;
-                    changed |= self.handle_upgrade(winget_id, name, version, result);
+                    if self.handle_upgrade(seq, winget_id, name, version, result) {
+                        changed = true;
+                    }
                 }
                 Ok(WorkerMsg::Running(r)) => {
                     if self.handle_running(r) {
@@ -1730,5 +1799,55 @@ mod tests {
         assert_eq!(d.size_known_count(), 2);
         assert_eq!(d.size_unknown_count(), 1);
         assert_eq!(d.total_size_label(), "1000 MB");
+    }
+
+    #[test]
+    fn cancel_updates_stops_queue_and_ignores_stale_results() {
+        let mut d = Dock::with_items(vec![]);
+        d.updates = vec![update_for("Alpha", "2.0"), update_for("Beta", "2.0")];
+        d.active_update = Some("Vendor.Alpha".into());
+        d.update_queue.push_back("Vendor.Beta".into());
+        d.update_seq = 7;
+
+        assert!(d.has_update_work());
+        assert!(d.cancel_updates());
+        assert!(!d.has_update_work());
+        assert!(d.update_cancelled);
+        assert!(!d.cancel_updates(), "second cancel should be a no-op");
+
+        // 迟到的旧升级结果（旧 seq）必须被丢弃，不能清掉更新项或弹成功记录。
+        d.tx
+            .send(WorkerMsg::Upgrade {
+                seq: 7,
+                winget_id: "Vendor.Alpha".into(),
+                name: "Alpha".into(),
+                version: "2.0".into(),
+                result: Ok(UpgradeOutcome::Updated),
+            })
+            .unwrap();
+        assert!(!d.tick(0.1));
+        assert_eq!(d.updates.len(), 2);
+        assert!(d.updated_log.is_empty());
+        assert!(d.active_update.is_none());
+    }
+
+    #[test]
+    fn cancel_queued_update_only_removes_that_queue_entry() {
+        let mut d = Dock::with_items(vec![]);
+        d.updates = vec![
+            update_for("Alpha", "2.0"),
+            update_for("Beta", "2.0"),
+            update_for("Gamma", "2.0"),
+        ];
+        d.active_update = Some("Vendor.Alpha".into());
+        d.update_queue.push_back("Vendor.Beta".into());
+        d.update_queue.push_back("Vendor.Gamma".into());
+        assert!(d.cancel_queued_update("Vendor.Beta"));
+        assert_eq!(
+            d.update_queue.iter().cloned().collect::<Vec<_>>(),
+            vec!["Vendor.Gamma".to_string()]
+        );
+        assert!(d.active_update.is_some());
+        assert!(!d.cancel_queued_update("Vendor.Beta"));
     }
 }

@@ -891,7 +891,26 @@ impl AppState {
                     .updated_log
                     .len()
                     .saturating_sub(self.host_activity.updated_log_len);
-                if updated > 0 {
+                if self.dock.update_cancelled {
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Cancelled,
+                        "已停止更新队列",
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("更新中心"),
+                            ActivityLevel::Info,
+                            "已停止更新队列",
+                            format!("本次已更新 {updated} 个软件，剩余更新已取消。"),
+                        )
+                        .key("winget-update-result")
+                        .action(ActivityAction::new(
+                            "打开更新中心",
+                            ActivityActionKind::OpenUpdateCenter,
+                        )),
+                    );
+                } else if updated > 0 {
                     let names: Vec<String> = self
                         .dock
                         .updated_log
@@ -1199,8 +1218,9 @@ impl AppState {
         }
     }
 
-    /// 应用退出时通知更新器（交由 `Drop` 完成收尾）。
+    /// 应用退出时通知更新器（交由 `Drop` 完成收尾），并终止正在运行的 winget 更新进程树。
     pub fn on_app_quit(&mut self) {
+        self.dock.shutdown_updates();
         self.plugins.shutdown_tasks();
         if let Some(updater) = self.updater.as_mut() {
             updater.on_quit();
