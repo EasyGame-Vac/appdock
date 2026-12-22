@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 use rune::tok::motion as motion_tok;
 use rune::tok::TextStyle;
-use rune::{Beat, Color, Curve, Easing, Sequence, SpringPair, Transition};
+use rune::{Beat, Color, Curve, Easing, LoopSpec, Sequence, SpringPair, Transition};
 
 /* ---------------- 调色板 ---------------- */
 
@@ -467,8 +467,8 @@ pub const LIGHT_THEMES: [Palette; 6] = [
     },
 ];
 
-/// 面板 / 卡片表面色（GitHub 主题下为纯白，其它浅色主题为顶栏色，深色主题为分隔表面色）。
-pub fn panel_bg() -> Color {
+/// 面板 / 卡片等界面表面的纯色底（不含界面透明度，用于徽标描边 / 遮挡等必须不透明的场景）。
+fn panel_bg_raw() -> Color {
     match (color_theme(), is_dark()) {
         (ColorTheme::Github, false) => hex(0xffffff),
         (ColorTheme::Github, true) => hex(0x161b22),
@@ -477,7 +477,16 @@ pub fn panel_bg() -> Color {
     }
 }
 
-pub fn panel_muted_bg() -> Color {
+pub fn panel_bg_solid() -> Color {
+    panel_bg_raw()
+}
+
+/// 面板 / 卡片表面色，随设置中的「界面不透明度」一起透出壁纸。
+pub fn panel_bg() -> Color {
+    ui_surface(panel_bg_raw(), 1.0)
+}
+
+fn panel_muted_bg_raw() -> Color {
     match (color_theme(), is_dark()) {
         (ColorTheme::Github, false) => hex(0xf6f8fa),
         (ColorTheme::Github, true) => hex(0x21262d),
@@ -485,14 +494,26 @@ pub fn panel_muted_bg() -> Color {
     }
 }
 
+pub fn panel_muted_bg_solid() -> Color {
+    panel_muted_bg_raw()
+}
+
+pub fn panel_muted_bg() -> Color {
+    ui_surface(panel_muted_bg_raw(), 1.0)
+}
+
 /// 标题栏表面色：GitHub 浅色主题下为截图中的深灰蓝标题条。
-pub fn header_bg() -> Color {
+fn header_bg_raw() -> Color {
     match (color_theme(), is_dark()) {
         (ColorTheme::Github, false) => hex(0x24292f),
         (ColorTheme::Github, true) => hex(0x161b22),
         (_, true) => hex(pal().topbar),
         (_, false) => hex(pal().sidebar),
     }
+}
+
+pub fn header_bg() -> Color {
+    ui_surface(header_bg_raw(), 1.0)
 }
 
 pub fn header_text() -> Color {
@@ -515,6 +536,10 @@ pub fn card_bg() -> Color {
     panel_bg()
 }
 
+pub fn card_bg_solid() -> Color {
+    panel_bg_solid()
+}
+
 pub fn card_border() -> Color {
     overlay(0.10)
 }
@@ -531,9 +556,34 @@ pub fn card_shadow_soft() -> Color {
 pub const DARK: Palette = DARK_THEMES[0];
 pub const LIGHT: Palette = LIGHT_THEMES[0];
 
+/// 界面不透明度可调范围与默认值（由设置页「界面不透明度」控制）。
+pub const MIN_UI_OPACITY: f32 = 0.35;
+pub const DEFAULT_UI_OPACITY: f32 = 0.80;
+
 thread_local! {
     static DARK_MODE: Cell<bool> = const { Cell::new(true) };
     static COLOR_THEME: Cell<ColorTheme> = const { Cell::new(ColorTheme::Graphite) };
+    static UI_OPACITY: Cell<f32> = const { Cell::new(DEFAULT_UI_OPACITY) };
+}
+
+/// 设置当前界面不透明度（0.35~1.0）；根视图每帧从偏好同步一次。
+pub fn set_ui_opacity(value: f32) {
+    let value = if value.is_finite() {
+        value.clamp(MIN_UI_OPACITY, 1.0)
+    } else {
+        DEFAULT_UI_OPACITY
+    };
+    UI_OPACITY.with(|c| c.set(value));
+}
+
+pub fn ui_opacity() -> f32 {
+    UI_OPACITY.with(|c| c.get())
+}
+
+/// 将表面色按「基础透明度 × 界面不透明度」转为带 alpha 的颜色。
+#[inline]
+pub fn ui_surface(color: Color, base_alpha: f32) -> Color {
+    color.alpha((base_alpha * ui_opacity()).clamp(0.0, 1.0))
 }
 
 /// 切换当前线程渲染使用的调色板（根视图每帧调用一次）。
@@ -637,19 +687,33 @@ pub fn drawer_bg() -> Color {
 }
 
 pub fn drawer_bg_deep() -> Color {
-    hex(pal().drawer_bg_deep)
+    ui_surface(hex(pal().drawer_bg_deep), 1.0)
 }
 
-pub fn modal_bg() -> Color {
+pub fn modal_bg_solid() -> Color {
     hex(pal().modal_bg)
 }
 
-pub fn modal_bg_deep() -> Color {
+pub fn modal_bg() -> Color {
+    ui_surface(modal_bg_solid(), 1.0)
+}
+
+pub fn modal_bg_deep_solid() -> Color {
     hex(pal().modal_bg_deep)
 }
 
+pub fn modal_bg_deep() -> Color {
+    ui_surface(modal_bg_deep_solid(), 1.0)
+}
+
+/// 浮层（下拉菜单 / 右键菜单 / Toast 等）底色：比普通面板更不透明，避免透出下层文字造成重叠；
+/// 配合 `El::backdrop_blur` 使用形成磨砂玻璃效果。
+pub fn floating_bg() -> Color {
+    modal_bg_solid().alpha((0.58 + 0.42 * ui_opacity()).clamp(0.0, 1.0))
+}
+
 pub fn toast_bg() -> Color {
-    hex(pal().toast_bg)
+    ui_surface(hex(pal().toast_bg), 1.0)
 }
 
 pub fn foreground() -> Color {
@@ -716,6 +780,70 @@ pub const ART_OK: u32 = 0x5be39b;
 pub const ART_OK_SOFT: u32 = 0x86efb4;
 pub const ART_DANGER: u32 = 0xff6178;
 pub const ART_DANGER_SOFT: u32 = 0xff9ba8;
+
+/* ---------------- 响应式窗口尺寸 ---------------- */
+
+/// 当前窗口的逻辑尺寸（点），供弹窗按可用窗口做尺寸夹取。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Viewport {
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    /// 全屏模式整页缩放系数：以常用桌面窗口 1440×900 为基准放大整套现有 UI，
+    /// 让大屏下字号、图标与卡片同步变大，同时保留同一套页面布局。
+    pub fn fullscreen_zoom(self) -> f32 {
+        if !self.width.is_finite() || !self.height.is_finite() {
+            return 1.0;
+        }
+        (self.width / 1440.0)
+            .min(self.height / 900.0)
+            .clamp(1.0, 2.4)
+    }
+
+    /// 窗口较小时收紧弹窗距窗口边缘的安全边距。
+    pub fn is_compact(self) -> bool {
+        self.width < 980.0 || self.height < 680.0
+    }
+
+    pub fn margin(self) -> f32 {
+        if self.is_compact() { 12.0 } else { 24.0 }
+    }
+
+    /// 按首选尺寸夹取弹窗：永远不超过窗口减去两侧安全边距。
+    pub fn fit_dialog(self, preferred_w: f32, preferred_h: f32) -> (f32, f32) {
+        let pad = self.margin() * 2.0;
+        let w = preferred_w.min((self.width - pad).max(120.0));
+        let h = preferred_h.min((self.height - pad).max(120.0));
+        (w, h)
+    }
+
+    pub fn fit_width(self, preferred_w: f32) -> f32 {
+        let pad = self.margin() * 2.0;
+        preferred_w.min((self.width - pad).max(120.0))
+    }
+
+    pub fn fit_height(self, preferred_h: f32) -> f32 {
+        let pad = self.margin() * 2.0;
+        preferred_h.min((self.height - pad).max(120.0))
+    }
+}
+
+/// 系统壁纸的中性遮罩透明度：只由背景设置（壁纸档位 / 柔和清透）决定，
+/// 不读取明暗或配色主题，保证切换主题时背景完全不变。
+/// 壁纸层固定用中性黑色叠加，遮罩强度比早期深色主题版本明显降低。
+pub fn wallpaper_veil_alpha(variant: u8, soft: bool) -> f32 {
+    match (variant, soft) {
+        (1, false) => 0.0,
+        (_, true) => 0.30,
+        _ => 0.14,
+    }
+}
 
 /* ---------------- 动效 token ---------------- */
 
@@ -788,6 +916,90 @@ pub const TOAST_IN_BEATS: &[Beat] = &[
 /// 一次性浮入序列的便捷构造。
 pub fn toast_in_sequence() -> Sequence {
     Sequence::new(TOAST_IN_BEATS)
+}
+
+/// Toast 退场：轻微下滑并淡出（由 Toast 栈的 `child_exit` 触发）。
+pub fn toast_exit_transition() -> Transition {
+    Transition::offset(0.0, 10.0).combined(Transition::opacity())
+}
+
+pub const TOAST_EXIT_CURVE: Curve = Curve::tween(0.16, Easing::EASE_IN);
+
+/// 小坞待机呼吸循环（约 3.2s）：轻微上下漂浮 + 缩放 + 极轻摆动。
+pub const MASCOT_IDLE_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(1.0).translate(0.0, 0.0).scale(1.0).rotate(0.0),
+    Beat::new(0.8)
+        .opacity(1.0)
+        .translate(0.0, -3.0)
+        .scale(1.012)
+        .rotate(0.01)
+        .easing(Easing::EASE_IN_OUT),
+    Beat::new(1.6).opacity(1.0).translate(0.0, 0.0).scale(1.0).rotate(0.0).easing(Easing::EASE_IN_OUT),
+    Beat::new(2.4)
+        .opacity(1.0)
+        .translate(0.0, -3.0)
+        .scale(1.012)
+        .rotate(-0.01)
+        .easing(Easing::EASE_IN_OUT),
+    Beat::new(3.2).opacity(1.0).translate(0.0, 0.0).scale(1.0).rotate(0.0).easing(Easing::EASE_IN_OUT),
+];
+
+/// 待机呼吸是无限循环；`Sequence` 默认只播一次并停在末帧，必须加 `.repeating()`。
+pub fn mascot_idle_loop() -> LoopSpec {
+    LoopSpec::sequence(Sequence::new(MASCOT_IDLE_BEATS).repeating())
+}
+
+/// 小坞悬停挥手 4 帧循环（每帧 0.18s，周期 0.72s）：帧序 1 → 2 → 3 → 2。
+/// 每帧一层图片，用透明度硬切实现逐帧动画；Reduce Motion 下由 Rune 自动停在首帧（帧 1）。
+const MASCOT_WAVE_L1_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.179).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.18).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.72).opacity(0.0).easing(Easing::LINEAR),
+];
+
+const MASCOT_WAVE_L2_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.179).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.18).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.359).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.36).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.539).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.54).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.719).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.72).opacity(0.0).easing(Easing::LINEAR),
+];
+
+const MASCOT_WAVE_L3_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.359).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.36).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.539).opacity(1.0).easing(Easing::LINEAR),
+    Beat::new(0.54).opacity(0.0).easing(Easing::LINEAR),
+    Beat::new(0.72).opacity(0.0).easing(Easing::LINEAR),
+];
+
+/// 取挥手帧 `frame`（1/2/3）的循环透明度轨道。
+pub fn mascot_wave_loop(frame: usize) -> LoopSpec {
+    let beats = match frame {
+        1 => MASCOT_WAVE_L1_BEATS,
+        2 => MASCOT_WAVE_L2_BEATS,
+        _ => MASCOT_WAVE_L3_BEATS,
+    };
+    LoopSpec::sequence(Sequence::new(beats).repeating())
+}
+
+/// 贴边收起的小坞被悬停唤醒、全身像展开时的一次性轻弹（约 0.34s）。
+pub const MASCOT_PEEK_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).rotate(0.0).scale(0.90),
+    Beat::new(0.10).opacity(1.0).rotate(-0.045).scale(1.025),
+    Beat::new(0.20).opacity(1.0).rotate(0.03).scale(0.995),
+    Beat::new(0.27).opacity(1.0).rotate(-0.015).scale(1.004),
+    Beat::new(0.34).opacity(1.0).rotate(0.0).scale(1.0).easing(Easing::EASE_OUT),
+];
+
+pub fn mascot_peek_wake() -> Sequence {
+    Sequence::new(MASCOT_PEEK_BEATS)
 }
 
 /* ---------------- 文字样式 ---------------- */

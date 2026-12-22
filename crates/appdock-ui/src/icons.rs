@@ -90,6 +90,16 @@ line_icon!(
 );
 line_icon!(CLOSE, "close", r##"<path d="M6 6l12 12M18 6 6 18"/>"##);
 line_icon!(
+    FULLSCREEN,
+    "fullscreen",
+    r##"<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>"##
+);
+line_icon!(
+    EXIT_FULLSCREEN,
+    "exit-fullscreen",
+    r##"<path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/>"##
+);
+line_icon!(
     ARROW_RIGHT,
     "arrow-right",
     r##"<path d="M5 12h14M13 6l6 6-6 6"/>"##
@@ -203,6 +213,11 @@ line_icon!(
     INFO,
     "info",
     r##"<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><circle cx="12" cy="8" r="1" fill="currentColor" stroke="none"/>"##
+);
+line_icon!(
+    PUZZLE,
+    "puzzle",
+    r##"<path d="M5.5 7h3a2.5 2.5 0 0 1 5 0h3a1.5 1.5 0 0 1 1.5 1.5v2.45a2.5 2.5 0 0 1 0 5v2.55a1.5 1.5 0 0 1-1.5 1.5h-2a2.5 2.5 0 0 0-5 0h-4a1.5 1.5 0 0 1-1.5-1.5V8.5A1.5 1.5 0 0 1 5.5 7z"/>"##
 );
 line_icon!(
     SPARKLE,

@@ -6,18 +6,21 @@
 #![forbid(unsafe_code)]
 
 pub mod activity;
+pub mod ai;
 pub mod art;
+pub mod assistant;
 pub mod components;
 pub mod console;
 pub mod devctl;
 pub mod icons;
+pub mod media_session;
 pub mod pages;
 pub mod plugin_market;
 pub mod plugins;
 pub mod theme;
 pub mod update;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,31 +29,76 @@ use activity::{
     ActivityAction, ActivityActionKind, ActivityLevel, ActivitySource, ActivityState, ActivityTab,
     NewMessage, NewTask, TaskStatus,
 };
-use appdock_core::{AppItem, Dock, ToastIcon, ToastKind};
-use console::{AppMenuState, ConsoleState, DeskDrag, DeskResize, DeskItemKind, PickerTab, WidgetKind};
+use appdock_core::{AppItem, Dock, ToastIcon, ToastKind, UninstallOutcome};
+use console::{
+    AppMenuState, ConsoleState, ConsoleUndo, DeskDrag, DeskItemKind, DeskResize, PickerTab,
+    WidgetKind,
+};
 use devctl::{DevctlOp, DevctlState};
+use media_session::MediaSessionState;
 use plugin_market::{MarketEffect, MarketTab, PluginMarketState};
 use plugins::PluginState;
 use rune::{Pixels, TextEdit, Tx, Waker};
+use serde_json::{Value, json};
 
 pub use components::view;
 
 thread_local! {
     static BRAND_PIXELS: RefCell<Option<Pixels>> = const { RefCell::new(None) };
+    static XIAOWU_WAVE_PIXELS: RefCell<[Option<Pixels>; 4]> = const { RefCell::new([None, None, None, None]) };
+    static XIAOWU_FACE_PIXELS: RefCell<Option<Pixels>> = const { RefCell::new(None) };
 }
 
-/// 内嵌应用头像（`assets/icon.png`）解码后的像素纹理，供顶栏 / 设置「关于」品牌区显示。
+/// 贴边收起时的圆形头像图标（assets/xiaowu-face.png，透明背景）。
+pub fn xiaowu_face_pixels() -> Pixels {
+    XIAOWU_FACE_PIXELS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            let bytes = include_bytes!("../../../assets/xiaowu-face.png");
+            let (w, h, rgba) = rune::raster_rgba_contain(bytes, 144, 144, rune::ImageLimits::new())
+                .expect("内嵌小坞头像 assets/xiaowu-face.png 解码失败");
+            *slot = Some(Pixels::from_rgba(w, h, rgba));
+        }
+        slot.as_ref().expect("内嵌小坞头像纹理缺失").clone()
+    })
+}
+
+/// 小坞 4 帧挥手序列帧（assets/xiaowu-wave-0..3.png，Gemini 生成并抠图对齐，透明背景）。
+const XIAOWU_WAVE_FRAME_BYTES: [&[u8]; 4] = [
+    include_bytes!("../../../assets/xiaowu-wave-0.png"),
+    include_bytes!("../../../assets/xiaowu-wave-1.png"),
+    include_bytes!("../../../assets/xiaowu-wave-2.png"),
+    include_bytes!("../../../assets/xiaowu-wave-3.png"),
+];
+
+/// 右下角小坞全身像第 `index` 帧（0 为待机，1..=3 为挥手帧），缓存为 Rune GPU 纹理。
+pub fn xiaowu_wave_pixels(index: usize) -> Pixels {
+    let index = index.min(3);
+    XIAOWU_WAVE_PIXELS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot[index].is_none() {
+            let bytes = XIAOWU_WAVE_FRAME_BYTES[index];
+            let (w, h, rgba) = rune::raster_rgba_contain(bytes, 360, 720, rune::ImageLimits::new())
+                .expect("内嵌小坞挥手帧 assets/xiaowu-wave-*.png 解码失败");
+            slot[index] = Some(Pixels::from_rgba(w, h, rgba));
+        }
+        slot[index].as_ref().expect("内嵌小坞挥手帧纹理缺失").clone()
+    })
+}
+
+/// 内嵌品牌头像（`assets/brand-avatar.png`：从 `icon.png` 裁剪面部并针对 28px 顶栏显示锐化的 56px 小图）
+/// 解码后的像素纹理，供顶栏 / 设置「关于」品牌区显示。
 pub fn brand_pixels() -> Pixels {
     BRAND_PIXELS.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
-            let bytes = include_bytes!("../../../assets/icon.png");
-            let (w, h, rgba) = rune::raster_rgba_contain(bytes, 256, 256, rune::ImageLimits::new())
-                .expect("内嵌应用图标 assets/icon.png 解码失败");
+            let bytes = include_bytes!("../../../assets/brand-avatar.png");
+            let (w, h, rgba) = rune::raster_rgba_contain(bytes, 56, 56, rune::ImageLimits::new())
+                .expect("内嵌品牌头像 assets/brand-avatar.png 解码失败");
             *slot = Some(Pixels::from_rgba(w, h, rgba));
         }
         slot.as_ref()
-            .expect("内嵌应用图标纹理缺失")
+            .expect("内嵌品牌头像纹理缺失")
             .clone()
     })
 }
@@ -179,14 +227,64 @@ pub enum Page {
     Plugin,
 }
 
+/// 减少动效偏好：默认跟随系统「减少动画」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionPref {
+    System,
+    Reduce,
+    Full,
+}
+
+impl MotionPref {
+    pub fn label(self) -> &'static str {
+        match self {
+            MotionPref::System => "跟随系统",
+            MotionPref::Reduce => "减少动效",
+            MotionPref::Full => "完整动效",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            MotionPref::System => "system",
+            MotionPref::Reduce => "reduce",
+            MotionPref::Full => "full",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "system" => Some(MotionPref::System),
+            "reduce" | "on" => Some(MotionPref::Reduce),
+            "full" | "off" => Some(MotionPref::Full),
+            _ => None,
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            MotionPref::System => MotionPref::Reduce,
+            MotionPref::Reduce => MotionPref::Full,
+            MotionPref::Full => MotionPref::System,
+        }
+    }
+}
+
 /// 可持久化的应用设置（保存在 `%APPDATA%\AppDock\settings.ini`）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: ThemeMode,
     pub color_theme: theme::ColorTheme,
     pub auto_check_updates: bool,
     pub watch_running: bool,
     pub show_store_apps: bool,
+    pub motion: MotionPref,
+    /// 顶栏 / 侧边栏 / 面板 / 小组件等界面表面的不透明度（0.35~1.0）。
+    pub ui_opacity: f32,
+    /// 允许本地 MCP 服务执行 AppDock 工具（只读与可撤销动作）。
+    pub ai_enabled: bool,
+    /// 内置助手使用的模型（provider/model#variant）；空字符串表示跟随 OpenCode 默认。
+    pub assistant_model: String,
 }
 
 impl Default for Preferences {
@@ -197,6 +295,10 @@ impl Default for Preferences {
             auto_check_updates: true,
             watch_running: true,
             show_store_apps: true,
+            motion: MotionPref::System,
+            ui_opacity: theme::DEFAULT_UI_OPACITY,
+            ai_enabled: true,
+            assistant_model: String::new(),
         }
     }
 }
@@ -237,12 +339,16 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         format!(
-            "theme={}\ncolor_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\n",
+            "theme={}\ncolor_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nai_enabled={}\nassistant_model={}\n",
             self.theme.key(),
             self.color_theme.key(),
             u8::from(self.auto_check_updates),
             u8::from(self.watch_running),
             u8::from(self.show_store_apps),
+            self.motion.key(),
+            self.ui_opacity,
+            u8::from(self.ai_enabled),
+            self.assistant_model,
         )
     }
 
@@ -289,6 +395,26 @@ impl Preferences {
                         prefs.show_store_apps = v;
                     }
                 }
+                "motion" => {
+                    if let Some(pref) = MotionPref::from_key(value) {
+                        prefs.motion = pref;
+                    }
+                }
+                "ui_opacity" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        prefs.ui_opacity = v.clamp(theme::MIN_UI_OPACITY, 1.0);
+                    }
+                }
+                "ai_enabled" => {
+                    if let Some(v) = flag {
+                        prefs.ai_enabled = v;
+                    }
+                }
+                "assistant_model" => {
+                    prefs.assistant_model = value.to_string();
+                }
                 _ => {}
             }
         }
@@ -307,8 +433,34 @@ struct HostActivitySync {
     winget_queue_len: usize,
     winget_task: Option<String>,
     updated_log_len: usize,
+    uninstall_tasks: HashMap<String, String>,
+    uninstall_log_len: usize,
     app_update: Option<update::AppUpdateStatus>,
     app_update_task: Option<String>,
+}
+
+/// 软件扫描缓存路径：启动首帧先恢复上次桌面 / 软件库，后台扫描完成后再覆盖校正。
+pub fn scan_cache_path() -> PathBuf {
+    config_dir().join("apps-cache.bin")
+}
+
+fn hydrate_scan_cache(dock: &mut Dock) {
+    #[cfg(not(test))]
+    {
+        // 无头场景 / 快照工具保持确定性，不读取用户缓存。
+        if rune::is_headless() {
+            return;
+        }
+        match appdock_core::scan_cache::load(&scan_cache_path()) {
+            Ok(Some(items)) => dock.hydrate_cached_items(items),
+            Ok(None) => {}
+            Err(e) => eprintln!("AppDock: 忽略不可用的软件扫描缓存：{e}"),
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = dock;
+    }
 }
 
 /// 整个客户端的状态：核心领域状态 + 仅属于 UI 的输入框、设置与图标缓存。
@@ -322,12 +474,16 @@ pub struct AppState {
     /// 从控制台打开的软件详情弹窗（覆盖在控制台上，不切换到软件库）。
     pub detail_modal: Option<String>,
     pub console: ConsoleState,
+    /// 系统媒体控制（SMTC）桥接状态：最新快照、封面纹理与后台轮询句柄（懒启动）。
+    pub media_session: MediaSessionState,
     /// 是否已用 Dock 的扫描结果初始化过控制台 AppIcon（避免扫描前误删配置里的软件）。
     pub console_apps_seeded: bool,
     pub devctl: DevctlState,
     pub plugins: PluginState,
     /// 当前显示的顶级插件页面 `(plugin_id, page_id)`。
     pub active_plugin_page: Option<(String, String)>,
+    /// 当前展开的插件下拉选择器标识（宿主临时状态，不写入插件配置）。
+    pub plugin_select_open: Option<String>,
     pub market: PluginMarketState,
     pub settings_open: bool,
     /// 顶栏左上角「切换页面」下拉菜单是否展开。
@@ -337,6 +493,21 @@ pub struct AppState {
     pub activity: ActivityState,
     pub activity_open: bool,
     pub activity_tab: ActivityTab,
+    /// 是否处于无边框全屏模式；界面仍是完整的现有 AppDock 页面，只按窗口尺寸整页缩放。
+    pub big_picture: bool,
+    /// 上一次交给 Rune `Cx::zoom` 的整页缩放，用于从缩放后的窗口点还原真实窗口尺寸。
+    pub(crate) applied_ui_zoom: Cell<f32>,
+    /// AI 接入（本地 MCP Server + OpenCode 配置）状态。
+    pub ai: ai::AiState,
+    /// 待确认 / 已生成的 AI 高影响动作计划（仅内存保存，不落盘）。
+    pub ai_plans: Vec<ai::AiPlan>,
+    /// 当前在 AppDock 原生确认弹窗中等待用户确认的 plan_id。
+    pub ai_confirm: Option<String>,
+    ai_plan_seq: u64,
+    /// 内置 AI 助手（OpenCode ACP）。
+    pub assistant: assistant::AssistantState,
+    /// 已经落盘的软件扫描时间戳，避免每帧重复写扫描缓存。
+    scan_cache_saved_at: Option<f64>,
     host_activity: HostActivitySync,
     icons: RefCell<IconCache>,
     /// 系统桌面壁纸缓存：`None` 尚未加载，`Some(None)` 加载失败。
@@ -350,6 +521,15 @@ impl Default for AppState {
         dock.set_auto_check_updates(prefs.auto_check_updates);
         dock.set_watch_running(prefs.watch_running);
         dock.set_show_store_apps(prefs.show_store_apps);
+        hydrate_scan_cache(&mut dock);
+        let mut ai = ai::AiState::default();
+        ai.set_enabled(prefs.ai_enabled);
+        let mut assistant_state = assistant::AssistantState::default();
+        assistant_state.model = if prefs.assistant_model.trim().is_empty() {
+            assistant::opencode_default_model()
+        } else {
+            Some(prefs.assistant_model.clone())
+        };
         Self {
             dock,
             search: TextEdit::default(),
@@ -358,10 +538,12 @@ impl Default for AppState {
             detail_app: None,
             detail_modal: None,
             console: ConsoleState::load(),
+            media_session: MediaSessionState::default(),
             console_apps_seeded: false,
             devctl: DevctlState::new(),
             plugins: PluginState::load(),
             active_plugin_page: None,
+            plugin_select_open: None,
             market: PluginMarketState::new(),
             settings_open: false,
             nav_menu_open: false,
@@ -370,6 +552,14 @@ impl Default for AppState {
             activity: ActivityState::load(),
             activity_open: false,
             activity_tab: ActivityTab::Messages,
+            big_picture: false,
+            applied_ui_zoom: Cell::new(1.0),
+            ai,
+            ai_plans: Vec::new(),
+            ai_confirm: None,
+            ai_plan_seq: 0,
+            assistant: assistant_state,
+            scan_cache_saved_at: None,
             host_activity: HostActivitySync::default(),
             icons: RefCell::new(IconCache::default()),
             wallpaper: RefCell::new(None),
@@ -387,7 +577,12 @@ impl AppState {
     pub fn set_waker(&mut self, waker: Waker) {
         self.devctl.set_waker(waker.clone());
         self.plugins.set_waker(waker.clone());
-        self.market.set_waker(waker);
+        self.market.set_waker(waker.clone());
+        self.assistant.set_waker(waker.clone());
+        self.ai.set_waker(waker);
+        if !rune::is_headless() {
+            self.ai.start(&config_dir());
+        }
     }
 
     /// 每帧推进自更新状态机；返回 `true` 表示界面需要重绘。
@@ -395,12 +590,7 @@ impl AppState {
         let Some(updater) = self.updater.as_mut() else {
             return false;
         };
-        let mut toasts = Vec::new();
-        let changed = updater.poll(&mut self.update, tx, &mut toasts);
-        for (kind, icon, text) in toasts {
-            self.dock.push_toast(kind, icon, text);
-        }
-        changed
+        updater.poll(&mut self.update, tx)
     }
 
     /// 打开活动中心弹窗（消息 / 任务）。
@@ -417,6 +607,33 @@ impl AppState {
 
     pub fn close_activity(&mut self) {
         self.activity_open = false;
+    }
+
+    /* ---------------- 全屏模式（保留完整现有界面，仅隐藏窗口边框并整页缩放） ---------------- */
+
+    /// 进入无边框全屏：保留当前页面、弹窗与桌面编辑等既有状态，只切换窗口全屏。
+    pub fn enter_big_picture(&mut self, tx: &mut Tx) {
+        if self.big_picture {
+            return;
+        }
+        self.big_picture = true;
+        tx.set_full_screen(true);
+    }
+
+    pub fn exit_big_picture(&mut self, tx: &mut Tx) {
+        if !self.big_picture {
+            return;
+        }
+        self.big_picture = false;
+        tx.set_full_screen(false);
+    }
+
+    pub fn toggle_big_picture(&mut self, tx: &mut Tx) {
+        if self.big_picture {
+            self.exit_big_picture(tx);
+        } else {
+            self.enter_big_picture(tx);
+        }
     }
 
     pub fn post_activity_message(&mut self, draft: NewMessage) -> bool {
@@ -726,6 +943,99 @@ impl AppState {
         self.host_activity.winget_active = self.dock.active_update.clone();
         self.host_activity.winget_queue_len = self.dock.update_queue.len();
 
+        /* ---------- 软件卸载 ---------- */
+        let active_uninstalls: Vec<String> = self.dock.uninstalling.clone();
+        for id in &active_uninstalls {
+            if !self.host_activity.uninstall_tasks.contains_key(id) {
+                let name = self
+                    .dock
+                    .app(id)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                let task_id = self.activity.start_task(
+                    NewTask::new(ActivitySource::host("软件卸载"), format!("卸载 {name}"))
+                        .key(format!("uninstall-{id}"))
+                        .subtitle("正在运行卸载程序，完成后自动重新扫描"),
+                );
+                let _ = self
+                    .activity
+                    .update_task(&task_id, None, "正在运行卸载程序…");
+                self.host_activity.uninstall_tasks.insert(id.clone(), task_id);
+                changed = true;
+            }
+        }
+        let new_uninstall_count = self
+            .dock
+            .uninstall_log
+            .len()
+            .saturating_sub(self.host_activity.uninstall_log_len);
+        if new_uninstall_count > 0 {
+            let start = self.host_activity.uninstall_log_len;
+            let records = self.dock.uninstall_log[start..].to_vec();
+            self.host_activity.uninstall_log_len = self.dock.uninstall_log.len();
+            for record in records {
+                let task_id = self.host_activity.uninstall_tasks.remove(&record.id);
+                let (status, status_text, level, title, body, action) = match record.outcome {
+                    UninstallOutcome::Removed => (
+                        TaskStatus::Succeeded,
+                        format!("已卸载 {}", record.name),
+                        ActivityLevel::Success,
+                        format!("已卸载 {}", record.name),
+                        "卸载流程已完成并重新扫描。".to_string(),
+                        None,
+                    ),
+                    UninstallOutcome::NotRemoved(Some(err)) => (
+                        TaskStatus::Failed(err.clone()),
+                        format!("卸载失败：{err}"),
+                        ActivityLevel::Error,
+                        format!("卸载 {} 失败", record.name),
+                        err,
+                        Some(ActivityAction::new(
+                            "打开软件库",
+                            ActivityActionKind::OpenLibrary,
+                        )),
+                    ),
+                    UninstallOutcome::NotRemoved(None) => (
+                        TaskStatus::Failed("仍检测到软件".into()),
+                        format!("卸载流程结束，但仍检测到 {}", record.name),
+                        ActivityLevel::Warning,
+                        format!("卸载未完成：{}", record.name),
+                        "卸载流程已结束，但软件仍在本机；可能已取消 UAC 或卸载程序未移除软件。"
+                            .into(),
+                        Some(ActivityAction::new(
+                            "打开软件库",
+                            ActivityActionKind::OpenLibrary,
+                        )),
+                    ),
+                    UninstallOutcome::ScanFailed(err) => (
+                        TaskStatus::Failed(err.clone()),
+                        format!("卸载流程结束，但重新扫描失败：{err}"),
+                        ActivityLevel::Error,
+                        format!("卸载 {} 后重新扫描失败", record.name),
+                        err,
+                        Some(ActivityAction::new(
+                            "打开软件库",
+                            ActivityActionKind::OpenLibrary,
+                        )),
+                    ),
+                };
+                if let Some(task_id) = task_id {
+                    changed |= self.activity.finish_task(&task_id, status, status_text);
+                }
+                let mut draft = NewMessage::new(
+                    ActivitySource::host("软件卸载"),
+                    level,
+                    title,
+                    body,
+                )
+                .key(format!("uninstall-result-{}", record.id));
+                if let Some(action) = action {
+                    draft = draft.action(action);
+                }
+                changed |= self.activity.post_message(draft);
+            }
+        }
+
         /* ---------- AppDock 自身更新 ---------- */
         let app_status = self.update.status.clone();
         if self.host_activity.app_update.as_ref() != Some(&app_status) {
@@ -873,7 +1183,7 @@ impl AppState {
     pub fn app_check_updates(&mut self, _tx: &mut Tx) {
         let Some(updater) = self.updater.as_mut() else {
             self.dock.push_toast(
-                ToastKind::Info,
+                ToastKind::Warn,
                 ToastIcon::Info,
                 "当前运行模式未启动更新服务",
             );
@@ -907,6 +1217,18 @@ impl AppState {
         }
     }
 
+    /// 打开 `%APPDATA%\AppDock` 配置目录（多处入口共用同一条失败提示）。
+    pub fn open_config_dir(&mut self) {
+        let dir = config_dir().display().to_string();
+        if let Err(e) = appdock_core::actions::open_folder(&dir) {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Folder,
+                format!("无法打开配置目录：{e}"),
+            );
+        }
+    }
+
     pub fn set_theme(&mut self, mode: ThemeMode, tx: &mut Tx) {
         self.prefs.theme = mode;
         tx.set_color_scheme(mode.color_scheme());
@@ -933,6 +1255,24 @@ impl AppState {
     pub fn set_show_store_apps(&mut self, on: bool) {
         self.prefs.show_store_apps = on;
         self.dock.set_show_store_apps(on);
+        self.save_prefs();
+    }
+
+    pub fn set_motion_pref(&mut self, pref: MotionPref) {
+        self.prefs.motion = pref;
+        self.save_prefs();
+    }
+
+    /// 调整界面表面（顶栏 / 侧边栏 / 面板 / 小组件）不透明度；实时生效并保存。
+    pub fn set_ui_opacity(&mut self, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        let value = value.clamp(theme::MIN_UI_OPACITY, 1.0);
+        if (self.prefs.ui_opacity - value).abs() < 0.0005 {
+            return;
+        }
+        self.prefs.ui_opacity = value;
         self.save_prefs();
     }
 
@@ -1016,17 +1356,22 @@ impl AppState {
     pub fn go_page(&mut self, page: Page) {
         self.page = page;
         self.nav_menu_open = false;
+        self.plugin_select_open = None;
         if page != Page::Plugin {
             self.active_plugin_page = None;
         }
         self.detail_app = None;
         self.detail_modal = None;
         self.console.picker_open = false;
+        self.console.picker_search.replace_text("");
+        self.console.background_open = false;
         self.console.app_menu = None;
         self.console.desktop_menu = None;
         self.console.menu_dismiss_item = None;
         self.console.folder_panel = None;
+        self.console.folder_drag = None;
         self.console.rename_folder = None;
+        self.console.rename_error = None;
         self.console.edit_mode = false;
         self.console.drag = None;
         self.console.resize = None;
@@ -1046,10 +1391,29 @@ impl AppState {
         self.nav_menu_open = false;
         self.dock.close_drawer();
         self.go_page(Page::Plugin);
+        self.plugin_select_open = None;
         self.active_plugin_page = Some((plugin_id.to_string(), page_id.to_string()));
         let now = self.dock.clock;
         if self.plugins.page_state(plugin_id, page_id).is_none() {
             self.plugins.page_force_render(plugin_id, page_id, now);
+        }
+    }
+
+    pub fn plugin_select_is_open(&self, id: &str) -> bool {
+        self.plugin_select_open.as_deref() == Some(id)
+    }
+
+    pub fn plugin_select_toggle(&mut self, id: &str) {
+        if self.plugin_select_open.as_deref() == Some(id) {
+            self.plugin_select_open = None;
+        } else {
+            self.plugin_select_open = Some(id.to_string());
+        }
+    }
+
+    pub fn plugin_select_close(&mut self, id: &str) {
+        if self.plugin_select_open.as_deref() == Some(id) {
+            self.plugin_select_open = None;
         }
     }
 
@@ -1060,6 +1424,7 @@ impl AppState {
         action: String,
         args: serde_json::Value,
     ) {
+        self.plugin_select_open = None;
         if let Some(reason) = self.plugins.page_blocked_reason(plugin_id, page_id) {
             self.dock.push_toast(
                 ToastKind::Warn,
@@ -1079,6 +1444,41 @@ impl AppState {
                 format!("插件页面操作未执行：{plugin_id} 正在处理其他操作"),
             );
         }
+    }
+
+    /// checkbox 点击：先在宿主侧乐观翻转视觉状态，再执行插件 action；
+    /// 插件成功返回后以权威 UI 覆盖，失败则自动回滚。
+    pub fn plugin_page_checkbox_action(
+        &mut self,
+        plugin_id: &str,
+        page_id: &str,
+        checkbox_key: &str,
+        action: String,
+        args: serde_json::Value,
+    ) {
+        self.plugin_select_open = None;
+        if let Some(reason) = self.plugins.page_blocked_reason(plugin_id, page_id) {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件页面操作失败：{reason}"),
+            );
+            return;
+        }
+        let now = self.dock.clock;
+        if !self
+            .plugins
+            .page_start_action(plugin_id, page_id, action, args, now)
+        {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件页面操作未执行：{plugin_id} 正在处理其他操作"),
+            );
+            return;
+        }
+        self.plugins
+            .page_toggle_checkbox_optimistic(plugin_id, page_id, checkbox_key);
     }
 
     pub fn plugin_page_retry(&mut self, plugin_id: &str, page_id: &str) {
@@ -1143,12 +1543,15 @@ impl AppState {
             self.detail_modal = None;
             return true;
         }
-        if let Some(menu) = &self.console.app_menu
-            && (self.dock.app(&menu.app_id).is_none()
-                || !self.console.items.iter().any(|i| i.id == menu.item_id))
-        {
-            self.console.app_menu = None;
-            return true;
+        if let Some(menu) = &self.console.app_menu {
+            let stale = match &menu.target {
+                console::DeskMenuTarget::App { app_id } => self.dock.app(app_id).is_none(),
+                _ => false,
+            } || menu.item_id.is_some_and(|id| !self.console.items.iter().any(|i| i.id == id));
+            if stale {
+                self.console.app_menu = None;
+                return true;
+            }
         }
         if let Some(fid) = self.console.folder_panel
             && !self
@@ -1168,17 +1571,44 @@ impl AppState {
                 .any(|i| i.id == fid && matches!(i.kind, DeskItemKind::Folder { .. }))
         {
             self.console.rename_folder = None;
+            self.console.rename_error = None;
             return true;
         }
         false
     }
 
-    /* ---------------- 控制台：桌面 / 系统功能 / 小组件 / AppIcon / 文件夹 ---------------- */
+    /* ---------------- 控制台：桌面 / 小组件 / AppIcon / 文件夹 ---------------- */
 
     fn persist_console(&mut self) {
         if let Err(e) = self.console.save_config() {
             self.dock
                 .push_toast(ToastKind::Warn, ToastIcon::Info, format!("保存控制台配置失败：{e}"));
+        }
+    }
+
+    /// 在真实扫描（首次扫描、手动扫描、升级 / 卸载后自动重扫）完成后把软件库快照落盘，
+    /// 供下一次启动首帧同步恢复。返回 `true` 表示写盘失败并产生了可见错误提示。
+    pub fn sync_scan_cache(&mut self) -> bool {
+        let Some(scan_at) = self.dock.last_scan_at else {
+            return false;
+        };
+        if self.scan_cache_saved_at == Some(scan_at) {
+            return false;
+        }
+        self.scan_cache_saved_at = Some(scan_at);
+        if self.dock.items.is_empty() {
+            return false;
+        }
+        match appdock_core::scan_cache::save(&scan_cache_path(), &self.dock.items) {
+            Ok(()) => false,
+            Err(e) => {
+                self.dock.push_toast(
+                    ToastKind::Warn,
+                    ToastIcon::Info,
+                    format!("保存软件扫描缓存失败：{e}"),
+                );
+                true
+            }
         }
     }
 
@@ -1206,27 +1636,16 @@ impl AppState {
         let Some(app) = self.dock.app(app_id) else {
             return;
         };
-        let name = app.name.clone();
-        if self.dock.is_running(app_id) {
-            self.dock.push_toast(
-                ToastKind::Info,
-                ToastIcon::Info,
-                format!("{name} 已在运行，已切换到前台"),
-            );
-            return;
-        }
-        if self.dock.launching.as_deref() == Some(app_id) {
-            self.dock.push_toast(
-                ToastKind::Info,
-                ToastIcon::Info,
-                format!("{name} 正在启动…"),
-            );
-            return;
-        }
-        if self.dock.is_uninstalling(app_id) || self.dock.is_app_upgrading(app_id) {
+        if self.dock.is_running(app_id)
+            || self.dock.launching.as_deref() == Some(app_id)
+            || self.dock.is_uninstalling(app_id)
+            || self.dock.is_app_upgrading(app_id)
+        {
             return;
         }
         if !app.can_launch() {
+            // 桌面图标没有内联错误位：直接点击无启动入口的 App 时保留一条明确错误提示。
+            let name = app.name.clone();
             self.dock.push_toast(
                 ToastKind::Warn,
                 ToastIcon::Info,
@@ -1250,54 +1669,84 @@ impl AppState {
         self.console_launch_app(app_id);
     }
 
-    fn console_drag_geometry(&self, item_id: u64, pointer: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    fn console_item_anchor(&self, item_id: u64) -> [f32; 4] {
         let layout = self.console.layout();
-        if let Some(placed) = layout.placed(item_id) {
-            let rect = layout.item_rect(placed);
-            let size = [rect[2], rect[3]];
-            let grab = [
-                (pointer[0] - rect[0]).clamp(0.0, rect[2]),
-                (pointer[1] - rect[1]).clamp(0.0, rect[3]),
-            ];
-            (size, grab)
-        } else {
-            ([72.0, 72.0], [36.0, 36.0])
-        }
+        layout
+            .placed(item_id)
+            .map(|p| layout.item_rect(p))
+            .unwrap_or([
+                self.console.root_rect[0] + self.console.root_rect[2] * 0.5 - 60.0,
+                self.console.root_rect[1] + 180.0,
+                120.0,
+                120.0,
+            ])
     }
 
-    pub fn console_open_app_menu(&mut self, item_id: u64, app_id: &str) {
+    /// 为任意桌面项（App / 文件夹 / 小组件）打开统一操作菜单；锚点可为对象矩形或指针点。
+    pub fn console_open_item_menu(&mut self, item_id: u64, anchor: Option<[f32; 4]>) {
+        let Some(item) = self.console.item(item_id).cloned() else {
+            return;
+        };
+        let target = match item.kind {
+            DeskItemKind::App { app_id } => {
+                if self.dock.app(&app_id).is_none() {
+                    return;
+                }
+                console::DeskMenuTarget::App { app_id }
+            }
+            DeskItemKind::Folder { .. } => console::DeskMenuTarget::Folder,
+            _ => console::DeskMenuTarget::Widget,
+        };
+        let anchor = anchor.unwrap_or_else(|| self.console_item_anchor(item_id));
+        self.console.desktop_menu = None;
+        self.console.background_open = false;
+        self.console.app_menu = Some(AppMenuState {
+            target,
+            item_id: Some(item_id),
+            anchor,
+        });
+        self.console.menu_dismiss_item = None;
+    }
+
+    /// 为 Dock 图标 / 无桌面项的 App 打开操作菜单（菜单锚定到指针点）。
+    pub fn console_open_app_menu_at(&mut self, app_id: &str, anchor: [f32; 4]) {
         if self.dock.app(app_id).is_none() {
             return;
         }
         self.console.desktop_menu = None;
         self.console.app_menu = Some(AppMenuState {
-            app_id: app_id.to_string(),
-            item_id,
+            target: console::DeskMenuTarget::App {
+                app_id: app_id.to_string(),
+            },
+            item_id: None,
+            anchor,
         });
         self.console.menu_dismiss_item = None;
-        let (ghost_size, _) = self.console_drag_geometry(item_id, [0.0, 0.0]);
-        self.console.drag = Some(DeskDrag {
-            item_id,
-            active: false,
-            snapshot: self.console.items.clone(),
-            pointer: [0.0, 0.0],
-            merge_target: None,
-            drop_target: None,
-            drop_after: false,
-            ghost_size,
-            grab_offset: [ghost_size[0] * 0.5, ghost_size[1] * 0.5],
+    }
+
+    /// 兼容旧调用：按桌面项锚点打开 App 操作菜单。
+    pub fn console_open_app_menu(&mut self, item_id: u64, app_id: &str) {
+        if self.dock.app(app_id).is_none() {
+            return;
+        }
+        let anchor = self.console_item_anchor(item_id);
+        self.console.desktop_menu = None;
+        self.console.app_menu = Some(AppMenuState {
+            target: console::DeskMenuTarget::App {
+                app_id: app_id.to_string(),
+            },
+            item_id: Some(item_id),
+            anchor,
         });
+        self.console.menu_dismiss_item = None;
     }
 
     pub fn console_close_app_menu(&mut self) {
         self.console.app_menu = None;
-        if self.console.drag.as_ref().is_some_and(|d| !d.active) {
-            self.console.drag = None;
-        }
     }
 
-    /// 弹窗打开时点到桌面其他元素的观察回调：关闭弹窗，并记住这次按压命中的 App，
-    /// 让随后的“按住拖动”进入拖拽状态、单击不误触启动。
+    /// 菜单打开时点到桌面其他元素的观察回调：关闭菜单，并记住这次按压命中的桌面项，
+    /// 让这次点击只用于关闭菜单、不误触该项的主操作。
     pub fn console_menu_outside_press(&mut self, window_x: f32, window_y: f32) {
         if self.console.app_menu.is_none() {
             return;
@@ -1310,32 +1759,71 @@ impl AppState {
         let hit = layout
             .hit_test(page, window_x, window_y, None)
             .map(|p| p.item_id);
-        let hit_is_app = hit.is_some_and(|id| {
-            self.console
-                .item(id)
-                .is_some_and(|item| matches!(item.kind, DeskItemKind::App { .. }))
-        });
         self.console.app_menu = None;
-        self.console.menu_dismiss_item = if hit_is_app { hit } else { None };
-        if self.console.drag.as_ref().is_some_and(|d| !d.active) {
-            self.console.drag = None;
-        }
+        self.console.menu_dismiss_item = hit;
     }
 
+    /* ---------------- 撤销 / 移除 / 添加 / Dock 固定 ---------------- */
+
+    fn set_console_undo(
+        &mut self,
+        label: impl Into<String>,
+        items: Vec<console::DeskItem>,
+        slots: HashMap<u64, console::GridSlot>,
+    ) {
+        self.console.undo = Some(ConsoleUndo {
+            label: label.into(),
+            items,
+            slots,
+            expires_at: self.dock.clock + 6.0,
+        });
+    }
+
+    pub fn console_undo(&mut self) -> bool {
+        let Some(undo) = self.console.undo.take() else {
+            return false;
+        };
+        self.console.items = undo.items;
+        self.console.slots = undo.slots;
+        self.console.drag = None;
+        self.console.resize = None;
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.menu_dismiss_item = None;
+        self.console.folder_panel = None;
+        self.console.rename_folder = None;
+        for item in self.console.items.clone() {
+            if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
+                self.console.ensure_note(item.id);
+            }
+        }
+        self.console.clamp_page();
+        self.persist_console();
+        true
+    }
+
+    pub fn console_dismiss_undo(&mut self) {
+        self.console.undo = None;
+    }
+
+    /// 从桌面移除 App（不卸载软件、不影响 Dock 固定），可撤销、不弹 Toast。
     pub fn console_delete_app_from_desktop(&mut self, app_id: &str) {
+        let snapshot = self.console.items.clone();
+        let slots = self.console.slots.clone();
+        let name = self
+            .dock
+            .app(app_id)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| app_id.to_string());
         if self.console.hide_app(app_id) {
-            self.persist_console();
+            if self.console.app_menu.as_ref().is_some_and(|m| {
+                matches!(&m.target, console::DeskMenuTarget::App { app_id: id } if id == app_id)
+            }) {
+                self.console.app_menu = None;
+            }
             self.console.clamp_page();
-            let name = self
-                .dock
-                .app(app_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| app_id.to_string());
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Trash,
-                format!("已将 {name} 从桌面移除（可在「添加小部件 → 添加应用」或软件详情重新添加）"),
-            );
+            self.persist_console();
+            self.set_console_undo(format!("已从桌面移除「{name}」"), snapshot, slots);
         }
     }
 
@@ -1345,26 +1833,136 @@ impl AppState {
         }
         if self.console.restore_app(app_id) {
             self.persist_console();
-            let name = self
-                .dock
-                .app(app_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| app_id.to_string());
-            self.dock.push_toast(
-                ToastKind::Ok,
-                ToastIcon::Check,
-                format!("已将 {name} 添加到桌面"),
-            );
+            self.console.clamp_page();
         }
     }
 
+    pub fn console_remove_widget(&mut self, id: u64) {
+        let Some(title) = self.console.item(id).map(|i| i.title()) else {
+            return;
+        };
+        let snapshot = self.console.items.clone();
+        let slots = self.console.slots.clone();
+        if let Some(kind) = self.console.remove_item(id) {
+            if kind.widget_plugin() == Some(WidgetKind::Music)
+                && !self.console.has_kind(WidgetKind::Music)
+            {
+                self.console.music_stop();
+            }
+            self.plugins.forget_item(id);
+            self.console.clamp_page();
+            self.persist_console();
+            self.set_console_undo(format!("已移除小组件「{title}」"), snapshot, slots);
+        }
+    }
+
+    pub fn console_toggle_dock_pin(&mut self, app_id: &str) -> bool {
+        if self.dock.app(app_id).is_none() {
+            return false;
+        }
+        let pinned = self.console.is_pinned(app_id);
+        if !pinned {
+            let count = self
+                .console
+                .pinned_apps
+                .iter()
+                .filter(|id| self.dock.app(id).is_some())
+                .count();
+            if count >= 4 {
+                return false;
+            }
+        }
+        self.console.toggle_pin(app_id);
+        self.persist_console();
+        true
+    }
+
+    pub fn console_dock_pinned_count(&self) -> usize {
+        self.console
+            .pinned_apps
+            .iter()
+            .filter(|id| self.dock.app(id).is_some())
+            .count()
+    }
+
+    pub fn console_remove_app_from_folder(&mut self, folder_id: u64, app_id: &str) {
+        if self.console.remove_app_from_folder(folder_id, app_id) {
+            self.persist_console();
+        }
+    }
+
+    pub fn console_dissolve_folder(&mut self, folder_id: u64) {
+        let Some(title) = self
+            .console
+            .item(folder_id)
+            .filter(|i| i.is_folder())
+            .map(|i| i.title())
+        else {
+            return;
+        };
+        let snapshot = self.console.items.clone();
+        let slots = self.console.slots.clone();
+        if self.console.dissolve_folder(folder_id) {
+            self.console.clamp_page();
+            self.persist_console();
+            self.set_console_undo(format!("已解散文件夹「{title}」"), snapshot, slots);
+        }
+    }
+
+    /* ---------------- 添加面板 / 背景面板 / 编辑态 ---------------- */
+
     pub fn console_open_picker(&mut self) {
         self.console.picker_open = true;
-        self.console.picker_tab = PickerTab::Recommended;
-        self.console.picker_category = console::PickerCategory::All;
+        self.console.picker_tab = PickerTab::Widgets;
+        self.console.picker_search.replace_text("");
         self.console.app_menu = None;
         self.console.desktop_menu = None;
+        self.console.background_open = false;
         self.console.rename_folder = None;
+        self.console.rename_error = None;
+    }
+
+    pub fn console_open_picker_apps(&mut self, tx: &mut Tx) {
+        self.console.picker_open = true;
+        self.console.picker_tab = PickerTab::Apps;
+        self.console.picker_search.replace_text("");
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.background_open = false;
+        tx.focus("picker-app-search", true);
+    }
+
+    pub fn console_close_picker(&mut self) {
+        self.console.picker_open = false;
+        self.console.picker_search.replace_text("");
+    }
+
+    pub fn console_set_picker_tab(&mut self, tab: PickerTab, tx: &mut Tx) {
+        self.console.picker_tab = tab;
+        if tab == PickerTab::Apps {
+            tx.focus("picker-app-search", true);
+        }
+    }
+
+    pub fn console_open_background(&mut self) {
+        self.console.background_open = true;
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.picker_open = false;
+    }
+
+    pub fn console_close_background(&mut self) {
+        self.console.background_open = false;
+    }
+
+    pub fn console_set_wallpaper_variant(&mut self, variant: u8) {
+        self.console.wallpaper_variant = variant.min(2);
+        self.persist_console();
+    }
+
+    pub fn console_set_wallpaper_soft(&mut self, soft: bool) {
+        self.console.wallpaper_soft = soft;
+        self.persist_console();
     }
 
     pub fn console_set_edit_mode(&mut self, on: bool) {
@@ -1383,21 +1981,24 @@ impl AppState {
     pub fn console_edit_enter(&mut self) {
         self.console.app_menu = None;
         self.console.desktop_menu = None;
+        self.console.background_open = false;
+        self.console.picker_open = false;
         self.console.menu_dismiss_item = None;
         self.console_set_edit_mode(true);
     }
 
-    /// 关闭桌面空白处右键的“添加已安装软件”菜单。
+    /// 关闭桌面空白处右键功能菜单。
     pub fn console_close_desktop_menu(&mut self) {
         self.console.desktop_menu = None;
-        self.console.desktop_menu_search = TextEdit::default();
     }
 
-    /// 右键桌面空白处：在指针位置打开“添加已安装软件”菜单；
-    /// 点在桌面图标 / 小组件 / 文件夹上时只关闭旧菜单，不弹出。
-    pub fn console_desktop_secondary_press(&mut self, window_x: f32, window_y: f32, tx: &mut Tx) {
+    /// 右键桌面（空白处 / 任意项）：由控制台根视图统一命中判断。
+    /// 空白处打开桌面功能菜单（整理桌面 / 添加软件… / 添加小组件… / 更换背景…）；
+    /// 命中 App / 文件夹 / 小组件打开对应操作菜单。
+    pub fn console_desktop_secondary_press(&mut self, window_x: f32, window_y: f32, _tx: &mut Tx) {
         if self.console.edit_mode
             || self.console.picker_open
+            || self.console.background_open
             || self.console.folder_panel.is_some()
             || self.console.rename_folder.is_some()
         {
@@ -1408,16 +2009,27 @@ impl AppState {
             .console
             .page
             .min(layout.page_count().saturating_sub(1));
-        if layout.hit_test(page, window_x, window_y, None).is_some() {
+        if let Some(placed) = layout.hit_test(page, window_x, window_y, None) {
+            // 右键菜单锚定在实际点击位置；高文件夹 / 小组件若按整体矩形定位会被顶到屏幕顶端。
+            self.console.desktop_menu = None;
+            self.console_open_item_menu(
+                placed.item_id,
+                Some([window_x, window_y, 0.0, 0.0]),
+            );
+            return;
+        }
+        // 底部 Dock 区域由 Dock 图标自己的次级按压处理；空白处不弹菜单，避免与 Dock 菜单抢事件。
+        if window_y
+            >= self.console.root_rect[1] + self.console.root_rect[3] - 100.0
+        {
             self.console.desktop_menu = None;
             return;
         }
         self.console.app_menu = None;
         self.console.drag = None;
         self.console.resize = None;
-        self.console.desktop_menu_search = TextEdit::default();
+        self.console.menu_dismiss_item = None;
         self.console.desktop_menu = Some([window_x, window_y]);
-        tx.focus("desk-menu-search", true);
     }
 
     pub fn console_edit_exit(&mut self, _tx: &mut Tx) {
@@ -1425,61 +2037,22 @@ impl AppState {
             return;
         }
         self.console_set_edit_mode(false);
-        self.dock
-            .push_toast(ToastKind::Info, ToastIcon::Check, "已完成桌面编辑");
-    }
-
-    pub fn console_cycle_wallpaper(&mut self) {
-        self.console.wallpaper_variant = (self.console.wallpaper_variant + 1) % 3;
-        let names = ["系统壁纸 · 标准", "系统壁纸 · 通透", "纯色背景"];
-        self.dock.push_toast(
-            ToastKind::Ok,
-            ToastIcon::Check,
-            format!("背景已切换：{}", names[self.console.wallpaper_variant as usize]),
-        );
-    }
-
-    pub fn console_toggle_wallpaper_effect(&mut self) {
-        self.console.wallpaper_soft = !self.console.wallpaper_soft;
-        self.dock.push_toast(
-            ToastKind::Info,
-            ToastIcon::Info,
-            if self.console.wallpaper_soft {
-                "背景遮罩：柔和"
-            } else {
-                "背景遮罩：清透"
-            },
-        );
     }
 
     /* ---------------- 桌面项拖拽 / 合并文件夹 / 调整大小 ---------------- */
-
-    fn console_item_name(&self, item: &console::DeskItem) -> String {
-        match &item.kind {
-            DeskItemKind::System => "系统功能".into(),
-            DeskItemKind::Plugin {
-                plugin_id,
-                widget_id,
-            } => self.widget_title(plugin_id, widget_id),
-            DeskItemKind::Folder { name, .. } => {
-                if name.trim().is_empty() {
-                    "文件夹".into()
-                } else {
-                    name.clone()
-                }
-            }
-            DeskItemKind::App { app_id } => self
-                .dock
-                .app(app_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| app_id.clone()),
-        }
-    }
 
     pub fn console_begin_drag(&mut self, item_id: u64, pointer: [f32; 2], active: bool) {
         if self.console.item(item_id).is_none() {
             return;
         }
+        // 拖动是明确手势：关闭可能残留的菜单/防误触状态，普通态和编辑态都允许直接拖。
+        if self.console.menu_dismiss_item == Some(item_id) {
+            self.console.menu_dismiss_item = None;
+        }
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        // 先固化所有桌面项当前槽位：拖动期间其他项绝不自动整理。
+        self.console.freeze_slots();
         let (ghost_size, grab_offset) = self.console_drag_geometry(item_id, pointer);
         self.console.drag = Some(DeskDrag {
             item_id,
@@ -1487,36 +2060,29 @@ impl AppState {
             snapshot: self.console.items.clone(),
             pointer,
             merge_target: None,
-            drop_target: None,
-            drop_after: false,
+            snap_slot: None,
             ghost_size,
             grab_offset,
         });
     }
 
-    /// 从长按弹窗（按住不松继续移动）或弹窗打开后再次按住拖动进入拖拽状态。
-    pub fn console_activate_drag(&mut self, item_id: u64, pointer: [f32; 2]) {
-        self.console.app_menu = None;
-        self.console.menu_dismiss_item = None;
-        let same = self
-            .console
-            .drag
-            .as_ref()
-            .is_some_and(|d| d.item_id == item_id && d.snapshot.len() == self.console.items.len());
-        if !same {
-            self.console_begin_drag(item_id, pointer, true);
-        } else if let Some(drag) = self.console.drag.as_mut() {
-            drag.active = true;
-            drag.pointer = pointer;
+    fn console_drag_geometry(&self, item_id: u64, pointer: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let layout = self.console.layout();
+        if let Some(placed) = layout.placed(item_id) {
+            let rect = layout.item_rect(placed);
+            let size = [rect[2], rect[3]];
+            let grab = [
+                (pointer[0] - rect[0]).clamp(0.0, rect[2]),
+                (pointer[1] - rect[1]).clamp(0.0, rect[3]),
+            ];
+            (size, grab)
+        } else {
+            ([72.0, 72.0], [36.0, 36.0])
         }
-        self.console_update_drag(pointer);
-        self.dock.push_toast(
-            ToastKind::Info,
-            ToastIcon::Info,
-            "已进入拖拽状态 · 拖动排序，叠到其他 App 上可合并文件夹",
-        );
     }
 
+    /// 拖动中只计算落点预览（最近空闲整数格 / 合并目标），不重排任何桌面项；
+    /// 松手时目标项吸附到网格槽位，其他项原位不动（不触发自动整理）。
     pub fn console_update_drag(&mut self, pointer: [f32; 2]) {
         let Some(drag) = self.console.drag.as_ref() else {
             return;
@@ -1525,6 +2091,7 @@ impl AppState {
             return;
         }
         let item_id = drag.item_id;
+        let grab_offset = drag.grab_offset;
         if let Some(drag) = self.console.drag.as_mut() {
             drag.pointer = pointer;
         }
@@ -1536,73 +2103,13 @@ impl AppState {
         let target = layout
             .hit_test(page, pointer[0], pointer[1], Some(item_id))
             .cloned();
-        let Some(source_idx) = self.console.items.iter().position(|i| i.id == item_id) else {
-            return;
-        };
-        let source_kind = self.console.items[source_idx].kind.clone();
+        let source_kind = self.console.item(item_id).map(|i| i.kind.clone());
         let mut merge_target: Option<u64> = None;
-        let mut drop_target: Option<u64> = None;
-        let mut drop_after = false;
-        let mut reorder: Option<(usize, usize)> = None;
-        let placed_for_page = layout.pages.get(page);
-        if target.is_none()
-            && let Some(entries) = placed_for_page
-        {
-            // 拖到空白格：按鼠标所在的网格单元插入到对应位置，松手后自动重新排整齐。
-            let pitch = layout.metrics.cell + layout.metrics.gap;
-            let gx = layout.grid_x;
-            let gy = layout.grid_y;
-            let gw = layout.metrics.grid_w;
-            let gh = layout.metrics.grid_h;
-            if pointer[0] >= gx
-                && pointer[0] <= gx + gw
-                && pointer[1] >= gy
-                && pointer[1] <= gy + gh
-            {
-                let cell_x =
-                    ((pointer[0] - gx) / pitch).floor().clamp(0.0, (layout.metrics.cols - 1) as f32)
-                        as usize;
-                let cell_y =
-                    ((pointer[1] - gy) / pitch).floor().clamp(0.0, (layout.metrics.rows - 1) as f32)
-                        as usize;
-                let mut sorted: Vec<&console::PlacedItem> = entries
-                    .iter()
-                    .filter(|p| p.item_id != item_id)
-                    .collect();
-                sorted.sort_by_key(|p| (p.y, p.x));
-                if let Some(next) = sorted
-                    .iter()
-                    .find(|p| p.y > cell_y || (p.y == cell_y && p.x > cell_x))
-                {
-                    drop_target = Some(next.item_id);
-                    let mut to = next.item_index;
-                    if source_idx < to {
-                        to = to.saturating_sub(1);
-                    }
-                    let to = to.min(self.console.items.len().saturating_sub(1));
-                    if to != source_idx {
-                        reorder = Some((source_idx, to));
-                    }
-                } else if let Some(last) = sorted.last() {
-                    drop_target = Some(last.item_id);
-                    drop_after = true;
-                    let mut to = last.item_index + 1;
-                    if source_idx < to {
-                        to = to.saturating_sub(1);
-                    }
-                    let to = to.min(self.console.items.len().saturating_sub(1));
-                    if to != source_idx {
-                        reorder = Some((source_idx, to));
-                    }
-                }
-            }
-        }
-        if let Some(target) = target {
-            let target_idx = target.item_index;
+        if let (Some(source_kind), Some(target)) = (source_kind, target) {
             let target_kind = self
                 .console
                 .items
-                .get(target_idx)
+                .get(target.item_index)
                 .map(|i| i.kind.clone());
             let can_merge = matches!(source_kind, DeskItemKind::App { .. })
                 && matches!(
@@ -1611,31 +2118,28 @@ impl AppState {
                 );
             if can_merge {
                 merge_target = Some(target.item_id);
-            } else {
-                let rect = layout.item_rect(&target);
-                let after = pointer[0] > rect[0] + rect[2] / 2.0;
-                drop_target = Some(target.item_id);
-                drop_after = after;
-                if target_idx != source_idx {
-                    let mut to = target_idx + usize::from(after);
-                    if source_idx < to {
-                        to = to.saturating_sub(1);
-                    }
-                    let to = to.min(self.console.items.len().saturating_sub(1));
-                    if to != source_idx {
-                        reorder = Some((source_idx, to));
-                    }
-                }
             }
         }
-        if let Some((from, to)) = reorder {
-            let item = self.console.items.remove(from);
-            self.console.items.insert(to.min(self.console.items.len()), item);
-        }
+        let snap_slot = if merge_target.is_some() {
+            None
+        } else {
+            let pitch = (layout.metrics.cell + layout.metrics.gap).max(1.0);
+            let left = pointer[0] - grab_offset[0];
+            let top = pointer[1] - grab_offset[1];
+            let max_col = layout.metrics.cols.saturating_sub(placed.w);
+            let max_row = layout.metrics.rows.saturating_sub(placed.h);
+            let desired_col = ((left - layout.grid_x) / pitch)
+                .round()
+                .clamp(0.0, max_col as f32) as usize;
+            let desired_row = ((top - layout.grid_y) / pitch)
+                .round()
+                .clamp(0.0, max_row as f32) as usize;
+            self.console
+                .nearest_free_slot(&layout, item_id, page, desired_col, desired_row)
+        };
         if let Some(drag) = self.console.drag.as_mut() {
             drag.merge_target = merge_target;
-            drag.drop_target = drop_target;
-            drag.drop_after = drop_after;
+            drag.snap_slot = snap_slot;
         }
     }
 
@@ -1644,18 +2148,13 @@ impl AppState {
             return;
         };
         if !drag.active {
-            // 长按弹窗松开：弹窗保持显示，不进入拖拽。
             return;
         }
         self.console.app_menu = None;
-        // 长按从普通桌面进入拖拽时先保持原视图，等手势结束再切到编辑态，避免重建元素打断当前拖拽。
-        self.console.edit_mode = true;
+        self.console.desktop_menu = None;
         if cancelled {
             self.console.items = drag.snapshot;
             self.console.clamp_page();
-            self.persist_console();
-            self.dock
-                .push_toast(ToastKind::Info, ToastIcon::Info, "已取消拖动并恢复桌面布局");
             return;
         }
         let Some(source) = self.console.item(drag.item_id).cloned() else {
@@ -1663,57 +2162,52 @@ impl AppState {
             return;
         };
         let mut changed = false;
-        let mut message: Option<String> = None;
+
+        // 拖到其他 App / 文件夹上时保留合并与移入文件夹语义。
         if let Some(target_id) = drag.merge_target {
             if let Some(target) = self.console.item(target_id).cloned()
                 && source.is_app()
             {
                 if target.is_folder() {
-                    if self.console.add_app_to_folder(target_id, drag.item_id) {
-                        changed = true;
-                        message = Some(format!(
-                            "已将 {} 移入「{}」",
-                            self.console_item_name(&source),
-                            target.title()
-                        ));
-                    }
+                    changed = self.console.add_app_to_folder(target_id, drag.item_id);
                 } else if target.is_app()
-                    && let Some(_folder_id) = self.console.merge_apps_to_folder(target_id, drag.item_id)
+                    && self
+                        .console
+                        .merge_apps_to_folder(target_id, drag.item_id)
+                        .is_some()
                 {
                     changed = true;
-                    message = Some("已合并为文件夹，可重命名或继续拖入 App".into());
                 }
             }
             if !changed {
                 self.console.items = drag.snapshot;
             }
-        } else {
-            let before: Vec<u64> = drag.snapshot.iter().map(|i| i.id).collect();
-            let after: Vec<u64> = self.console.items.iter().map(|i| i.id).collect();
-            if before != after {
-                changed = true;
-                message = Some("已调整桌面顺序".into());
-            }
+        } else if let Some(slot) = drag.snap_slot {
+            // 只把被拖项吸附到目标网格槽位；其他项槽位在拖动开始时已固化，保持原位。
+            let layout = self.console.layout();
+            changed = self.console.place_item_at_slot(&layout, drag.item_id, slot);
         }
         if changed {
             self.console.clamp_page();
             self.persist_console();
-            if let Some(msg) = message {
-                self.dock.push_toast(ToastKind::Ok, ToastIcon::Check, msg);
-            }
         }
     }
 
     pub fn console_begin_resize(&mut self, item_id: u64, pointer: [f32; 2]) {
+        if !self.console.edit_mode {
+            return;
+        }
         let Some(item) = self.console.item(item_id).cloned() else {
             return;
         };
+        let snapshot_items = self.console.items.clone();
         self.console.resize = Some(DeskResize {
             item_id,
             start_pointer: pointer,
             start_w: item.w,
             start_h: item.h,
             snapshot_item: item,
+            snapshot_items,
             changed: false,
         });
     }
@@ -1743,7 +2237,7 @@ impl AppState {
             return;
         };
         let (new_w, new_h) = match kind {
-            DeskItemKind::App { .. } | DeskItemKind::Folder { .. } => {
+            DeskItemKind::App { .. } => {
                 let delta = if dx.abs() >= dy.abs() { d_w } else { d_h };
                 let max_size = console::MAX_ICON_LEVEL
                     .min(metrics.cols as u8)
@@ -1751,6 +2245,13 @@ impl AppState {
                     .max(1);
                 let s = (ctx.start_w as i32 + delta).clamp(1, max_size as i32) as u8;
                 (s, s)
+            }
+            DeskItemKind::Folder { .. } => {
+                let max_w = console::MAX_WIDGET_W.min(metrics.cols as u8).max(1);
+                let max_h = console::MAX_WIDGET_H.min(metrics.rows as u8).max(1);
+                let w = (ctx.start_w as i32 + d_w).clamp(1, max_w as i32) as u8;
+                let h = (ctx.start_h as i32 + d_h).clamp(1, max_h as i32) as u8;
+                (w, h)
             }
             DeskItemKind::System | DeskItemKind::Plugin { .. } => {
                 let (min_w, min_h) = match kind {
@@ -1787,27 +2288,21 @@ impl AppState {
                 *item = ctx.snapshot_item;
             }
             self.console.clamp_page();
-            self.dock
-                .push_toast(ToastKind::Info, ToastIcon::Info, "已取消调整大小");
             return;
         }
         if ctx.changed {
             self.console.clamp_page();
             self.persist_console();
-            if let Some(item) = self.console.item(ctx.item_id) {
-                let label = self.console_item_name(item);
-                let size = format!("{}×{}", item.w, item.h);
-                self.dock.push_toast(
-                    ToastKind::Ok,
-                    ToastIcon::Check,
-                    format!("已调整「{label}」大小为 {size}"),
-                );
-            }
         }
     }
 
-    /// Esc 统一处理：先取消拖拽/调整大小/弹窗/文件夹面板/小部件面板/编辑态。
+    /// Esc 统一处理：重命名 → 缩放 → 拖拽 → 背景面板 → 添加面板 → 文件夹面板 → 菜单 → 编辑态。
     pub fn console_escape(&mut self, tx: &mut Tx) -> bool {
+        if self.console.rename_folder.is_some() {
+            self.console.rename_folder = None;
+            self.console.rename_error = None;
+            return true;
+        }
         if self.console.resize.is_some() {
             self.console_end_resize(true);
             return true;
@@ -1819,24 +2314,25 @@ impl AppState {
         if self.console.drag.is_some() {
             self.console.drag = None;
         }
+        if self.console.background_open {
+            self.console.background_open = false;
+            return true;
+        }
+        if self.console.picker_open {
+            self.console_close_picker();
+            return true;
+        }
+        if self.console.folder_panel.is_some() {
+            self.console.folder_panel = None;
+            self.console.folder_drag = None;
+            return true;
+        }
         if self.console.desktop_menu.is_some() {
             self.console.desktop_menu = None;
             return true;
         }
         if self.console.app_menu.is_some() {
             self.console_close_app_menu();
-            return true;
-        }
-        if self.console.rename_folder.is_some() {
-            self.console.rename_folder = None;
-            return true;
-        }
-        if self.console.folder_panel.is_some() {
-            self.console.folder_panel = None;
-            return true;
-        }
-        if self.console.picker_open {
-            self.console.picker_open = false;
             return true;
         }
         if self.console.edit_mode {
@@ -1855,40 +2351,105 @@ impl AppState {
             .is_some_and(|i| i.is_folder())
         {
             self.console.folder_panel = Some(folder_id);
+            self.console.folder_drag = None;
             self.console.app_menu = None;
+            self.console.desktop_menu = None;
         }
     }
 
     pub fn console_close_folder_panel(&mut self, _tx: &mut Tx) {
         self.console.folder_panel = None;
+        self.console.folder_drag = None;
     }
 
-    pub fn console_remove_app_from_folder(&mut self, folder_id: u64, app_id: &str) {
-        if self.console.remove_app_from_folder(folder_id, app_id) {
-            self.persist_console();
-            let name = self
-                .dock
-                .app(app_id)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| app_id.to_string());
-            self.dock.push_toast(
-                ToastKind::Ok,
-                ToastIcon::Check,
-                format!("已将 {name} 移出文件夹"),
-            );
+    pub fn console_folder_drag_begin(&mut self, folder_id: u64, app_id: String, pointer: [f32; 2]) {
+        if self.console.folder_panel != Some(folder_id) {
+            return;
+        }
+        let Some(item) = self.console.item(folder_id) else {
+            return;
+        };
+        let DeskItemKind::Folder { apps, .. } = &item.kind else {
+            return;
+        };
+        if !apps.iter().any(|a| a == &app_id) {
+            return;
+        }
+        self.console.folder_drag = Some(console::FolderDrag {
+            folder_id,
+            app_id,
+            pointer,
+            snap_slot: None,
+        });
+    }
+
+    pub fn console_folder_drag_update(&mut self, pointer: [f32; 2]) {
+        if self.console.folder_drag.is_none() {
+            return;
+        }
+        let layout = self.console.layout();
+        let page = self
+            .console
+            .page
+            .min(layout.pages.len().saturating_sub(1));
+        let m = &layout.metrics;
+        let pitch = (m.cell + m.gap).max(1.0);
+        let left = pointer[0] - m.cell * 0.5;
+        let top = pointer[1] - m.cell * 0.5;
+        let desired_col = ((left - layout.grid_x) / pitch)
+            .round()
+            .clamp(0.0, m.cols.saturating_sub(1) as f32) as usize;
+        let desired_row = ((top - layout.grid_y) / pitch)
+            .round()
+            .clamp(0.0, m.rows.saturating_sub(1) as f32) as usize;
+        let snap = self.console.nearest_free_slot_for(
+            &layout,
+            page,
+            1,
+            1,
+            desired_col,
+            desired_row,
+            None,
+        );
+        if let Some(fd) = self.console.folder_drag.as_mut() {
+            fd.pointer = pointer;
+            fd.snap_slot = snap;
         }
     }
 
-    pub fn console_dissolve_folder(&mut self, folder_id: u64) {
-        if self.console.dissolve_folder(folder_id) {
-            self.persist_console();
-            self.console.clamp_page();
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                "已解散文件夹，App 已放回桌面",
-            );
+    pub fn console_folder_drag_end(&mut self, cancelled: bool) {
+        let Some(fd) = self.console.folder_drag.take() else {
+            return;
+        };
+        if cancelled {
+            return;
         }
+        let Some(slot) = fd.snap_slot else {
+            return;
+        };
+        let before: std::collections::HashSet<u64> =
+            self.console.items.iter().map(|i| i.id).collect();
+        if !self.console.remove_app_from_folder(fd.folder_id, &fd.app_id) {
+            return;
+        }
+        let Some(new_id) = self
+            .console
+            .items
+            .iter()
+            .find(|i| {
+                matches!(&i.kind, DeskItemKind::App { app_id } if app_id == &fd.app_id)
+                    && !before.contains(&i.id)
+            })
+            .map(|i| i.id)
+        else {
+            return;
+        };
+        let layout = self.console.layout();
+        let _ = self.console.place_item_at_slot(&layout, new_id, slot);
+        self.console.page = slot.page.min(self.console.page_count().saturating_sub(1));
+        self.console.clamp_page();
+        self.console.folder_panel = None;
+        self.persist_console();
     }
 
     pub fn console_open_folder_rename(&mut self, folder_id: u64) {
@@ -1898,11 +2459,14 @@ impl AppState {
         let name = folder.title();
         self.console.rename_folder = Some(folder_id);
         self.console.rename_input = TextEdit::new(name);
+        self.console.rename_error = None;
         self.console.app_menu = None;
+        self.console.desktop_menu = None;
     }
 
     pub fn console_close_folder_rename(&mut self, _tx: &mut Tx) {
         self.console.rename_folder = None;
+        self.console.rename_error = None;
     }
 
     pub fn console_save_folder_rename(&mut self, _tx: &mut Tx) {
@@ -1911,76 +2475,46 @@ impl AppState {
         };
         let name = self.console.rename_input.text.trim().to_string();
         if name.is_empty() {
-            self.dock
-                .push_toast(ToastKind::Warn, ToastIcon::Info, "文件夹名称不能为空");
+            self.console.rename_error = Some("文件夹名称不能为空".into());
+            return;
+        }
+        let Some(folder) = self.console.item(folder_id).filter(|i| i.is_folder()) else {
+            self.console_close_folder_rename(_tx);
+            return;
+        };
+        if folder.title() == name {
+            self.console_close_folder_rename(_tx);
             return;
         }
         if self.console.rename_folder(folder_id, &name) {
             self.console.rename_folder = None;
+            self.console.rename_error = None;
             self.persist_console();
-            let label = self.console.rename_input.text.trim().chars().take(24).collect::<String>();
-            self.dock.push_toast(
-                ToastKind::Ok,
-                ToastIcon::Check,
-                format!("文件夹已重命名为「{label}」"),
-            );
         }
     }
 
-    /* ---------------- 小组件 / 固定 / 笔记 / 音乐 ---------------- */
+    /* ---------------- 小组件 / 系统功能卡 / 固定 / 笔记 / 音乐 ---------------- */
 
     pub fn console_add_widget(&mut self, kind: WidgetKind) {
         self.console.add_widget(kind);
+        self.console.clamp_page();
         self.persist_console();
-        self.dock.push_toast(
-            ToastKind::Ok,
-            ToastIcon::Check,
-            format!("已添加「{}」小组件", kind.title()),
-        );
+        self.console_close_picker();
     }
 
-    pub fn console_remove_widget(&mut self, id: u64) {
-        if let Some(kind) = self.console.remove_item(id) {
-            if kind.widget_plugin() == Some(WidgetKind::Music)
-                && !self.console.has_kind(WidgetKind::Music)
-            {
-                self.console.music_stop();
-            }
-            self.plugins.forget_item(id);
+    pub fn console_add_system(&mut self) {
+        if self.console.add_system().is_some() {
             self.console.clamp_page();
             self.persist_console();
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                "已移除小组件",
-            );
         }
+        self.console_close_picker();
     }
 
     pub fn console_toggle_desktop_app(&mut self, app_id: &str) {
-        let name = self
-            .dock
-            .app(app_id)
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| "该软件".into());
         if self.console.app_on_desktop(app_id) {
-            if self.console.hide_app(app_id) {
-                self.console.clamp_page();
-                self.persist_console();
-                self.dock.push_toast(
-                    ToastKind::Info,
-                    ToastIcon::Info,
-                    format!("已将 {name} 从桌面移除"),
-                );
-            }
-        } else if self.console.restore_app(app_id) {
-            self.persist_console();
-            self.console.clamp_page();
-            self.dock.push_toast(
-                ToastKind::Ok,
-                ToastIcon::Check,
-                format!("已将 {name} 添加到桌面"),
-            );
+            self.console_delete_app_from_desktop(app_id);
+        } else {
+            self.console_add_app_to_desktop(app_id);
         }
     }
 
@@ -1990,13 +2524,9 @@ impl AppState {
                 self.console.note_error = None;
             }
             Err(e) => {
+                // 失败原因在笔记组件的状态栏内联展示，不重复弹 Toast。
                 if self.console.note_error.as_deref() != Some(e.as_str()) {
-                    self.console.note_error = Some(e.clone());
-                    self.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        format!("保存笔记失败：{e}"),
-                    );
+                    self.console.note_error = Some(e);
                 }
             }
         }
@@ -2007,19 +2537,14 @@ impl AppState {
         if added == 0 {
             return;
         }
-        if let Err(e) = self.console.save_playlist() {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("保存播放列表失败：{e}"),
-            );
-            return;
+        match self.console.save_playlist() {
+            Ok(()) => {
+                self.console.music_error = None;
+            }
+            Err(e) => {
+                self.console.music_error = Some(format!("保存播放列表失败：{e}"));
+            }
         }
-        self.dock.push_toast(
-            ToastKind::Ok,
-            ToastIcon::Check,
-            format!("已添加 {added} 首音乐"),
-        );
     }
 
     fn report_music_result(&mut self, result: Result<(), String>) {
@@ -2028,9 +2553,8 @@ impl AppState {
                 self.console.music_error = None;
             }
             Err(e) => {
-                self.console.music_error = Some(e.clone());
-                self.dock
-                    .push_toast(ToastKind::Warn, ToastIcon::Info, format!("音乐播放失败：{e}"));
+                // 播放错误在音乐组件状态栏内联展示。
+                self.console.music_error = Some(e);
             }
         }
     }
@@ -2058,11 +2582,7 @@ impl AppState {
     pub fn console_music_remove_track(&mut self, index: usize) {
         self.console.music_remove_track(index);
         if let Err(e) = self.console.save_playlist() {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("保存播放列表失败：{e}"),
-            );
+            self.console.music_error = Some(format!("保存播放列表失败：{e}"));
         }
     }
 
@@ -2081,15 +2601,70 @@ impl AppState {
     }
 
     pub fn poll_console(&mut self) -> bool {
-        let before_error = self.console.music_error.clone();
-        let playing = self.console.poll_music();
-        if self.console.music_error != before_error
-            && let Some(err) = self.console.music_error.clone()
+        let mut changed = self.console.poll_music();
+        if self
+            .console
+            .undo
+            .as_ref()
+            .is_some_and(|u| self.dock.clock >= u.expires_at)
         {
-            self.dock
-                .push_toast(ToastKind::Warn, ToastIcon::Info, format!("音乐播放失败：{err}"));
+            self.console.undo = None;
+            changed = true;
         }
-        playing
+        changed
+    }
+
+    /* ---------------- 系统媒体（SMTC 桥接） ---------------- */
+
+    fn media_session_visible(&self) -> bool {
+        self.page == Page::Console
+            && self.detail_app.as_deref().is_none_or(|id| self.dock.app(id).is_none())
+            && self.console.has_kind(WidgetKind::MediaSession)
+    }
+
+    /// 轮询系统媒体会话；仅当控制台桌面上放有「系统媒体」组件时启动/读取。
+    pub fn poll_media_session(&mut self) -> bool {
+        if !self.media_session_visible() {
+            return false;
+        }
+        self.media_session.poll()
+    }
+
+    /// 「系统媒体」组件可见且媒体状态可能变化时，安排下一次轮询唤醒。
+    pub fn media_session_next_wake(&self) -> Option<std::time::Duration> {
+        if !self.media_session_visible() {
+            return None;
+        }
+        let snap = self.media_session.snapshot();
+        if !snap.initialized {
+            Some(std::time::Duration::from_millis(150))
+        } else if snap.has_session && snap.state == appdock_media::MediaPlaybackState::Playing {
+            Some(std::time::Duration::from_millis(500))
+        } else {
+            Some(std::time::Duration::from_secs(1))
+        }
+    }
+
+    /// 当前系统媒体快照（供组件渲染）。
+    pub fn media_snapshot(&self) -> appdock_media::MediaSnapshot {
+        self.media_session.snapshot().clone()
+    }
+
+    /// 当前系统媒体封面解码后的 Rune 像素纹理。
+    pub fn media_thumbnail_pixels(&self) -> Option<Pixels> {
+        self.media_session.thumbnail_pixels().cloned()
+    }
+
+    pub fn media_toggle_play_pause(&mut self) {
+        self.media_session.send(appdock_media::MediaCommand::TogglePlayPause);
+    }
+
+    pub fn media_next(&mut self) {
+        self.media_session.send(appdock_media::MediaCommand::Next);
+    }
+
+    pub fn media_previous(&mut self) {
+        self.media_session.send(appdock_media::MediaCommand::Previous);
     }
 
     /* ---------------- 本地项目（devctl） ---------------- */
@@ -2102,11 +2677,7 @@ impl AppState {
 
     pub fn poll_devctl(&mut self, now: f64) -> bool {
         let visible = self.devctl_visible();
-        let (changed, toasts) = self.devctl.poll(now, visible);
-        for (kind, icon, text) in toasts {
-            self.dock.push_toast(kind, icon, text);
-        }
-        changed
+        self.devctl.poll(now, visible)
     }
 
     pub fn devctl_next_wake(&self, now: f64) -> Option<f64> {
@@ -2136,22 +2707,15 @@ impl AppState {
 
     pub fn devctl_open_project(&mut self, name: &str) {
         let Some(project) = self.devctl.projects.iter().find(|p| p.name == name) else {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("找不到项目 {name}"),
-            );
+            self.devctl.action_error = Some(format!("找不到项目 {name}"));
             return;
         };
         let Some(url) = project.url.clone() else {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("{name} 没有配置端口或 URL"),
-            );
+            self.devctl.action_error = Some(format!("{name} 没有配置端口或 URL"));
             return;
         };
         if let Err(e) = appdock_core::actions::open_url(&url) {
+            // 外部打开 URL 失败保留错误提示，便于立即重试或复制地址。
             self.dock.push_toast(
                 ToastKind::Warn,
                 ToastIcon::Info,
@@ -2462,6 +3026,10 @@ impl AppState {
         wait
     }
 
+    pub fn console_close_picker_with_cleanup(&mut self) {
+        self.console_close_picker();
+    }
+
     pub fn console_add_plugin_widget(&mut self, plugin_id: &str, widget_id: &str) {
         let Some(def) = self.plugins.enabled_widget_def(plugin_id, widget_id).cloned() else {
             self.dock.push_toast(
@@ -2475,17 +3043,14 @@ impl AppState {
             .console
             .add_plugin_widget(plugin_id, widget_id, def.default_w, def.default_h, def.min_w, def.min_h);
         self.persist_console();
+        self.console_close_picker();
         let now = self.dock.clock;
         self.plugins
             .force_render(item_id, plugin_id, widget_id, now);
-        self.dock.push_toast(
-            ToastKind::Ok,
-            ToastIcon::Check,
-            format!("已添加「{}」插件小组件", def.title),
-        );
     }
 
     pub fn plugin_widget_action(&mut self, item_id: u64, action: String, args: serde_json::Value) {
+        self.plugin_select_open = None;
         let Some((plugin_id, widget_id)) = self.console.items.iter().find_map(|item| {
             if item.id == item_id
                 && let DeskItemKind::Plugin {
@@ -2548,15 +3113,7 @@ impl AppState {
 
     pub fn plugin_set_enabled(&mut self, plugin_id: &str, on: bool) {
         match self.plugins.set_enabled(plugin_id, on) {
-            Ok(()) => self.dock.push_toast(
-                ToastKind::Info,
-                ToastIcon::Check,
-                if on {
-                    format!("已启用插件 {plugin_id}")
-                } else {
-                    format!("已禁用插件 {plugin_id}")
-                },
-            ),
+            Ok(()) => {}
             Err(e) => self.dock.push_toast(
                 ToastKind::Warn,
                 ToastIcon::Info,
@@ -2570,11 +3127,6 @@ impl AppState {
         if self.clamp_console_plugin_sizes() {
             self.persist_console();
         }
-        self.dock.push_toast(
-            ToastKind::Info,
-            ToastIcon::Refresh,
-            "已重新扫描插件目录",
-        );
     }
 
     pub fn plugin_open_dir(&mut self) {
@@ -2616,9 +3168,6 @@ impl AppState {
         let (mut changed, effects) = self.market.poll_messages();
         for effect in effects {
             match effect {
-                MarketEffect::Toast(kind, icon, text) => {
-                    self.dock.push_toast(kind, icon, text);
-                }
                 MarketEffect::Installed { source, manifest } => {
                     let id = manifest.id.clone();
                     self.plugins.reload();
@@ -2632,11 +3181,6 @@ impl AppState {
                             format!("插件已安装，但保存来源记录失败：{e}"),
                         );
                     }
-                    self.dock.push_toast(
-                        ToastKind::Ok,
-                        ToastIcon::Check,
-                        format!("已安装插件 {} v{}", manifest.name, manifest.version),
-                    );
                     changed |= self.activity.post_message(
                         NewMessage::new(
                             ActivitySource::host("插件市场"),
@@ -2648,11 +3192,7 @@ impl AppState {
                     );
                 }
                 MarketEffect::InstallFailed { error } => {
-                    self.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        format!("插件安装失败：{error}"),
-                    );
+                    // 具体失败原因在插件市场安装区已内联展示，这里只写入活动中心历史。
                     changed |= self.activity.post_message(
                         NewMessage::new(
                             ActivitySource::host("插件市场"),
@@ -2664,17 +3204,38 @@ impl AppState {
                     );
                 }
                 MarketEffect::UpdateCheckFailed { plugin_id, error } => {
-                    self.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        format!("检查更新失败：{error}"),
-                    );
                     changed |= self.activity.post_message(
                         NewMessage::new(
                             ActivitySource::host("插件市场"),
                             ActivityLevel::Error,
                             format!("检查插件 {plugin_id} 更新失败"),
                             error,
+                        )
+                        .key(format!("plugin-update-check-{plugin_id}"))
+                        .action(ActivityAction::new(
+                            "打开插件设置",
+                            ActivityActionKind::OpenSettings,
+                        )),
+                    );
+                }
+                MarketEffect::UpdateAvailable { plugin_id, version } => {
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件市场"),
+                            ActivityLevel::Info,
+                            format!("发现插件 {plugin_id} 新版本"),
+                            format!("版本 v{version} 已打开安装预览。"),
+                        )
+                        .key(format!("plugin-update-check-{plugin_id}")),
+                    );
+                }
+                MarketEffect::UpdateUpToDate { plugin_id, version } => {
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件市场"),
+                            ActivityLevel::Success,
+                            format!("插件 {plugin_id} 已是最新版"),
+                            format!("当前版本 v{version}。"),
                         )
                         .key(format!("plugin-update-check-{plugin_id}")),
                     );
@@ -2747,10 +3308,14 @@ impl AppState {
             Ok(()) => {
                 self.market.confirm_uninstall = None;
                 self.market.preview = None;
-                self.dock.push_toast(
-                    ToastKind::Ok,
-                    ToastIcon::Check,
-                    format!("已卸载插件 {plugin_id}"),
+                self.activity.post_message(
+                    NewMessage::new(
+                        ActivitySource::host("插件管理"),
+                        ActivityLevel::Success,
+                        format!("已卸载插件 {plugin_id}"),
+                        "插件目录与来源记录已移除。",
+                    )
+                    .key(format!("plugin-uninstalled-{plugin_id}")),
                 );
             }
             Err(e) => {
@@ -2761,6 +3326,1223 @@ impl AppState {
                     format!("卸载插件失败：{e}"),
                 );
             }
+        }
+    }
+}
+
+
+impl AppState {
+    /* ---------------- AI 接入（本地 MCP Server + OpenCode 配置） ---------------- */
+
+    pub fn assistant_toggle(&mut self) {
+        if self.assistant.open {
+            self.assistant.open = false;
+        } else {
+            self.assistant_open();
+        }
+    }
+
+    pub fn assistant_open(&mut self) {
+        self.assistant.mascot_hovering = false;
+        self.nav_menu_open = false;
+        self.activity_open = false;
+        self.settings_open = false;
+        self.market.close();
+        self.dock.close_drawer();
+        self.assistant.open = true;
+        self.assistant.auto_load_last_if_needed();
+    }
+
+    /// 关闭助手面板（不中断正在进行的请求；若有挂起权限请求则按拒绝处理）。
+    pub fn assistant_close(&mut self) {
+        self.assistant.open = false;
+        self.assistant.model_menu_open = false;
+        self.assistant.history_open = false;
+        self.assistant_choose_permission(None);
+    }
+
+    pub fn assistant_refresh_models(&mut self) {
+        self.assistant.refresh_models();
+    }
+
+    pub fn assistant_toggle_history(&mut self) {
+        if self.assistant.busy {
+            self.assistant.error = Some("当前有请求正在进行，请先停止或等待完成后再切换历史会话".into());
+            return;
+        }
+        self.assistant.history_open = !self.assistant.history_open;
+        self.assistant.model_menu_open = false;
+        if self.assistant.history_open {
+            self.assistant.refresh_sessions();
+        }
+    }
+
+    pub fn assistant_refresh_sessions(&mut self) {
+        self.assistant.refresh_sessions();
+    }
+
+    pub fn assistant_open_session(&mut self, session_id: String) {
+        self.assistant.load_session(session_id);
+    }
+
+    /* ---------------- 小坞右下角形象：拖拽 / 靠边隐藏 ---------------- */
+
+    pub fn mascot_drag_start(&mut self, pointer: [f32; 2]) {
+        self.assistant.mascot_dragged = false;
+        self.assistant.mascot_drag = Some(assistant::MascotDrag {
+            start_pointer: pointer,
+            start_right: self.assistant.mascot_right,
+            start_bottom: self.assistant.mascot_bottom,
+        });
+    }
+
+    pub fn mascot_drag_move(&mut self, pointer: [f32; 2]) {
+        let Some(drag) = self.assistant.mascot_drag.clone() else {
+            return;
+        };
+        let dx = pointer[0] - drag.start_pointer[0];
+        let dy = pointer[1] - drag.start_pointer[1];
+        if !self.assistant.mascot_dragged && dx.abs() < 3.0 && dy.abs() < 3.0 {
+            return;
+        }
+        self.assistant.mascot_dragged = true;
+        let root = self.console.root_rect;
+        let win_w = if root[2] > 240.0 { root[2] } else { 1440.0 };
+        let win_h = if root[1] + root[3] > 240.0 {
+            root[1] + root[3]
+        } else {
+            900.0
+        };
+        self.assistant.mascot_right =
+            (drag.start_right - dx).clamp(0.0, (win_w - 90.0).max(0.0));
+        self.assistant.mascot_bottom =
+            (drag.start_bottom - dy).clamp(0.0, (win_h - 140.0).max(0.0));
+        self.assistant.mascot_docked = false;
+        self.assistant.mascot_peek = false;
+        self.assistant.mascot_hover_armed = true;
+        self.assistant.mascot_tilt = if dx > 5.0 {
+            -0.035
+        } else if dx < -5.0 {
+            0.035
+        } else {
+            0.0
+        };
+    }
+
+    pub fn mascot_drag_end(&mut self, cancelled: bool) {
+        let Some(_) = self.assistant.mascot_drag.take() else {
+            return;
+        };
+        if cancelled {
+            return;
+        }
+        self.assistant.mascot_tilt = 0.0;
+        if self.assistant.mascot_dragged {
+            // 贴近右边缘（72px 内）松手即自动贴边收起成小图标。
+            if self.assistant.mascot_right <= 72.0 {
+                self.assistant.mascot_docked = true;
+                self.assistant.mascot_right = 0.0;
+                self.assistant.mascot_peek = false;
+                self.assistant.mascot_hover_armed = false;
+            } else {
+                self.assistant.mascot_docked = false;
+                self.assistant.mascot_peek = false;
+            }
+            assistant::save_mascot_layout(
+                self.assistant.mascot_right,
+                self.assistant.mascot_bottom,
+                self.assistant.mascot_docked,
+            );
+        }
+    }
+
+    /// 贴边收起态 / 展开态的悬停处理：收起后需先移出再悬停才展开，避免松手瞬间又弹开。
+    pub fn mascot_hover(&mut self, inside: bool) {
+        self.assistant.mascot_hovering = inside;
+        if !self.assistant.mascot_docked || self.assistant.mascot_dragged {
+            return;
+        }
+        if inside {
+            if self.assistant.mascot_hover_armed && !self.assistant.mascot_peek {
+                self.assistant.mascot_peek = true;
+                self.assistant.mascot_hover_armed = false;
+            }
+        } else {
+            self.assistant.mascot_peek = false;
+            self.assistant.mascot_hover_armed = true;
+        }
+    }
+
+    pub fn assistant_submit(&mut self) {
+        self.assistant.submit();
+    }
+
+    pub fn assistant_stop(&mut self) {
+        self.assistant.stop();
+    }
+
+    pub fn assistant_new_session(&mut self) {
+        self.assistant.new_session();
+    }
+
+    pub fn assistant_toggle_model_menu(&mut self) {
+        self.assistant.model_menu_open = !self.assistant.model_menu_open;
+        if self.assistant.model_menu_open {
+            self.assistant.history_open = false;
+            self.assistant.refresh_models();
+        }
+    }
+
+    /// 设置内置助手模型；空字符串表示跟随 OpenCode 默认。
+    pub fn assistant_set_model(&mut self, model: String) {
+        let model = model.trim().to_string();
+        self.prefs.assistant_model = model.clone();
+        self.save_prefs();
+        self.assistant.model = if model.is_empty() {
+            assistant::opencode_default_model()
+        } else {
+            Some(model)
+        };
+        self.assistant.model_menu_open = false;
+    }
+
+    pub fn assistant_choose_permission(&mut self, option_id: Option<String>) {
+        self.assistant.choose_permission(option_id);
+    }
+
+    /// 处理内置助手的 ACP 事件流。
+    pub fn poll_assistant(&mut self) -> bool {
+        use assistant::{AssistantEvent, AssistantMessage, AssistantPermission, AssistantRole};
+        let mut finished_error = false;
+        let events = self.assistant.drain_events();
+        if events.is_empty() {
+            return false;
+        }
+        for ev in events {
+            match ev {
+                AssistantEvent::SessionId(id) => {
+                    self.assistant.session_id = Some(id.clone());
+                    assistant::save_session_id(&id);
+                }
+                AssistantEvent::Model(model) => {
+                    self.assistant.model = Some(model);
+                }
+                AssistantEvent::Models(models) => {
+                    self.assistant.models = models;
+                    self.assistant.models_loading = false;
+                }
+                AssistantEvent::Sessions(sessions) => {
+                    self.assistant.sessions = sessions;
+                    self.assistant.sessions_loading = false;
+                }
+                AssistantEvent::HistoryLoaded {
+                    session_id,
+                    messages,
+                    model,
+                } => {
+                    self.assistant.loading_history = false;
+                    self.assistant.session_id = Some(session_id.clone());
+                    self.assistant.messages = messages;
+                    self.assistant.error = None;
+                    self.assistant.auto_loaded = true;
+                    if model.is_some() {
+                        self.assistant.model = model;
+                    }
+                    assistant::save_session_id(&session_id);
+                }
+                AssistantEvent::TextDelta(delta) => {
+                    if let Some(last) = self.assistant.messages.last_mut()
+                        && last.role == AssistantRole::Assistant
+                    {
+                        last.text.push_str(&delta);
+                    } else {
+                        self.assistant.messages.push(AssistantMessage {
+                            role: AssistantRole::Assistant,
+                            text: delta,
+                        });
+                    }
+                }
+                AssistantEvent::ToolCall(label) => {
+                    self.assistant.messages.push(AssistantMessage {
+                        role: AssistantRole::Tool,
+                        text: label,
+                    });
+                }
+                AssistantEvent::Permission {
+                    title,
+                    options,
+                    reply,
+                } => {
+                    if let Some(old) = self.assistant.permission.take()
+                        && let Some(old_reply) = old.reply
+                    {
+                        let _ = old_reply.send(None);
+                    }
+                    self.assistant.permission = Some(AssistantPermission {
+                        title,
+                        options,
+                        reply: Some(reply),
+                    });
+                }
+                AssistantEvent::Finished => {
+                    self.assistant.busy = false;
+                    self.assistant.permission = None;
+                    if let Ok(mut slot) = self.assistant.child.lock()
+                        && let Some(mut child) = slot.take()
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+                AssistantEvent::Error(err) => {
+                    self.assistant.busy = false;
+                    self.assistant.loading_history = false;
+                    self.assistant.sessions_loading = false;
+                    self.assistant.models_loading = false;
+                    self.assistant.error = Some(err);
+                    finished_error = true;
+                    if let Some(perm) = self.assistant.permission.take()
+                        && let Some(reply) = perm.reply
+                    {
+                        let _ = reply.send(None);
+                    }
+                    if let Ok(mut slot) = self.assistant.child.lock()
+                        && let Some(mut child) = slot.take()
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+            }
+        }
+        let _ = finished_error;
+        true
+    }
+
+    pub fn set_ai_enabled(&mut self, on: bool) {
+        self.prefs.ai_enabled = on;
+        self.ai.set_enabled(on);
+        self.save_prefs();
+    }
+
+    pub fn ai_link_opencode(&mut self) {
+        let Some(url) = self.ai.url.clone() else {
+            self.ai.status_message =
+                Some("本地 MCP 服务尚未启动（无头模式或端口启动失败），无法接入 OpenCode".into());
+            return;
+        };
+        let token = self.ai.token.clone();
+        match ai::link_opencode(&url, &token) {
+            Ok(msg) => self.ai.status_message = Some(msg),
+            Err(err) => self.ai.status_message = Some(err),
+        }
+    }
+
+    pub fn ai_unlink_opencode(&mut self) {
+        match ai::unlink_opencode() {
+            Ok(msg) => self.ai.status_message = Some(msg),
+            Err(err) => self.ai.status_message = Some(err),
+        }
+    }
+
+    pub fn ai_refresh_opencode_status(&mut self) {
+        self.ai.status_message = Some(if self.ai.linked_opencode() {
+            "OpenCode 配置中已存在 AppDock 接入项".into()
+        } else {
+            "OpenCode 配置中尚未接入 AppDock".into()
+        });
+    }
+
+    /// 主线程轮询本地 MCP 请求并执行领域工具（由宿主 poll 调用）。
+    pub fn poll_ai(&mut self) -> bool {
+        let mut changed = false;
+        // 过期计划清理：等待确认中的计划过期则一并取消弹窗。
+        let now = self.dock.clock;
+        let expired_confirm = self.ai_confirm.as_ref().is_some_and(|id| {
+            !self
+                .ai_plans
+                .iter()
+                .any(|p| &p.id == id && p.expires_at > now)
+        });
+        if expired_confirm {
+            self.ai_confirm = None;
+            changed = true;
+        }
+        let before = self.ai_plans.len();
+        self.ai_plans.retain(|p| p.expires_at > now);
+        if self.ai_plans.len() != before {
+            changed = true;
+        }
+        let requests = self.ai.drain_requests();
+        if requests.is_empty() {
+            return changed;
+        }
+        for req in requests {
+            let result = self.ai_execute_tool(&req.name, &req.arguments);
+            let _ = req.reply.send(result);
+        }
+        true
+    }
+
+    /// 当前等待 AppDock 原生确认的 AI 计划。
+    pub fn ai_pending_plan(&self) -> Option<&ai::AiPlan> {
+        let id = self.ai_confirm.as_ref()?;
+        self.ai_plans.iter().find(|p| &p.id == id)
+    }
+
+    /// 用户在原生确认框点击「确认执行」。
+    pub fn ai_confirm_plan(&mut self) {
+        let Some(id) = self.ai_confirm.take() else {
+            return;
+        };
+        let Some(plan) = self.ai_plans.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        self.ai_plans.retain(|p| p.id != id);
+        match &plan.kind {
+            ai::AiPlanKind::Update { winget_ids } => {
+                let mut started = Vec::new();
+                for winget_id in winget_ids {
+                    let exists = self
+                        .dock
+                        .update_entries()
+                        .iter()
+                        .any(|u| &u.winget_id == winget_id);
+                    if exists {
+                        self.dock.start_update(winget_id);
+                        started.push(winget_id.clone());
+                    }
+                }
+                self.ai_record_activity(
+                    "confirm-updates",
+                    "OpenCode 更新计划已确认",
+                    format!("{}：开始执行 {} 项更新", plan.title, started.len()),
+                );
+            }
+            ai::AiPlanKind::Uninstall { app_id } => {
+                self.dock.modal_app = Some(app_id.clone());
+                self.dock.confirm_uninstall();
+                self.ai_record_activity(
+                    "confirm-uninstall",
+                    "OpenCode 卸载计划已确认",
+                    plan.title.clone(),
+                );
+            }
+            ai::AiPlanKind::StopApp { app_id } => {
+                self.dock.stop_app(app_id);
+                self.ai_record_activity(
+                    "confirm-stop",
+                    "OpenCode 结束运行计划已确认",
+                    plan.title.clone(),
+                );
+            }
+        }
+    }
+
+    /// 用户在原生确认框点击「取消」（或按 Esc）。
+    pub fn ai_cancel_confirm(&mut self) {
+        let Some(id) = self.ai_confirm.take() else {
+            return;
+        };
+        let title = self
+            .ai_plans
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| id.clone());
+        self.ai_plans.retain(|p| p.id != id);
+        self.ai_record_activity(
+            "reject-plan",
+            "已拒绝 OpenCode 请求",
+            format!("{title} · 未执行任何更改"),
+        );
+    }
+
+    fn ai_new_plan(
+        &mut self,
+        kind: ai::AiPlanKind,
+        title: String,
+        summary: String,
+        lines: Vec<String>,
+        risks: Vec<String>,
+    ) -> Value {
+        self.ai_plan_seq = self.ai_plan_seq.saturating_add(1);
+        let id = format!("plan-{}", self.ai_plan_seq);
+        let now = self.dock.clock;
+        let expires_at = now + 600.0;
+        self.ai_plans.push(ai::AiPlan {
+            id: id.clone(),
+            kind,
+            title: title.clone(),
+            summary: summary.clone(),
+            lines: lines.clone(),
+            risks: risks.clone(),
+            created_at: now,
+            expires_at,
+        });
+        json!({
+            "plan_id": id,
+            "status": "awaiting_confirmation",
+            "title": title,
+            "summary": summary,
+            "actions": lines,
+            "risks": risks,
+            "expires_in_seconds": 600,
+            "next_step": "调用 confirm_plan 提交本计划；届时会在 AppDock 弹出原生确认框，由用户确认或取消后才执行。"
+        })
+    }
+
+    fn ai_record_activity(&mut self, key: &str, title: impl Into<String>, body: impl Into<String>) {
+        let draft = NewMessage::new(
+            ActivitySource::host("OpenCode"),
+            ActivityLevel::Info,
+            title,
+            body,
+        )
+        .key(format!("ai-opencode-{key}"));
+        let _ = self.activity.post_message(draft);
+    }
+
+    fn ai_app_json(&self, app: &AppItem) -> Value {
+        let dock = &self.dock;
+        let id = &app.id;
+        json!({
+            "app_id": id,
+            "name": app.name,
+            "publisher": app.publisher,
+            "category": appdock_core::category_label(app.category),
+            "version": app.version,
+            "size_mb": app.size_mb,
+            "running": dock.is_running(id),
+            "launching": dock.launching.as_deref() == Some(id.as_str()),
+            "updating": dock.is_app_upgrading(id) || dock.is_app_queued(id),
+            "updatable": dock.update_for_app(id).is_some(),
+            "uninstalling": dock.is_uninstalling(id),
+            "on_desktop": self.console.app_on_desktop(id),
+            "pinned_dock": self.console.is_pinned(id),
+            "can_launch": app.can_launch(),
+            "recent_rank": dock.recent_launches.iter().position(|x| x == id),
+        })
+    }
+
+    fn ai_execute_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        let str_arg = |key: &str| -> Option<String> {
+            args.get(key)
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let u64_arg = |key: &str| -> Option<u64> { args.get(key).and_then(|v| v.as_u64()) };
+        match name {
+            "overview" => {
+                let dock = &self.dock;
+                let errors: Vec<Value> = self
+                    .activity
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter(|m| matches!(m.level, ActivityLevel::Warning | ActivityLevel::Error))
+                    .take(3)
+                    .map(|m| {
+                        json!({
+                            "level": m.level.label(),
+                            "title": m.title,
+                            "body": m.body,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "app": "AppDock",
+                    "page": match self.page {
+                        Page::Console => "console",
+                        Page::Library => "library",
+                        Page::Plugin => "plugin",
+                    },
+                    "scanning": dock.scanning,
+                    "scan_error": dock.last_error,
+                    "apps_total": dock.active_count(),
+                    "running_count": dock.running_count(),
+                    "updatable_count": dock.updates_count(),
+                    "updates_checking": dock.updates_checking,
+                    "updating_now": dock.active_update.is_some() || !dock.update_queue.is_empty(),
+                    "console_items": self.console.items.len(),
+                    "console_pages": self.console.page_count(),
+                    "undo_available": self.console.undo.is_some(),
+                    "edit_mode": self.console.edit_mode,
+                    "recent_errors": errors,
+                }))
+            }
+            "list_apps" => {
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let filter = args
+                    .get("filter")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("all");
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(30)
+                    .clamp(1, 100) as usize;
+                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let matches = |app: &AppItem| {
+                    if query.is_empty() {
+                        return true;
+                    }
+                    let hay = format!(
+                        "{} {} {} {}",
+                        app.name,
+                        app.publisher,
+                        app.id,
+                        appdock_core::category_label(app.category)
+                    )
+                    .to_lowercase();
+                    hay.contains(&query)
+                };
+                let mut apps: Vec<&AppItem> = Vec::new();
+                match filter {
+                    "recent" => {
+                        for id in &self.dock.recent_launches {
+                            if let Some(app) = self.dock.app(id)
+                                && matches(app)
+                                && !apps.iter().any(|a| a.id == app.id)
+                            {
+                                apps.push(app);
+                            }
+                        }
+                    }
+                    "all" | "running" | "updatable" => {
+                        for app in self.dock.active() {
+                            let ok = matches(app)
+                                && match filter {
+                                    "running" => self.dock.is_running(&app.id),
+                                    "updatable" => self.dock.update_for_app(&app.id).is_some(),
+                                    _ => true,
+                                };
+                            if ok {
+                                apps.push(app);
+                            }
+                        }
+                        if filter == "all" {
+                            apps.sort_by_key(|a| a.name.to_lowercase());
+                        }
+                    }
+                    other => return Err(format!("不支持的 filter：{other}（可选 all / running / updatable / recent）")),
+                }
+                let total = apps.len();
+                let page: Vec<Value> = apps
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|a| self.ai_app_json(a))
+                    .collect();
+                let mut out = json!({
+                    "total": total,
+                    "offset": offset,
+                    "limit": limit,
+                    "filter": filter,
+                    "apps": page,
+                });
+                if total == 0 {
+                    out["hint"] = json!("没有匹配的软件。可放宽 query，或调用 overview 查看扫描状态与错误。");
+                } else if total > offset + limit {
+                    out["hint"] = json!("结果已分页；可增大 offset 或使用更精确的 query。");
+                }
+                Ok(out)
+            }
+            "get_app" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id) else {
+                    return Err(format!("找不到软件「{app_id}」；请先调用 list_apps 获取稳定 app_id。"));
+                };
+                let mut out = self.ai_app_json(app);
+                out["summary"] = json!(app.summary());
+                out["source"] = json!(app.source.label());
+                out["install_dir"] = json!(app.install_dir);
+                out["has_uninstall"] = json!(app.has_uninstall());
+                Ok(out)
+            }
+            "list_updates" => {
+                let dock = &self.dock;
+                let entries: Vec<Value> = dock
+                    .update_entries()
+                    .iter()
+                    .map(|u| {
+                        let state = if dock.active_update.as_deref() == Some(u.winget_id.as_str()) {
+                            "updating"
+                        } else if dock.is_queued(&u.winget_id) {
+                            "queued"
+                        } else {
+                            "idle"
+                        };
+                        json!({
+                            "winget_id": u.winget_id,
+                            "app_id": u.app_id,
+                            "name": u.name,
+                            "current": u.current,
+                            "available": u.available,
+                            "state": state,
+                            "error": u.error,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "updates_checking": dock.updates_checking,
+                    "active_update": dock.active_update,
+                    "queue_len": dock.update_queue.len(),
+                    "count": entries.len(),
+                    "updates": entries,
+                    "note": "P0 仅提供查询；更新执行暂未开放给外部 AI。",
+                }))
+            }
+            "list_recent_errors" => {
+                let items: Vec<Value> = self
+                    .activity
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter(|m| matches!(m.level, ActivityLevel::Warning | ActivityLevel::Error))
+                    .take(10)
+                    .map(|m| {
+                        json!({
+                            "level": m.level.label(),
+                            "title": m.title,
+                            "body": m.body,
+                            "source": m.source.label(),
+                            "time": m.created_at,
+                            "read": m.read,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "count": items.len(), "errors": items }))
+            }
+            "get_console_layout" => {
+                let layout = self.console.layout();
+                let pages: Vec<Value> = layout
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .map(|(pi, entries)| {
+                        let items: Vec<Value> = entries
+                            .iter()
+                            .filter_map(|p| {
+                                let item = self.console.items.get(p.item_index)?;
+                                let mut val = json!({
+                                    "item_id": item.id,
+                                    "x": p.x,
+                                    "y": p.y,
+                                    "w": p.w,
+                                    "h": p.h,
+                                });
+                                match &item.kind {
+                                    DeskItemKind::App { app_id } => {
+                                        val["kind"] = json!("app");
+                                        val["app_id"] = json!(app_id);
+                                        val["name"] = json!(self
+                                            .dock
+                                            .app(app_id)
+                                            .map(|a| a.name.clone())
+                                            .unwrap_or_else(|| app_id.clone()));
+                                    }
+                                    DeskItemKind::Folder { name, apps } => {
+                                        val["kind"] = json!("folder");
+                                        val["name"] = json!(if name.trim().is_empty() { "文件夹" } else { name });
+                                        val["members"] = json!(apps);
+                                    }
+                                    DeskItemKind::Plugin {
+                                        plugin_id,
+                                        widget_id,
+                                    } => {
+                                        val["kind"] = json!("widget");
+                                        val["plugin_id"] = json!(plugin_id);
+                                        val["widget_id"] = json!(widget_id);
+                                        val["title"] = json!(self.widget_title(plugin_id, widget_id));
+                                    }
+                                    DeskItemKind::System => {
+                                        val["kind"] = json!("system");
+                                        val["title"] = json!("系统功能");
+                                    }
+                                }
+                                Some(val)
+                            })
+                            .collect();
+                        json!({ "page": pi, "items": items })
+                    })
+                    .collect();
+                Ok(json!({
+                    "active_page": self.console.page,
+                    "pages": pages,
+                    "dock_pinned": self
+                        .console
+                        .pinned_apps
+                        .iter()
+                        .filter(|id| self.dock.app(id).is_some())
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    "wallpaper": {
+                        "variant": self.console.wallpaper_variant,
+                        "soft": self.console.wallpaper_soft,
+                    },
+                    "edit_mode": self.console.edit_mode,
+                    "has_undo": self.console.undo.is_some(),
+                }))
+            }
+            "launch_app" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」；请先调用 list_apps。"));
+                };
+                if self.dock.is_running(&app_id) {
+                    return Ok(json!({"ok": true, "app_id": app_id, "state": "already_running"}));
+                }
+                if self.dock.launching.as_deref() == Some(app_id.as_str()) {
+                    return Ok(json!({"ok": true, "app_id": app_id, "state": "already_launching"}));
+                }
+                if self.dock.is_uninstalling(&app_id) || self.dock.is_app_upgrading(&app_id) {
+                    return Err(format!("{} 正在更新或卸载中，暂时不能启动", app.name));
+                }
+                if !app.can_launch() {
+                    return Err(format!("{} 没有可用的启动入口", app.name));
+                }
+                self.dock.launch(&app_id);
+                Ok(json!({"ok": true, "app_id": app_id, "state": "launching"}))
+            }
+            "open_app_detail" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                if self.dock.app(&app_id).is_none() {
+                    return Err(format!("找不到软件「{app_id}」"));
+                }
+                self.open_detail_modal(&app_id);
+                Ok(json!({"ok": true, "app_id": app_id}))
+            }
+            "open_app_folder" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」"));
+                };
+                if app.install_dir.trim().is_empty() && app.open_dir().is_none() {
+                    return Err(format!("{} 没有记录安装目录", app.name));
+                }
+                self.dock.open_folder(&app_id);
+                Ok(json!({"ok": true, "app_id": app_id}))
+            }
+            "scan_apps" => {
+                if self.dock.scanning {
+                    return Ok(json!({"ok": true, "state": "already_scanning"}));
+                }
+                self.dock.scan();
+                Ok(json!({"ok": true, "state": "scanning"}))
+            }
+            "check_updates" => {
+                if self.dock.updates_checking {
+                    return Ok(json!({"ok": true, "state": "already_checking"}));
+                }
+                self.dock.check_updates();
+                Ok(json!({"ok": true, "state": "checking"}))
+            }
+            "set_dock_pin" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(pinned) = args.get("pinned").and_then(|v| v.as_bool()) else {
+                    return Err("缺少布尔参数 pinned".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」"));
+                };
+                if self.console.is_pinned(&app_id) == pinned {
+                    return Ok(json!({"ok": true, "changed": false, "pinned": pinned}));
+                }
+                if !self.console_toggle_dock_pin(&app_id) {
+                    return Err("Dock 已满（最多 4 个），请先取消固定其他软件".into());
+                }
+                self.ai_record_activity(
+                    &format!("dock-pin-{app_id}"),
+                    if pinned { "OpenCode 固定了 Dock 软件" } else { "OpenCode 取消了 Dock 固定" },
+                    format!("{} · {}", app.name, if pinned { "固定到 Dock" } else { "从 Dock 移除" }),
+                );
+                Ok(json!({"ok": true, "changed": true, "app_id": app_id, "pinned": pinned}))
+            }
+            "add_app_to_desktop" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」"));
+                };
+                if self.console.app_on_desktop(&app_id) {
+                    return Ok(json!({"ok": true, "changed": false, "already_on_desktop": true}));
+                }
+                self.console_add_app_to_desktop(&app_id);
+                self.ai_record_activity(
+                    &format!("add-desktop-{app_id}"),
+                    "OpenCode 添加了桌面软件",
+                    format!("{} 已添加到控制台桌面", app.name),
+                );
+                Ok(json!({"ok": true, "changed": true, "app_id": app_id}))
+            }
+            "remove_app_from_desktop" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」"));
+                };
+                if !self.console.app_on_desktop(&app_id) {
+                    return Err(format!("{} 不在控制台桌面上", app.name));
+                }
+                self.console_delete_app_from_desktop(&app_id);
+                self.ai_record_activity(
+                    &format!("remove-desktop-{app_id}"),
+                    "OpenCode 从桌面移除了软件",
+                    format!("{} · 可在 AppDock 撤销条撤销", app.name),
+                );
+                Ok(json!({"ok": true, "changed": true, "app_id": app_id, "undoable": true}))
+            }
+            "rename_folder" => {
+                let Some(folder_id) = u64_arg("folder_id") else {
+                    return Err("缺少整数参数 folder_id（来自 get_console_layout 的 item_id）".into());
+                };
+                let Some(name) = str_arg("name") else {
+                    return Err("缺少 name".into());
+                };
+                let chars = name.chars().count();
+                if chars == 0 || chars > 24 {
+                    return Err("文件夹名称长度必须为 1–24 个字符".into());
+                }
+                let Some(item) = self.console.item(folder_id).cloned() else {
+                    return Err(format!("找不到桌面项 {folder_id}"));
+                };
+                if !item.is_folder() {
+                    return Err(format!("桌面项 {folder_id} 不是文件夹"));
+                }
+                if !self.console.rename_folder(folder_id, &name) {
+                    return Err("重命名失败".into());
+                }
+                self.persist_console();
+                let title = self.console.item(folder_id).map(|i| i.title()).unwrap_or_else(|| name.clone());
+                self.ai_record_activity(
+                    &format!("rename-folder-{folder_id}"),
+                    "OpenCode 重命名了文件夹",
+                    format!("文件夹 {folder_id} →「{title}」"),
+                );
+                Ok(json!({"ok": true, "folder_id": folder_id, "name": title}))
+            }
+            "dissolve_folder" => {
+                let Some(folder_id) = u64_arg("folder_id") else {
+                    return Err("缺少整数参数 folder_id".into());
+                };
+                let Some(item) = self.console.item(folder_id).cloned() else {
+                    return Err(format!("找不到桌面项 {folder_id}"));
+                };
+                if !item.is_folder() {
+                    return Err(format!("桌面项 {folder_id} 不是文件夹"));
+                }
+                let title = item.title();
+                self.console_dissolve_folder(folder_id);
+                self.ai_record_activity(
+                    &format!("dissolve-folder-{folder_id}"),
+                    "OpenCode 解散了文件夹",
+                    format!("「{title}」· 可在 AppDock 撤销条撤销"),
+                );
+                Ok(json!({"ok": true, "folder_id": folder_id, "undoable": true}))
+            }
+            "remove_widget" => {
+                let Some(item_id) = u64_arg("item_id") else {
+                    return Err("缺少整数参数 item_id".into());
+                };
+                let Some(item) = self.console.item(item_id).cloned() else {
+                    return Err(format!("找不到桌面项 {item_id}"));
+                };
+                if matches!(item.kind, DeskItemKind::App { .. } | DeskItemKind::Folder { .. }) {
+                    return Err(format!(
+                        "桌面项 {item_id} 是 App 或文件夹，请使用 remove_app_from_desktop / dissolve_folder"
+                    ));
+                }
+                let title = item.title();
+                self.console_remove_widget(item_id);
+                self.ai_record_activity(
+                    &format!("remove-widget-{item_id}"),
+                    "OpenCode 移除了小组件",
+                    format!("「{title}」· 可在 AppDock 撤销条撤销"),
+                );
+                Ok(json!({"ok": true, "item_id": item_id, "undoable": true}))
+            }
+            "set_wallpaper" => {
+                let variant = args.get("variant").and_then(|v| v.as_u64());
+                let soft = args.get("soft").and_then(|v| v.as_bool());
+                if variant.is_none() && soft.is_none() {
+                    return Err("至少提供 variant（0–2）或 soft（布尔）之一".into());
+                }
+                if let Some(v) = variant {
+                    if v > 2 {
+                        return Err("variant 只能是 0（标准）/ 1（通透）/ 2（纯色）".into());
+                    }
+                    self.console_set_wallpaper_variant(v as u8);
+                }
+                if let Some(soft) = soft {
+                    self.console_set_wallpaper_soft(soft);
+                }
+                self.ai_record_activity(
+                    "wallpaper",
+                    "OpenCode 调整了控制台背景",
+                    format!(
+                        "壁纸档位 {} · 遮罩 {}",
+                        self.console.wallpaper_variant,
+                        if self.console.wallpaper_soft { "柔和" } else { "清透" }
+                    ),
+                );
+                Ok(json!({
+                    "ok": true,
+                    "variant": self.console.wallpaper_variant,
+                    "soft": self.console.wallpaper_soft,
+                }))
+            }
+            "apply_console_order" => {
+                let Some(order_arr) = args.get("order").and_then(|v| v.as_array()) else {
+                    return Err("缺少整数数组参数 order（全部桌面项 item_id 的目标顺序）".into());
+                };
+                let mut order: Vec<u64> = Vec::new();
+                for v in order_arr {
+                    let Some(id) = v.as_u64() else {
+                        return Err("order 只能包含整数桌面项 item_id".into());
+                    };
+                    order.push(id);
+                }
+                let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+                let current: Vec<u64> = self.console.items.iter().map(|i| i.id).collect();
+                let mut sorted_order = order.clone();
+                sorted_order.sort_unstable();
+                let mut sorted_current = current.clone();
+                sorted_current.sort_unstable();
+                if order.len() != current.len() || sorted_order != sorted_current {
+                    return Err(format!(
+                        "order 必须是当前全部桌面项 item_id 的一个完整排列（当前 {:?}）",
+                        current
+                    ));
+                }
+                let brief = |s: &AppState, id: u64| -> Value {
+                    let Some(item) = s.console.item(id) else {
+                        return json!({"item_id": id});
+                    };
+                    let title = match &item.kind {
+                        DeskItemKind::App { app_id } => s
+                            .dock
+                            .app(app_id)
+                            .map(|a| a.name.clone())
+                            .unwrap_or_else(|| app_id.clone()),
+                        _ => item.title(),
+                    };
+                    json!({
+                        "item_id": id,
+                        "title": title,
+                        "kind": match item.kind {
+                            DeskItemKind::App { .. } => "app",
+                            DeskItemKind::Folder { .. } => "folder",
+                            DeskItemKind::Plugin { .. } => "widget",
+                            DeskItemKind::System => "system",
+                        }
+                    })
+                };
+                let current_brief: Vec<Value> =
+                    current.iter().map(|id| brief(self, *id)).collect();
+                let proposed_brief: Vec<Value> =
+                    order.iter().map(|id| brief(self, *id)).collect();
+                if dry_run {
+                    return Ok(json!({
+                        "dry_run": true,
+                        "changed": current != order,
+                        "current_order": current_brief,
+                        "proposed_order": proposed_brief,
+                        "note": "确认无误后以 dry_run=false 应用；应用后可在 AppDock 撤销条撤销。",
+                    }));
+                }
+                let snapshot = self.console.items.clone();
+                let slots = self.console.slots.clone();
+                if current != order {
+                    let mut next_items = Vec::with_capacity(self.console.items.len());
+                    for id in &order {
+                        if let Some(item) = self.console.item(*id).cloned() {
+                            next_items.push(item);
+                        }
+                    }
+                    self.console.items = next_items;
+                    self.console.clear_slots();
+                    self.console.clamp_page();
+                    self.persist_console();
+                    self.set_console_undo("OpenCode 调整了控制台顺序", snapshot, slots);
+                    self.ai_record_activity(
+                        "console-order",
+                        "OpenCode 调整了控制台顺序",
+                        "可在 AppDock 撤销条撤销",
+                    );
+                }
+                Ok(json!({
+                    "dry_run": false,
+                    "changed": current != order,
+                    "applied": true,
+                    "undoable": current != order,
+                    "order": order,
+                }))
+            }
+            "plan_updates" => {
+                let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                let want: Vec<String> = args
+                    .get("winget_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !all && want.is_empty() {
+                    return Err("请提供 winget_ids 或 all=true".into());
+                }
+                let mut chosen: Vec<(String, String, String, String)> = Vec::new();
+                {
+                    let dock = &self.dock;
+                    for u in dock.update_entries() {
+                        let idle = dock.active_update.as_deref() != Some(u.winget_id.as_str())
+                            && !dock.is_queued(&u.winget_id);
+                        if idle && (all || want.contains(&u.winget_id)) {
+                            chosen.push((
+                                u.winget_id.clone(),
+                                u.name.clone(),
+                                u.current_label(),
+                                u.available_label(),
+                            ));
+                        }
+                    }
+                }
+                if !all {
+                    for id in &want {
+                        if !chosen.iter().any(|c| &c.0 == id) {
+                            return Err(format!("winget_id「{id}」不在当前空闲可更新列表中；请先调用 list_updates"));
+                        }
+                    }
+                }
+                if chosen.is_empty() {
+                    return Err("当前没有空闲的可更新软件（可能正在检查或更新中）".into());
+                }
+                let lines: Vec<String> = chosen
+                    .iter()
+                    .map(|(_, name, cur, av)| format!("{name}: {cur} → v{av}"))
+                    .collect();
+                let winget_ids: Vec<String> = chosen.iter().map(|c| c.0.clone()).collect();
+                let summary = format!(
+                    "将运行 winget 依次更新 {} 个软件；执行前需要用户在 AppDock 原生确认弹窗确认。",
+                    winget_ids.len()
+                );
+                let plan = self.ai_new_plan(
+                    ai::AiPlanKind::Update { winget_ids },
+                    format!("更新 {} 个软件", chosen.len()),
+                    summary,
+                    lines,
+                    vec![
+                        "更新由 winget 执行，可能弹出管理员权限提示（UAC）".into(),
+                        "不会自动结束正在运行的软件；部分软件更新后需要重启".into(),
+                        "确认后任务进度在 AppDock 活动中心 / 更新中心查看".into(),
+                    ],
+                );
+                Ok(plan)
+            }
+            "plan_uninstall_app" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」；请先调用 list_apps。"));
+                };
+                if !app.has_uninstall() {
+                    return Err(format!("{} 没有提供卸载程序，无法卸载", app.name));
+                }
+                if self.dock.is_uninstalling(&app_id) || self.dock.is_app_upgrading(&app_id) {
+                    return Err(format!("{} 正在卸载或更新中，暂时不能再次卸载", app.name));
+                }
+                let mut lines = vec![format!("软件：{}", app.name)];
+                if !app.publisher.trim().is_empty() {
+                    lines.push(format!("发布者：{}", app.publisher));
+                }
+                if !app.version.trim().is_empty() {
+                    lines.push(format!("当前版本：v{}", app.version.trim()));
+                }
+                lines.push("确认后将在 AppDock 原生确认之后运行软件自带的卸载程序，完成后自动重新扫描。".into());
+                let plan = self.ai_new_plan(
+                    ai::AiPlanKind::Uninstall { app_id: app_id.clone() },
+                    format!("卸载 {}", app.name),
+                    "卸载属于不可撤销操作，必须由用户确认后才会执行。".into(),
+                    lines,
+                    vec![
+                        "卸载不可撤销，可能移除软件及其数据".into(),
+                        "卸载程序由软件自身提供，可能弹出确认窗口或管理员权限提示（UAC）".into(),
+                    ],
+                );
+                Ok(plan)
+            }
+            "plan_stop_app" => {
+                let Some(app_id) = str_arg("app_id") else {
+                    return Err("缺少 app_id".into());
+                };
+                let Some(app) = self.dock.app(&app_id).cloned() else {
+                    return Err(format!("找不到软件「{app_id}」"));
+                };
+                if !self.dock.is_running(&app_id) {
+                    return Err(format!("{} 当前没有在运行", app.name));
+                }
+                let plan = self.ai_new_plan(
+                    ai::AiPlanKind::StopApp { app_id: app_id.clone() },
+                    format!("结束运行 {}", app.name),
+                    "将结束当前运行中的软件；如果软件有未保存内容可能丢失。".into(),
+                    vec![
+                        format!("软件：{}", app.name),
+                        "当前状态：运行中".into(),
+                        "确认后由 AppDock 结束该软件进程".into(),
+                    ],
+                    vec!["未保存的工作可能丢失；未确认前不会做任何更改".into()],
+                );
+                Ok(plan)
+            }
+            "confirm_plan" => {
+                let Some(plan_id) = str_arg("plan_id") else {
+                    return Err("缺少 plan_id".into());
+                };
+                let Some(plan) = self.ai_plans.iter().find(|p| p.id == plan_id).cloned() else {
+                    return Err("找不到该计划（可能已过期或已被使用）；请重新生成计划".into());
+                };
+                if plan.expires_at <= self.dock.clock {
+                    self.ai_plans.retain(|p| p.id != plan_id);
+                    return Err("该计划已过期，请重新生成计划".into());
+                }
+                if let Some(current) = self.ai_confirm.clone() {
+                    return Err(format!(
+                        "已有待确认的 AI 请求（{current}）；请先在 AppDock 确认或取消"
+                    ));
+                }
+                if matches!(plan.kind, ai::AiPlanKind::Uninstall { .. }) && self.dock.modal_app.is_some() {
+                    return Err("AppDock 当前有未处理的卸载确认窗口，请先处理".into());
+                }
+                self.ai_confirm = Some(plan_id.clone());
+                Ok(json!({
+                    "status": "pending_confirmation",
+                    "plan_id": plan_id,
+                    "title": plan.title,
+                    "note": "已在 AppDock 打开原生确认弹窗，等待用户点击确认或取消；确认前不会执行任何更改。"
+                }))
+            }
+            other => Err(format!("未知工具「{other}」；请使用 tools/list 查看可用工具。")),
         }
     }
 }
@@ -3012,6 +4794,93 @@ mod preference_tests {
     }
 
     #[test]
+    fn uninstall_flow_syncs_task_and_messages_to_activity_center() {
+        let mut s = AppState::default();
+        s.activity.disable_persist();
+        s.activity.messages.clear();
+        s.activity.tasks.clear();
+
+        s.dock.uninstalling.push("reg-a".into());
+        assert!(s.poll_host_activity());
+        assert!(s
+            .activity
+            .tasks
+            .iter()
+            .any(|t| t.title == "卸载 reg-a" && t.is_active()));
+        s.dock.uninstalling.clear();
+        s.dock.uninstall_log.push(appdock_core::UninstallRecord {
+            id: "reg-a".into(),
+            name: "Alpha".into(),
+            outcome: UninstallOutcome::Removed,
+            at: 1.0,
+        });
+        assert!(s.poll_host_activity());
+        assert_eq!(s.activity.active_task_count(), 0);
+        assert!(s.activity.messages.iter().any(|m| {
+            m.key.as_deref() == Some("uninstall-result-reg-a")
+                && m.title == "已卸载 Alpha"
+                && m.level == ActivityLevel::Success
+        }));
+
+        s.dock.uninstalling.push("reg-b".into());
+        assert!(s.poll_host_activity());
+        s.dock.uninstalling.clear();
+        s.dock.uninstall_log.push(appdock_core::UninstallRecord {
+            id: "reg-b".into(),
+            name: "Beta".into(),
+            outcome: UninstallOutcome::NotRemoved(Some("退出码 1".into())),
+            at: 2.0,
+        });
+        assert!(s.poll_host_activity());
+        assert!(s.activity.messages.iter().any(|m| {
+            m.key.as_deref() == Some("uninstall-result-reg-b")
+                && m.title == "卸载 Beta 失败"
+                && m.level == ActivityLevel::Error
+        }));
+        assert!(s.dock.toasts.is_empty());
+    }
+
+    #[test]
+    fn fullscreen_zoom_scales_existing_ui_by_window_size() {
+        assert_eq!(theme::Viewport::new(1440.0, 900.0).fullscreen_zoom(), 1.0);
+        assert_eq!(theme::Viewport::new(1280.0, 720.0).fullscreen_zoom(), 1.0);
+        assert!((theme::Viewport::new(1920.0, 1080.0).fullscreen_zoom() - 1.2).abs() < 1e-6);
+        assert!((theme::Viewport::new(2560.0, 1440.0).fullscreen_zoom() - 1.6).abs() < 1e-6);
+        assert!((theme::Viewport::new(3440.0, 1440.0).fullscreen_zoom() - 1.6).abs() < 1e-6);
+        assert_eq!(theme::Viewport::new(7680.0, 4320.0).fullscreen_zoom(), 2.4);
+        assert_eq!(theme::Viewport::new(f32::NAN, 1080.0).fullscreen_zoom(), 1.0);
+    }
+
+    #[test]
+    fn wallpaper_veil_depends_only_on_background_settings() {
+        // 遮罩透明度只由背景档位与柔和清透决定，不接收明暗/配色主题参数。
+        assert_eq!(theme::wallpaper_veil_alpha(0, false), 0.14);
+        assert_eq!(theme::wallpaper_veil_alpha(1, false), 0.0);
+        assert_eq!(theme::wallpaper_veil_alpha(0, true), 0.30);
+        assert_eq!(theme::wallpaper_veil_alpha(1, true), 0.30);
+        assert_eq!(theme::wallpaper_veil_alpha(2, true), 0.30);
+    }
+
+    #[test]
+    fn ui_opacity_preference_validates_and_clamps() {
+        assert_eq!(Preferences::default().ui_opacity, theme::DEFAULT_UI_OPACITY);
+        assert_eq!(Preferences::parse("ui_opacity=0.5\n").ui_opacity, 0.5);
+        assert_eq!(
+            Preferences::parse("ui_opacity=0.05\n").ui_opacity,
+            theme::MIN_UI_OPACITY
+        );
+        assert_eq!(Preferences::parse("ui_opacity=2\n").ui_opacity, 1.0);
+        assert_eq!(
+            Preferences::parse("ui_opacity=abc\n").ui_opacity,
+            theme::DEFAULT_UI_OPACITY
+        );
+        assert_eq!(
+            Preferences::parse("ui_opacity=NaN\n").ui_opacity,
+            theme::DEFAULT_UI_OPACITY
+        );
+    }
+
+    #[test]
     fn preferences_roundtrip_and_tolerate_noise() {
         let p = Preferences {
             theme: ThemeMode::Dark,
@@ -3019,6 +4888,10 @@ mod preference_tests {
             auto_check_updates: false,
             watch_running: true,
             show_store_apps: false,
+            motion: MotionPref::Reduce,
+            ui_opacity: 0.65,
+            ai_enabled: false,
+            assistant_model: String::new(),
         };
         let text = p.serialize();
         assert_eq!(Preferences::parse(&text), p);
@@ -3041,6 +4914,126 @@ mod preference_tests {
             let _ = theme.preview(true);
             let _ = theme.preview(false);
         }
+    }
+
+    #[test]
+    fn direct_drag_available_without_entering_edit_mode() {
+        let mut s = AppState::default();
+        s.console.items = vec![console::DeskItem {
+            id: 99,
+            kind: console::DeskItemKind::System,
+            w: 3,
+            h: 2,
+        }];
+        s.console.edit_mode = false;
+        s.console.slots.clear();
+        s.console.drag = None;
+        s.console_begin_drag(99, [10.0, 10.0], true);
+        let drag = s.console.drag.as_ref().expect("normal drag state");
+        assert!(drag.active);
+        assert_eq!(drag.item_id, 99);
+        s.console_update_drag([20.0, 10.0]);
+        s.console_end_drag(true);
+        assert!(s.console.drag.is_none());
+        assert!(!s.console.edit_mode);
+    }
+
+    #[test]
+    fn direct_drag_previews_grid_slot_without_auto_rearranging() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.slots.clear();
+        s.console.items = vec![
+            console::DeskItem {
+                id: 99,
+                kind: console::DeskItemKind::System,
+                w: 3,
+                h: 2,
+            },
+            console::DeskItem {
+                id: 100,
+                kind: console::WidgetKind::Music.item_kind(),
+                w: 4,
+                h: 2,
+            },
+            console::DeskItem {
+                id: 101,
+                kind: console::WidgetKind::Notes.item_kind(),
+                w: 3,
+                h: 2,
+            },
+        ];
+        let layout = s.console.layout();
+        let pitch = layout.metrics.cell + layout.metrics.gap;
+        let notes_before = layout.placed(101).unwrap().clone();
+        // 指针落在右下空白格：仅预览吸附槽位，不重排 / 移动其他项。
+        let pointer = [
+            layout.grid_x + 10.0 * pitch + 8.0,
+            layout.grid_y + 4.0 * pitch + 8.0,
+        ];
+        s.console_begin_drag(99, [layout.grid_x + 8.0, layout.grid_y + 8.0], true);
+        s.console_update_drag(pointer);
+        let ids: Vec<u64> = s.console.items.iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![99, 100, 101]);
+        let after_preview = s.console.layout();
+        let notes_after = after_preview.placed(101).unwrap();
+        assert_eq!((notes_after.x, notes_after.y), (notes_before.x, notes_before.y));
+        let drag = s.console.drag.as_ref().unwrap();
+        let slot = drag.snap_slot.expect("grid snap preview");
+        assert_eq!(slot.page, 0);
+        assert_eq!((slot.col, slot.row), (9, 4));
+        assert!(drag.merge_target.is_none());
+        s.console_end_drag(true);
+        let restored: Vec<u64> = s.console.items.iter().map(|i| i.id).collect();
+        assert_eq!(restored, vec![99, 100, 101]);
+        assert!(!s.console.edit_mode);
+    }
+
+    #[test]
+    fn folder_drag_out_previews_grid_slot_and_cancel_keeps_app() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.slots.clear();
+        s.console.page = 0;
+        s.console.items = vec![console::DeskItem {
+            id: 1,
+            kind: console::DeskItemKind::Folder {
+                name: "测试".into(),
+                apps: vec!["reg-a".into()],
+            },
+            w: 2,
+            h: 2,
+        }];
+        s.console.folder_panel = Some(1);
+        s.console_folder_drag_begin(1, "reg-a".into(), [100.0, 100.0]);
+        let layout = s.console.layout();
+        let pitch = layout.metrics.cell + layout.metrics.gap;
+        let pointer = [
+            layout.grid_x + 8.0 * pitch + layout.metrics.cell * 0.5,
+            layout.grid_y + 4.0 * pitch + layout.metrics.cell * 0.5,
+        ];
+        s.console_folder_drag_update(pointer);
+        let slot = s
+            .console
+            .folder_drag
+            .as_ref()
+            .unwrap()
+            .snap_slot
+            .expect("folder drag grid preview");
+        assert_eq!(slot.page, 0);
+        assert_eq!((slot.col, slot.row), (8, 4));
+        s.console_folder_drag_end(true);
+        assert!(s.console.folder_drag.is_none());
+        assert_eq!(s.console.folder_panel, Some(1));
+        let still_inside = s
+            .console
+            .item(1)
+            .is_some_and(|i| matches!(&i.kind, console::DeskItemKind::Folder { apps, .. } if apps.iter().any(|a| a == "reg-a")));
+        assert!(still_inside);
     }
 
     #[test]

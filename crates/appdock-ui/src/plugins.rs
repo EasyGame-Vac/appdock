@@ -29,6 +29,29 @@ fn page_key(plugin_id: &str, page_id: &str) -> String {
     format!("{plugin_id}:{page_id}")
 }
 
+/// 在声明式 UI 树中查找并翻转指定 key 的 checkbox（用于宿主乐观勾选）。
+fn toggle_checkbox_node(node: &mut PluginUiNode, key: &str) -> bool {
+    match node {
+        PluginUiNode::Checkbox {
+            key: node_key,
+            checked,
+            ..
+        } if node_key == key => {
+            *checked = !*checked;
+            true
+        }
+        PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => layout
+            .children
+            .iter_mut()
+            .any(|child| toggle_checkbox_node(child, key)),
+        PluginUiNode::Dialog(dialog) => dialog
+            .children
+            .iter_mut()
+            .any(|child| toggle_checkbox_node(child, key)),
+        _ => false,
+    }
+}
+
 /// 单个插件的安装信息（包含加载失败的错误条目，确保错误可见）。
 #[derive(Clone, Debug)]
 pub struct PluginInfo {
@@ -69,12 +92,16 @@ impl PluginInfo {
 #[derive(Clone, Debug)]
 pub struct WidgetRender {
     pub ui: Option<PluginUiNode>,
+    /// 顶级插件页面由 render/action 返回的顶栏工具栏（仅页面使用）。
+    pub topbar: Option<PluginUiNode>,
     pub loading: bool,
     pub error: Option<String>,
     pub action_error: Option<String>,
     pub pending_action: Option<String>,
     /// 当前 action 开始的时间点（用于延迟显示“正在执行”提示，避免快速操作闪烁）。
     pub pending_since: Option<f64>,
+    /// 宿主对 checkbox 做乐观翻转前的 UI 快照；action 失败时回滚，成功/刷新后丢弃。
+    optimistic_ui: Option<PluginUiNode>,
     pub last_request: Option<f64>,
     pub refresh_secs: f64,
     seq: u64,
@@ -86,11 +113,13 @@ impl WidgetRender {
     fn new(refresh_secs: f64) -> Self {
         Self {
             ui: None,
+            topbar: None,
             loading: true,
             error: None,
             action_error: None,
             pending_action: None,
             pending_since: None,
+            optimistic_ui: None,
             last_request: None,
             refresh_secs,
             seq: 0,
@@ -219,6 +248,11 @@ fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String)>) {
     match node {
         PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => {
             for child in &layout.children {
+                collect_input_defs(child, out);
+            }
+        }
+        PluginUiNode::Dialog(dialog) => {
+            for child in &dialog.children {
                 collect_input_defs(child, out);
             }
         }
@@ -1258,6 +1292,7 @@ impl PluginState {
                             state,
                             messages,
                             task,
+                            topbar: _,
                         }) => {
                             if let Some(entry) = self.renders.get_mut(&item_id) {
                                 entry.action_error = None;
@@ -1302,26 +1337,20 @@ impl PluginState {
                                         state_value,
                                     );
                                 } else {
-                                    toasts.push((
-                                        ToastKind::Warn,
-                                        ToastIcon::Info,
-                                        format!(
+                                    // 组件内联错误条会展示 action_error，不再额外弹右下角 Toast。
+                                    if let Some(entry) = self.renders.get_mut(&item_id) {
+                                        entry.action_error = Some(format!(
                                             "无法启动插件任务：插件 {} 已禁用或已移除",
                                             ctx.plugin_name
-                                        ),
-                                    ));
+                                        ));
+                                    }
                                 }
                             }
                         }
                         Err(e) => {
                             if let Some(entry) = self.renders.get_mut(&item_id) {
-                                entry.action_error = Some(e.clone());
+                                entry.action_error = Some(e);
                             }
-                            toasts.push((
-                                ToastKind::Warn,
-                                ToastIcon::Info,
-                                format!("插件操作失败：{e}"),
-                            ));
                         }
                     }
                 }
@@ -1344,7 +1373,9 @@ impl PluginState {
                             self.sync_inputs_from_ui(&instance, &response.ui);
                             if let Some(entry) = self.page_renders.get_mut(&key) {
                                 entry.ui = Some(response.ui);
+                                entry.topbar = response.topbar;
                                 entry.error = None;
+                                entry.optimistic_ui = None;
                             }
                             let ctx = self.page_context.get(&key).cloned();
                             self.push_context_messages(None, ctx.as_ref(), response.messages);
@@ -1377,9 +1408,11 @@ impl PluginState {
                             state,
                             messages,
                             task,
+                            topbar,
                         }) => {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
                                 entry.action_error = None;
+                                entry.optimistic_ui = None;
                             }
                             if let Some(toast) = toast {
                                 toasts.push((ToastKind::Ok, ToastIcon::Check, toast));
@@ -1388,10 +1421,12 @@ impl PluginState {
                                 self.sync_inputs_from_ui(&instance, &ui);
                                 if let Some(entry) = self.page_renders.get_mut(&key) {
                                     entry.ui = Some(ui);
+                                    entry.topbar = topbar;
                                     entry.error = None;
                                 }
                             } else if let Some(entry) = self.page_renders.get_mut(&key) {
                                 entry.force_render = true;
+                                // 未返回 ui 时保持旧页面与旧工具栏，等待自动 render 刷新。
                             }
                             if let Some(patch) = state {
                                 self.apply_input_state(&instance, &patch);
@@ -1420,26 +1455,22 @@ impl PluginState {
                                         state_value,
                                     );
                                 } else {
-                                    toasts.push((
-                                        ToastKind::Warn,
-                                        ToastIcon::Info,
-                                        format!(
+                                    if let Some(entry) = self.page_renders.get_mut(&key) {
+                                        entry.action_error = Some(format!(
                                             "无法启动插件任务：插件 {} 已禁用或已移除",
                                             ctx.plugin_name
-                                        ),
-                                    ));
+                                        ));
+                                    }
                                 }
                             }
                         }
                         Err(e) => {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
-                                entry.action_error = Some(e.clone());
+                                if let Some(previous) = entry.optimistic_ui.take() {
+                                    entry.ui = Some(previous);
+                                }
+                                entry.action_error = Some(e);
                             }
-                            toasts.push((
-                                ToastKind::Warn,
-                                ToastIcon::Info,
-                                format!("插件操作失败：{e}"),
-                            ));
                         }
                     }
                 }
@@ -1708,6 +1739,30 @@ impl PluginState {
         self.start_page_render_job(plugin_id, page_id, manifest, now)
     }
 
+    /// 勾选类操作先在宿主侧翻转 checkbox，插件响应返回后再用权威 UI 覆盖；
+    /// action 失败会回滚到操作前 UI，让高频勾选不必等待插件进程往返。
+    pub fn page_toggle_checkbox_optimistic(
+        &mut self,
+        plugin_id: &str,
+        page_id: &str,
+        checkbox_key: &str,
+    ) -> bool {
+        let key = page_key(plugin_id, page_id);
+        let Some(entry) = self.page_renders.get_mut(&key) else {
+            return false;
+        };
+        let Some(current) = entry.ui.as_mut() else {
+            return false;
+        };
+        let mut patched = current.clone();
+        if !toggle_checkbox_node(&mut patched, checkbox_key) {
+            return false;
+        }
+        let previous = std::mem::replace(current, patched);
+        entry.optimistic_ui = Some(previous);
+        true
+    }
+
     pub fn page_start_action(
         &mut self,
         plugin_id: &str,
@@ -1751,6 +1806,7 @@ impl PluginState {
         entry.pending_action = Some(action.clone());
         entry.pending_since = Some(now);
         entry.action_error = None;
+        entry.optimistic_ui = None;
         entry.seq = seq;
         let state = self.input_state_value(&PluginInstanceKey::Page(key.clone()));
         self.page_context.insert(
@@ -1792,7 +1848,7 @@ impl PluginState {
         if entry.pending_action.is_some() {
             return entry
                 .pending_since
-                .map(|since| (since + 0.18 - now).max(0.0))
+                .map(|since| (since + 0.35 - now).max(0.0))
                 .filter(|delay| *delay > 0.0);
         }
         let due = render_due_time(entry, def.refresh_secs, now)?;
@@ -1805,7 +1861,7 @@ impl PluginState {
             return false;
         };
         entry.pending_action.is_some()
-            && entry.pending_since.is_some_and(|since| now - since >= 0.18)
+            && entry.pending_since.is_some_and(|since| now - since >= 0.35)
     }
 
     /// 无头场景 / 诊断用：同步渲染插件页面。
@@ -1842,6 +1898,7 @@ impl PluginState {
             Ok(response) => {
                 self.sync_inputs_from_ui(&instance, &response.ui);
                 entry.ui = Some(response.ui);
+                entry.topbar = response.topbar;
                 entry.error = None;
                 self.push_context_messages(None, Some(&context), response.messages);
             }
@@ -1856,7 +1913,7 @@ impl PluginState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use appdock_core::plugins::{PluginAlign, PluginLayout, PluginSurface};
+    use appdock_core::plugins::{PluginAlign, PluginDialog, PluginLayout, PluginSurface};
 
     fn settled_entry(ui: bool, error: Option<&str>, last: f64, refresh: f64) -> WidgetRender {
         let mut entry = WidgetRender::new(refresh);
@@ -1975,6 +2032,7 @@ mod tests {
                     actions: vec![],
                 }],
                 task: None,
+                topbar: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -2001,6 +2059,7 @@ mod tests {
                 state: None,
                 messages: Vec::new(),
                 task: None,
+                topbar: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -2032,6 +2091,7 @@ mod tests {
                 state: Some(patch),
                 messages: Vec::new(),
                 task: None,
+                topbar: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -2054,11 +2114,60 @@ mod tests {
             result: Ok(PluginRenderResponse {
                 ui: input_ui("commitMessage"),
                 messages: Vec::new(),
+                topbar: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
         assert!(!changed);
         assert!(toasts.is_empty());
+    }
+
+    #[test]
+    fn page_render_and_action_update_topbar() {
+        let render = appdock_core::plugins::parse_render_response(&json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "page"},
+            "topbar": {
+                "type": "row",
+                "gap": 6,
+                "children": [
+                    {"type": "button", "key": "refresh", "label": "刷新", "action": "refresh"}
+                ]
+            }
+        }))
+        .unwrap();
+        let mut state = PluginState::load();
+        let key = page_key("git.projects", "git");
+        let mut entry = WidgetRender::new(15.0);
+        entry.seq = 1;
+        state.page_renders.insert(key.clone(), entry);
+        let _ = state.tx.send(PluginMsg::PageRender {
+            key: key.clone(),
+            seq: 1,
+            result: Ok(render),
+        });
+        let (changed, _) = state.poll_messages();
+        assert!(changed);
+        assert!(state.page_state("git.projects", "git").unwrap().topbar.is_some());
+
+        let mut entry = WidgetRender::new(15.0);
+        entry.seq = 2;
+        entry.pending_action = Some("rename".into());
+        state.page_renders.insert(key.clone(), entry);
+        let action = appdock_core::plugins::parse_action_response(&json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "page2"}
+        }))
+        .unwrap();
+        assert!(action.topbar.is_none());
+        let _ = state.tx.send(PluginMsg::PageAction {
+            key: key.clone(),
+            seq: 2,
+            result: Ok(action),
+        });
+        let (changed, _) = state.poll_messages();
+        assert!(changed);
+        assert!(state.page_state("git.projects", "git").unwrap().topbar.is_none());
     }
 
     #[test]
@@ -2148,6 +2257,186 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(4));
         assert!(!state.task_cancels.contains_key(&task_id));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn checkbox_ui(checked: bool) -> PluginUiNode {
+        PluginUiNode::Col(PluginLayout {
+            gap: 4.0,
+            align: PluginAlign::Stretch,
+            justify: PluginAlign::Start,
+            wrap: false,
+            grow: false,
+            width: None,
+            height: None,
+            pad_x: None,
+            pad_y: None,
+            scroll: false,
+            surface: PluginSurface::None,
+            children: vec![
+                PluginUiNode::Spacer,
+                PluginUiNode::Checkbox {
+                    key: "file-check-0".into(),
+                    checked,
+                    label: "包含在本次提交中 a.txt".into(),
+                    action: "toggleInclude".into(),
+                    args: json!({ "path": "a.txt" }),
+                    disabled: false,
+                },
+            ],
+        })
+    }
+
+    fn checkbox_checked(node: &PluginUiNode) -> Option<bool> {
+        match node {
+            PluginUiNode::Checkbox { key, checked, .. } if key == "file-check-0" => Some(*checked),
+            PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => {
+                layout.children.iter().find_map(checkbox_checked)
+            }
+            _ => None,
+        }
+    }
+
+    fn pending_checkbox_state(checked: bool, seq: u64) -> (PluginState, String) {
+        let mut state = PluginState::load();
+        let key = "git.projects:git".to_string();
+        let mut entry = WidgetRender::new(15.0);
+        entry.loading = false;
+        entry.ui = Some(checkbox_ui(checked));
+        entry.pending_action = Some("toggleInclude".into());
+        entry.seq = seq;
+        state.page_renders.insert(key.clone(), entry);
+        (state, key)
+    }
+
+    #[test]
+    fn dialog_children_inputs_and_checkboxes_are_tracked() {
+        let mut state = PluginState::load();
+        let key = "git.projects:git".to_string();
+        let dialog = PluginDialog {
+            key: "add-repo".into(),
+            title: "添加仓库".into(),
+            icon: Some("plus".into()),
+            tone: appdock_core::plugins::PluginTone::Accent,
+            width: 620.0,
+            dismiss_action: Some("toggleAdd".into()),
+            dismiss_args: json!({}),
+            children: vec![
+                PluginUiNode::Input {
+                    key: "repoPath".into(),
+                    value: "D:/repo".into(),
+                    placeholder: String::new(),
+                    label: "路径".into(),
+                    multiline: false,
+                    submit_action: None,
+                    submit_args: json!({}),
+                    grow: false,
+                },
+                PluginUiNode::Checkbox {
+                    key: "dialog-check".into(),
+                    checked: false,
+                    label: "包含".into(),
+                    action: "toggleInclude".into(),
+                    args: json!({}),
+                    disabled: false,
+                },
+            ],
+        };
+        let mut entry = WidgetRender::new(15.0);
+        entry.loading = false;
+        entry.ui = Some(PluginUiNode::Col(PluginLayout {
+            gap: 4.0,
+            align: PluginAlign::Stretch,
+            justify: PluginAlign::Start,
+            wrap: false,
+            grow: false,
+            width: None,
+            height: None,
+            pad_x: None,
+            pad_y: None,
+            scroll: false,
+            surface: PluginSurface::None,
+            children: vec![PluginUiNode::Dialog(dialog)],
+        }));
+        entry.pending_action = Some("toggleInclude".into());
+        entry.seq = 4;
+        state.page_renders.insert(key, entry);
+        let instance = PluginInstanceKey::Page("git.projects:git".into());
+        let ui = state.page_state("git.projects", "git").unwrap().ui.clone().unwrap();
+        state.sync_inputs_from_ui(&instance, &ui);
+        assert_eq!(
+            state
+                .page_input("git.projects", "git", "repoPath")
+                .map(|e| e.text.clone()),
+            Some("D:/repo".to_string())
+        );
+        assert!(state.page_toggle_checkbox_optimistic("git.projects", "git", "dialog-check"));
+        let render = state.page_state("git.projects", "git").unwrap();
+        fn find_dialog_checkbox(node: &PluginUiNode) -> Option<bool> {
+            match node {
+                PluginUiNode::Dialog(dialog) => dialog.children.iter().find_map(find_dialog_checkbox),
+                PluginUiNode::Checkbox { key, checked, .. } if key == "dialog-check" => Some(*checked),
+                PluginUiNode::Col(l) | PluginUiNode::Row(l) => {
+                    l.children.iter().find_map(find_dialog_checkbox)
+                }
+                _ => None,
+            }
+        }
+        assert_eq!(
+            render.ui.as_ref().and_then(find_dialog_checkbox),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn optimistic_checkbox_flips_immediately_and_rolls_back_on_error() {
+        let (mut state, key) = pending_checkbox_state(false, 7);
+        assert!(state.page_toggle_checkbox_optimistic("git.projects", "git", "file-check-0"));
+        assert_eq!(
+            checkbox_checked(&state.page_state("git.projects", "git").unwrap().ui.clone().unwrap()),
+            Some(true)
+        );
+        assert!(!state.page_toggle_checkbox_optimistic("git.projects", "git", "missing"));
+        let _ = state.tx.send(PluginMsg::PageAction {
+            key,
+            seq: 7,
+            result: Err("git 操作失败".into()),
+        });
+        let (changed, _) = state.poll_messages();
+        assert!(changed);
+        let render = state.page_state("git.projects", "git").unwrap();
+        assert_eq!(checkbox_checked(render.ui.as_ref().unwrap()), Some(false));
+        assert_eq!(render.action_error.as_deref(), Some("git 操作失败"));
+        assert!(render.pending_action.is_none());
+    }
+
+    #[test]
+    fn optimistic_checkbox_is_replaced_by_authoritative_ui_on_success() {
+        let (mut state, key) = pending_checkbox_state(true, 9);
+        assert!(state.page_toggle_checkbox_optimistic("git.projects", "git", "file-check-0"));
+        assert_eq!(
+            checkbox_checked(&state.page_state("git.projects", "git").unwrap().ui.clone().unwrap()),
+            Some(false)
+        );
+        // 插件权威结果即使与乐观翻转不同，宿主最终也以插件返回的 UI 为准。
+        let _ = state.tx.send(PluginMsg::PageAction {
+            key,
+            seq: 9,
+            result: Ok(PluginActionResponse {
+                toast: None,
+                ui: Some(checkbox_ui(true)),
+                state: None,
+                messages: vec![],
+                task: None,
+                topbar: None,
+            }),
+        });
+        let (changed, toasts) = state.poll_messages();
+        assert!(changed);
+        assert!(toasts.is_empty());
+        let render = state.page_state("git.projects", "git").unwrap();
+        assert_eq!(checkbox_checked(render.ui.as_ref().unwrap()), Some(true));
+        assert!(render.action_error.is_none());
+        assert!(render.pending_action.is_none());
     }
 
     #[test]

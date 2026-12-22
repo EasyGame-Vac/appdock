@@ -1,6 +1,5 @@
 //! 「常用功能」组件：手机桌面工具 App 风格的快捷图标网格。
 
-use appdock_core::{ToastIcon, ToastKind};
 use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, text};
 
 use crate::AppState;
@@ -151,16 +150,7 @@ pub fn render(s: &AppState) -> El {
         hex(0x10b981),
         size,
         None,
-        |s, _tx| {
-            let dir = crate::config_dir().display().to_string();
-            if let Err(e) = appdock_core::actions::open_folder(&dir) {
-                s.dock.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Folder,
-                    format!("无法打开配置目录：{e}"),
-                );
-            }
-        },
+        |s, _tx| s.open_config_dir(),
     ));
     grid = grid.child(action_tile(
         "action-github",

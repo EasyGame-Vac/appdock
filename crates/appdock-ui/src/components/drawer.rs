@@ -16,12 +16,14 @@ const UPDATE_MODAL_H: f32 = 620.0;
 pub fn drawer_backdrop() -> El {
     el().key("drawer-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.62))
         .transition(overlay_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
 }
 
-pub fn drawer(s: &AppState) -> El {
+pub fn drawer(s: &AppState, viewport: Viewport) -> El {
+    let (dialog_w, dialog_h) = viewport.fit_dialog(UPDATE_MODAL_W, UPDATE_MODAL_H);
     let dock = &s.dock;
     let accent = crate::theme::accent();
     let accent2 = crate::theme::accent_2();
@@ -338,8 +340,8 @@ pub fn drawer(s: &AppState) -> El {
         .key("update-drawer")
         .role("dialog")
         .label("更新中心")
-        .w(UPDATE_MODAL_W)
-        .h(UPDATE_MODAL_H)
+        .w(dialog_w)
+        .h(dialog_h)
         .min_h(0.0)
         .fill(modal_bg())
         .border(1.0, overlay(0.12))

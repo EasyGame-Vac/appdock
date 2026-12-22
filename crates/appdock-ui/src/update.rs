@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use appdock_core::{ToastIcon, ToastKind};
 use rune::{Tx, Waker};
 use rune_update::config::UpdaterConfig;
 use rune_update::machine::View;
@@ -247,7 +246,6 @@ pub struct AppUpdater {
     service: UpdaterService,
     pending_check: Option<Ticket>,
     pending_install: Option<Ticket>,
-    ready_notified: Option<String>,
 }
 
 impl AppUpdater {
@@ -270,7 +268,6 @@ impl AppUpdater {
             service,
             pending_check: None,
             pending_install: None,
-            ready_notified: None,
         })
     }
 
@@ -297,12 +294,8 @@ impl AppUpdater {
     }
 
     /// 推进更新状态机并同步 UI 状态；返回 `true` 表示界面需要重绘。
-    pub fn poll(
-        &mut self,
-        ui: &mut AppUpdateUi,
-        tx: &mut Tx,
-        toasts: &mut Vec<(ToastKind, ToastIcon, String)>,
-    ) -> bool {
+    /// 更新就绪/失败等结果由 `AppState::poll_host_activity` 写入活动中心。
+    pub fn poll(&mut self, ui: &mut AppUpdateUi, tx: &mut Tx) -> bool {
         let mut dirty = self.service.poll();
 
         if let Some(ticket) = self.pending_check.take() {
@@ -342,17 +335,6 @@ impl AppUpdater {
 
         if self.service.take_handoff_quit() {
             tx.quit();
-        }
-
-        if let AppUpdateStatus::Ready { version } = &ui.status
-            && self.ready_notified.as_deref() != Some(version.as_str())
-        {
-            self.ready_notified = Some(version.clone());
-            toasts.push((
-                ToastKind::Info,
-                ToastIcon::Download,
-                format!("AppDock 新版本 v{version} 已下载并通过校验，可在设置中重启更新"),
-            ));
         }
 
         dirty

@@ -60,7 +60,7 @@ fn secondary_button(
         );
     if enabled {
         base.role("button")
-            .label(label)
+            .label(label.clone())
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
@@ -604,6 +604,27 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
     };
     actions = actions.child(pin_btn);
 
+    let dock_pin_id = app_id.clone();
+    let dock_pinned = s.console.is_pinned(&app_id);
+    let dock_full = !dock_pinned && s.console_dock_pinned_count() >= 4;
+    let dock_label = if dock_full {
+        "Dock 已满（最多 4 个）".to_string()
+    } else if dock_pinned {
+        "从 Dock 取消固定".to_string()
+    } else {
+        "固定到 Dock".to_string()
+    };
+    let dock_btn = secondary_button(
+        "detail-dock-pin",
+        &icons::PIN,
+        dock_label,
+        dock_pinned || !dock_full,
+        move |s| {
+            let _ = s.console_toggle_dock_pin(&dock_pin_id);
+        },
+    );
+    actions = actions.child(dock_btn);
+
     /* ---------- 详细信息 ---------- */
     let install_dir = if app.install_dir.trim().is_empty() {
         "未记录".to_string()
@@ -686,13 +707,15 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
 pub fn detail_modal_backdrop() -> El {
     el().key("detail-modal-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.66))
         .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_detail_modal(tx))
 }
 
 /// 覆盖在控制台之上的独立软件详情弹窗（不切换页面、不显示软件库侧栏）。
-pub fn detail_modal(s: &AppState, id: &str) -> El {
+pub fn detail_modal(s: &AppState, id: &str, viewport: Viewport) -> El {
+    let (card_w, card_h) = viewport.fit_dialog(940.0, 760.0);
     row()
         .key("detail-modal-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -701,8 +724,9 @@ pub fn detail_modal(s: &AppState, id: &str) -> El {
         .child(
             col()
                 .key("detail-modal-card")
-                .w(940.0)
-                .h(760.0)
+                .w(card_w)
+                .h(card_h)
+                .min_h(0.0)
                 .radius(20.0)
                 .clip_rounded(20.0)
                 .fill(modal_bg())

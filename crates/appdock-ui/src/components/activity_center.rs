@@ -81,6 +81,7 @@ fn status_label(status: &TaskStatus) -> &'static str {
 pub fn activity_backdrop() -> El {
     el().key("activity-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.62))
         .transition(overlay_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.close_activity())
@@ -336,13 +337,9 @@ fn task_card(task: &ActivityTask, now: f64) -> El {
             &icons::CLOSE,
             "取消任务",
             move |s: &mut AppState, _tx: &mut Tx| {
-                if !s.cancel_activity_task(&cancel_id) {
-                    s.dock.push_toast(
-                        appdock_core::ToastKind::Info,
-                        appdock_core::ToastIcon::Info,
-                        "该任务暂不支持取消",
-                    );
-                }
+                // 按钮只在任务仍活动且声明可取消时显示；取消请求失败通常意味着任务刚结束，
+                // 后续 poll 会更新任务状态，不再额外弹 Toast。
+                let _ = s.cancel_activity_task(&cancel_id);
             },
         ));
     }
@@ -499,7 +496,8 @@ fn tab_button(
         )
 }
 
-pub fn activity_panel(s: &AppState) -> El {
+pub fn activity_panel(s: &AppState, viewport: Viewport) -> El {
+    let (dialog_w, dialog_h) = viewport.fit_dialog(ACTIVITY_W, ACTIVITY_H);
     let now = activity::now_secs();
     let accent = accent();
     let unread = s.activity.unread_count();
@@ -745,8 +743,8 @@ pub fn activity_panel(s: &AppState) -> El {
         .key("activity-dialog")
         .role("dialog")
         .label("活动中心")
-        .w(ACTIVITY_W)
-        .h(ACTIVITY_H)
+        .w(dialog_w)
+        .h(dialog_h)
         .min_h(0.0)
         .fill(modal_bg())
         .border(1.0, overlay(0.12))

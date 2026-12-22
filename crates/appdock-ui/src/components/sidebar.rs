@@ -273,7 +273,7 @@ pub fn sidebar(s: &AppState) -> El {
         .pl(14.0)
         .pr(14.0)
         .gap(2.0)
-        .fill(sidebar_bg().alpha(0.80))
+        .fill(ui_surface(sidebar_bg(), 0.80))
         .border_sides([0.0, 1.0, 0.0, 0.0], overlay(0.06))
         .child(label("软件分类"))
         .child(categories)

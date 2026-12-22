@@ -1,6 +1,8 @@
 //! 组件树入口：把各个组件组合成 AppDock 的根视图。
 
 pub mod activity_center;
+pub mod ai_modal;
+pub mod assistant;
 pub mod common;
 pub mod console;
 pub mod detail;
@@ -16,7 +18,7 @@ pub mod topbar;
 
 use rune::{Cx, El, ScrollSpec, SurfaceFit, col, el, row};
 
-use crate::theme::{self, HOVER_IN, HOVER_OUT, bg, rise_transition};
+use crate::theme::{self, HOVER_IN, HOVER_OUT, bg, overlay_fade, rise_transition};
 use crate::{AppState, Page};
 
 fn library_page(s: &AppState) -> El {
@@ -72,19 +74,39 @@ fn console_page(s: &AppState) -> El {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    // AppDock 的界面动效是交互反馈的一部分：即使系统关闭了「动画效果」/ Reduce Motion，
-    // 也按应用自身的动效规范播放（否则本机默认环境下所有过渡都会被 Rune 降级为瞬变）。
-    cx.reduced_motion(false);
+    // 动效偏好三态：默认跟随系统「减少动画」；用户可在设置里强制开启/关闭。
+    match s.prefs.motion {
+        crate::MotionPref::System => {}
+        crate::MotionPref::Reduce => cx.reduced_motion(true),
+        crate::MotionPref::Full => cx.reduced_motion(false),
+    }
     // 主题：跟随系统时每帧读取 Rune 的 system_dark；配色主题与明暗模式组合使用。
     theme::set_theme(
         s.prefs.color_theme,
         s.prefs.theme.is_dark(cx.system_dark()),
     );
+    theme::set_ui_opacity(s.prefs.ui_opacity);
     cx.caption_color(if theme::is_dark() {
         rune::Color::WHITE
     } else {
         rune::Color::BLACK
     });
+
+    // 全屏模式复用同一套完整界面：按真实窗口尺寸整页缩放（1440×900 为 1.0 基准），
+    // 再按缩放后的逻辑尺寸布局，让字号、图标、卡片、顶栏和弹窗一起铺满大屏。
+    let (window_width, window_height) = cx.window_size();
+    let applied_zoom = s.applied_ui_zoom.get().max(0.1);
+    let raw_width = window_width * applied_zoom;
+    let raw_height = window_height * applied_zoom;
+    let zoom = if s.big_picture {
+        theme::Viewport::new(raw_width, raw_height).fullscreen_zoom()
+    } else {
+        1.0
+    };
+    s.applied_ui_zoom.set(zoom);
+    cx.zoom(zoom);
+    let window_width = raw_width / zoom;
+    let window_height = raw_height / zoom;
 
     let mut root = el()
         .key("app")
@@ -93,19 +115,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .fill(bg())
         .hover_motion_within(HOVER_IN, HOVER_OUT);
 
-    // 全应用背景：当前 Windows 桌面壁纸 + 主题遮罩；编辑桌面切换为「纯色背景」时隐藏。
+    // 全应用背景：当前 Windows 桌面壁纸 + 固定中性遮罩（不含任何主题色，切主题不变）；
+    // 编辑桌面切换为「纯色背景」时隐藏壁纸与遮罩。
     let wallpaper = s.wallpaper_pixels();
     let wallpaper_on = wallpaper.is_some() && s.console.wallpaper_variant != 2;
     if wallpaper_on && let Some(pixels) = wallpaper.as_ref() {
-        let dark = theme::is_dark();
-        let alpha = match (s.console.wallpaper_variant, s.console.wallpaper_soft, dark) {
-            (1, false, false) => 0.28,
-            (1, false, true) => 0.42,
-            (_, false, false) => 0.42,
-            (_, false, true) => 0.56,
-            (_, true, false) => 0.62,
-            (_, true, true) => 0.72,
-        };
+        let alpha = theme::wallpaper_veil_alpha(
+            s.console.wallpaper_variant,
+            s.console.wallpaper_soft,
+        );
         root = root.child(
             el().key("app-wallpaper")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -114,9 +132,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(
             el().key("app-wallpaper-veil")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(bg().alpha(alpha)),
+                .fill(rune::Color::BLACK.alpha(alpha)),
         );
     }
+
+    let insets = cx.chrome_insets();
+    let viewport = theme::Viewport::new(window_width, window_height);
 
     // 详情页是独立界面：覆盖在主页面之上，顶栏仍保留用于导航与搜索。
     let detail_id = s
@@ -138,8 +159,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         library_page(s)
     };
 
-    let insets = cx.chrome_insets();
-    let window_width = cx.window_width();
     let main = col()
         .w_full()
         .h_full()
@@ -149,21 +168,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     root = root.child(main);
 
+    // 右下角小坞全身像入口：所有页面（含全屏大屏模式）显示，仅助手面板打开时隐藏。
+    if !s.assistant.open {
+        root = root.child(assistant::mascot_button(s));
+    }
+
     if s.nav_menu_open {
         root = root.child(topbar::nav_menu_backdrop());
         root = root.child(topbar::nav_menu(s));
     }
     if s.dock.drawer_open {
         root = root.child(drawer::drawer_backdrop());
-        root = root.child(drawer::drawer(s));
+        root = root.child(drawer::drawer(s, viewport));
     }
     if s.activity_open {
         root = root.child(activity_center::activity_backdrop());
-        root = root.child(activity_center::activity_panel(s));
+        root = root.child(activity_center::activity_panel(s, viewport));
     }
     if s.settings_open {
         root = root.child(settings::settings_backdrop());
-        root = root.child(settings::settings_panel(s));
+        root = root.child(settings::settings_panel(s, viewport));
     }
     if let Some(id) = s
         .detail_modal
@@ -171,27 +195,41 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .filter(|id| s.dock.app(id).is_some())
     {
         root = root.child(detail::detail_modal_backdrop());
-        root = root.child(detail::detail_modal(s, id));
+        root = root.child(detail::detail_modal(s, id, viewport));
+    }
+    if s.console.undo.is_some()
+        && s.page == Page::Console
+        && s.detail_app.is_none()
+        && s.detail_modal.is_none()
+    {
+        root = root.child(console::console_undo_bar(s));
+    }
+    if s.console.background_open {
+        root = root.child(console::background_backdrop());
+        root = root.child(console::background_panel(s, viewport));
     }
     if s.console.picker_open {
         root = root.child(console::widget_picker_backdrop());
-        root = root.child(console::widget_picker(s));
+        root = root.child(console::widget_picker(s, viewport));
     }
     if s.market.open {
         root = root.child(plugin_market::market_backdrop());
-        root = root.child(plugin_market::market_modal(s));
+        root = root.child(plugin_market::market_modal(s, viewport));
     }
     if s.console.folder_panel.is_some() {
-        root = root.child(console::folder_backdrop());
-        root = root.child(console::folder_panel(s));
+        root = root.child(console::folder_backdrop(s));
+        root = root.child(console::folder_panel(s, viewport));
+    }
+    if s.console.folder_drag.is_some() {
+        root = root.child(console::folder_drag_overlay(s));
     }
     if s.console.rename_folder.is_some() {
         root = root.child(console::rename_backdrop());
-        root = root.child(console::rename_dialog(s));
+        root = root.child(console::rename_dialog(s, viewport));
     }
     if s.devctl.logs.is_some() {
         root = root.child(console::widgets::devctl_logs_backdrop());
-        root = root.child(console::widgets::devctl_logs_modal(s));
+        root = root.child(console::widgets::devctl_logs_modal(s, viewport));
     }
     if s.console.app_menu.is_some() {
         root = root.child(console::app_action_menu(s));
@@ -199,13 +237,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.console.desktop_menu.is_some() {
         root = root.child(console::desktop_context_menu(s));
     }
+    if s.assistant.open {
+        root = root.child(assistant::assistant_backdrop());
+        root = root.child(
+            el().key("assistant-layer")
+                .pin(Some(0.0), Some(topbar::TOPBAR_HEIGHT), Some(0.0), Some(0.0))
+                .center()
+                .transition(overlay_fade())
+                .child(assistant::assistant_panel(s, viewport)),
+        );
+    }
     if s.dock.modal_app.is_some() {
         root = root.child(modal::uninstall_backdrop());
-        root = root.child(modal::uninstall_modal(s));
+        root = root.child(modal::uninstall_modal(s, viewport));
     }
-    if !s.dock.toasts.is_empty() {
-        root = root.child(toasts::toasts_overlay(s));
+    if s.ai_pending_plan().is_some() {
+        root = root.child(ai_modal::ai_confirm_backdrop());
+        root = root.child(ai_modal::ai_confirm_dialog(s, viewport));
     }
+    // 始终挂载 Toast 栈，让最后一条 Toast 关闭/过期时也能播放退场动效。
+    root = root.child(toasts::toasts_overlay(s));
 
     root
 }

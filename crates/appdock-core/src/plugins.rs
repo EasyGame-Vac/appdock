@@ -1250,6 +1250,47 @@ pub enum PluginUiNode {
         args: Value,
         disabled: bool,
     },
+    /// 宿主级模态弹窗：页面渲染为居中卡片 + 遮罩，不参与正文排版；控件仍走同一 input/action 协议。
+    Dialog(PluginDialog),
+    /// 宿主下拉选择框：收起为单行选择器，展开时在下方浮层列出选项；选择后派发 action。
+    Select(PluginSelect),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginSelectOption {
+    pub value: String,
+    pub label: String,
+    pub badge: Option<String>,
+    pub tone: PluginTone,
+    pub icon: Option<String>,
+    pub disabled: bool,
+    /// 选中该选项时覆盖/补充节点 args 的参数；宿主还会附带 `value`。
+    pub args: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginSelect {
+    pub key: String,
+    pub value: String,
+    pub placeholder: String,
+    pub action: String,
+    pub args: Value,
+    pub options: Vec<PluginSelectOption>,
+    pub grow: bool,
+    pub disabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginDialog {
+    pub key: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub tone: PluginTone,
+    pub width: f32,
+    /// 点击遮罩 / 关闭按钮 / Esc 时派发的 action；缺省时弹窗不可通过宿主关闭。
+    pub dismiss_action: Option<String>,
+    pub dismiss_args: Value,
+    pub children: Vec<PluginUiNode>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1292,6 +1333,8 @@ pub struct PluginMessage {
 pub struct PluginRenderResponse {
     pub ui: PluginUiNode,
     pub messages: Vec<PluginMessage>,
+    /// 顶级插件页面的顶部工具栏（必须是单行 `row` 节点），由宿主渲染在顶栏动态入口区；小组件忽略。
+    pub topbar: Option<PluginUiNode>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1312,6 +1355,8 @@ pub struct PluginActionResponse {
     pub messages: Vec<PluginMessage>,
     /// action 成功后请求宿主启动的流式任务（`method: task`）。
     pub task: Option<PluginTaskSpec>,
+    /// 顶级插件页面顶栏工具栏；若同时返回 `ui` 而未带 topbar，则清空旧工具栏。
+    pub topbar: Option<PluginUiNode>,
 }
 
 /// 插件流式任务进程向 stdout 发出的过程事件（NDJSON，每行一个对象）。
@@ -1672,6 +1717,147 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 disabled,
             })
         }
+        "dialog" => {
+            let key = match node.get("key").and_then(Value::as_str).map(str::trim) {
+                None | Some("") => "dialog".to_string(),
+                Some(s) if valid_id(s) => s.to_string(),
+                Some(_) => {
+                    return Err(
+                        "dialog key 不合法（只允许字母数字、点、下划线、中划线，且不超过 64 字符）"
+                            .into(),
+                    );
+                }
+            };
+            let title = required_text(node, "title", "dialog 节点")?;
+            if title.trim().is_empty() {
+                return Err("dialog title 不能为空".into());
+            }
+            let icon = parse_icon_name(node, "icon", false)?;
+            let tone = PluginTone::parse(node.get("tone").and_then(Value::as_str))?;
+            let width = match node.get("width") {
+                None | Some(Value::Null) => 560.0,
+                Some(x) => x
+                    .as_f64()
+                    .ok_or_else(|| "dialog width 必须是数字".to_string())?
+                    .clamp(320.0, 900.0) as f32,
+            };
+            let dismiss_action = match node.get("dismissAction") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("dialog dismissAction 不能为空字符串".into());
+                    }
+                    Some(trimmed.to_string())
+                }
+                Some(_) => return Err("dialog dismissAction 必须是字符串".into()),
+            };
+            let dismiss_args = node.get("dismissArgs").cloned().unwrap_or_else(|| json!({}));
+            if !dismiss_args.is_object() && !dismiss_args.is_null() {
+                return Err("dialog dismissArgs 必须是对象".into());
+            }
+            let children = parse_children(node, depth, count)?;
+            Ok(PluginUiNode::Dialog(PluginDialog {
+                key,
+                title,
+                icon,
+                tone,
+                width,
+                dismiss_action,
+                dismiss_args,
+                children,
+            }))
+        }
+        "select" => {
+            let key = node
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| valid_id(s))
+                .ok_or_else(|| {
+                    "select 缺少合法 key（只允许字母数字、点、下划线、中划线，且不超过 64 字符）"
+                        .to_string()
+                })?
+                .to_string();
+            let value = match node.get("value") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => truncate_text(s, "select value")?,
+                Some(_) => return Err("select value 必须是字符串".into()),
+            };
+            let placeholder = match node.get("placeholder") {
+                None | Some(Value::Null) => "请选择".to_string(),
+                Some(Value::String(s)) => s.chars().take(256).collect(),
+                Some(_) => return Err("select placeholder 必须是字符串".into()),
+            };
+            let action = node
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "select 缺少非空 action".to_string())?
+                .to_string();
+            let args = node.get("args").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() && !args.is_null() {
+                return Err("select args 必须是对象".into());
+            }
+            let raw_options = node
+                .get("options")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "select 缺少 options 数组".to_string())?;
+            if raw_options.len() > 200 {
+                return Err("select options 最多 200 项".into());
+            }
+            let mut options: Vec<PluginSelectOption> = Vec::with_capacity(raw_options.len());
+            for (index, item) in raw_options.iter().enumerate() {
+                if !item.is_object() {
+                    return Err(format!("select option[{index}] 必须是对象"));
+                }
+                let ctx = format!("select option[{index}]");
+                let opt_value = required_text(item, "value", &ctx)?;
+                if opt_value.trim().is_empty() {
+                    return Err(format!("{ctx} value 不能为空"));
+                }
+                if options.iter().any(|existing| existing.value == opt_value) {
+                    return Err(format!("select option value 重复：{opt_value}"));
+                }
+                let label = required_text(item, "label", &ctx)?;
+                if label.trim().is_empty() {
+                    return Err(format!("{ctx} label 不能为空"));
+                }
+                let badge = match item.get("badge") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => Some(s.chars().take(60).collect()),
+                    Some(_) => return Err(format!("{ctx} badge 必须是字符串")),
+                };
+                let tone = PluginTone::parse(item.get("tone").and_then(Value::as_str))?;
+                let icon = parse_icon_name(item, "icon", false)?;
+                let disabled = item.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+                let opt_args = match item.get("args") {
+                    None | Some(Value::Null) => None,
+                    Some(v) if v.is_object() => Some(v.clone()),
+                    Some(_) => return Err(format!("{ctx} args 必须是对象")),
+                };
+                options.push(PluginSelectOption {
+                    value: opt_value,
+                    label,
+                    badge,
+                    tone,
+                    icon,
+                    disabled,
+                    args: opt_args,
+                });
+            }
+            Ok(PluginUiNode::Select(PluginSelect {
+                key,
+                value,
+                placeholder,
+                action,
+                args,
+                options,
+                grow: node.get("grow").and_then(Value::as_bool).unwrap_or(true),
+                disabled: node.get("disabled").and_then(Value::as_bool).unwrap_or(false),
+            }))
+        }
         other => Err(format!("未知插件 UI 节点类型：{other}")),
     }
 }
@@ -1820,6 +2006,23 @@ fn parse_task_spec(value: &Value, context: &str) -> Result<Option<PluginTaskSpec
     }))
 }
 
+fn parse_topbar_node(
+    value: &Value,
+    context: &str,
+    count: &mut usize,
+) -> Result<Option<PluginUiNode>, String> {
+    match value.get("topbar") {
+        None | Some(Value::Null) => Ok(None),
+        Some(node) => {
+            let parsed = parse_ui_node(node, 0, count)?;
+            if !matches!(parsed, PluginUiNode::Row(_)) {
+                return Err(format!("{context} 响应 topbar 必须是 row 节点"));
+            }
+            Ok(Some(parsed))
+        }
+    }
+}
+
 pub fn parse_render_response(value: &Value) -> Result<PluginRenderResponse, String> {
     check_ok(value, "render")?;
     let ui = value
@@ -1828,7 +2031,12 @@ pub fn parse_render_response(value: &Value) -> Result<PluginRenderResponse, Stri
     let mut count = 0usize;
     let ui = parse_ui_node(ui, 0, &mut count)?;
     let messages = parse_messages(value, "render")?;
-    Ok(PluginRenderResponse { ui, messages })
+    let topbar = parse_topbar_node(value, "render", &mut count)?;
+    Ok(PluginRenderResponse {
+        ui,
+        messages,
+        topbar,
+    })
 }
 
 pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, String> {
@@ -1838,12 +2046,10 @@ pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, Stri
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.chars().take(512).collect::<String>());
+    let mut count = 0usize;
     let ui = match value.get("ui") {
         None | Some(Value::Null) => None,
-        Some(node) => {
-            let mut count = 0usize;
-            Some(parse_ui_node(node, 0, &mut count)?)
-        }
+        Some(node) => Some(parse_ui_node(node, 0, &mut count)?),
     };
     let state = match value.get("state") {
         None | Some(Value::Null) => None,
@@ -1871,12 +2077,14 @@ pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, Stri
     };
     let messages = parse_messages(value, "action")?;
     let task = parse_task_spec(value, "action")?;
+    let topbar = parse_topbar_node(value, "action", &mut count)?;
     Ok(PluginActionResponse {
         toast,
         ui,
         state,
         messages,
         task,
+        topbar,
     })
 }
 
@@ -2003,6 +2211,224 @@ mod tests {
                 .unwrap_err()
                 .contains("level")
         );
+    }
+
+    #[test]
+    fn parses_page_topbar_row_and_rejects_non_row() {
+        let render = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "page"},
+            "topbar": {
+                "type": "row",
+                "gap": 8,
+                "align": "center",
+                "children": [
+                    {"type": "button", "key": "refresh", "label": "刷新", "action": "refresh", "icon": "refresh"}
+                ]
+            }
+        });
+        let response = parse_render_response(&render).unwrap();
+        let Some(PluginUiNode::Row(layout)) = response.topbar else {
+            panic!("expected topbar row");
+        };
+        assert_eq!(layout.children.len(), 1);
+
+        let action = json!({
+            "ok": true,
+            "toast": "已刷新",
+            "topbar": {
+                "type": "row",
+                "gap": 6,
+                "children": [
+                    {"type": "button", "key": "add", "label": "添加仓库", "action": "add"}
+                ]
+            }
+        });
+        let response = parse_action_response(&action).unwrap();
+        assert!(matches!(response.topbar, Some(PluginUiNode::Row(_))));
+
+        let missing = json!({"ok": true, "ui": {"type": "text", "text": "page"}});
+        assert!(parse_render_response(&missing).unwrap().topbar.is_none());
+
+        let bad = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "page"},
+            "topbar": {"type": "text", "text": "not a row"}
+        });
+        let err = parse_render_response(&bad).unwrap_err();
+        assert!(err.contains("topbar") && err.contains("row"), "{err}");
+    }
+
+    #[test]
+    fn parses_dialog_node_and_validates_fields() {
+        let value = json!({
+            "ok": true,
+            "ui": {
+                "type": "col",
+                "children": [
+                    {"type": "text", "text": "page"},
+                    {
+                        "type": "dialog",
+                        "key": "add-repo",
+                        "title": "添加仓库",
+                        "icon": "plus",
+                        "tone": "accent",
+                        "width": 620,
+                        "dismissAction": "closeAdd",
+                        "dismissArgs": {"from": "modal"},
+                        "children": [
+                            {"type": "input", "key": "repoPath", "label": "路径"},
+                            {"type": "button", "label": "添加", "action": "addRepo"}
+                        ]
+                    }
+                ]
+            }
+        });
+        let response = parse_render_response(&value).unwrap();
+        let PluginUiNode::Col(layout) = response.ui else {
+            panic!("expected col");
+        };
+        assert_eq!(layout.children.len(), 2);
+        let PluginUiNode::Dialog(dialog) = &layout.children[1] else {
+            panic!("expected dialog");
+        };
+        assert_eq!(dialog.key, "add-repo");
+        assert_eq!(dialog.title, "添加仓库");
+        assert_eq!(dialog.icon.as_deref(), Some("plus"));
+        assert_eq!(dialog.tone, PluginTone::Accent);
+        assert_eq!(dialog.width, 620.0);
+        assert_eq!(dialog.dismiss_action.as_deref(), Some("closeAdd"));
+        assert_eq!(dialog.dismiss_args["from"], "modal");
+        assert_eq!(dialog.children.len(), 2);
+
+        let minimal = json!({
+            "ok": true,
+            "ui": {"type": "dialog", "title": "确认", "children": []}
+        });
+        let response = parse_render_response(&minimal).unwrap();
+        let PluginUiNode::Dialog(dialog) = response.ui else {
+            panic!("expected dialog");
+        };
+        assert_eq!(dialog.key, "dialog");
+        assert_eq!(dialog.width, 560.0);
+        assert_eq!(dialog.tone, PluginTone::Default);
+        assert!(dialog.dismiss_action.is_none());
+
+        for (bad, needle) in [
+            (
+                json!({"ok": true, "ui": {"type": "dialog", "children": []}}),
+                "title",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "dialog", "title": "  ", "children": []}}),
+                "title",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "dialog", "title": "x", "key": "bad key!", "children": []}}),
+                "key",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "dialog", "title": "x", "dismissAction": " ", "children": []}}),
+                "dismissAction",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "dialog", "title": "x", "dismissArgs": [], "children": []}}),
+                "dismissArgs",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "dialog", "title": "x"}}),
+                "children",
+            ),
+        ] {
+            let err = parse_render_response(&bad).unwrap_err();
+            assert!(err.contains(needle), "expected `{needle}` in: {err}");
+        }
+    }
+
+    #[test]
+    fn parses_select_node_and_validates_fields() {
+        let value = json!({
+            "ok": true,
+            "ui": {
+                "type": "select",
+                "key": "repo-select",
+                "value": "D:/repo",
+                "placeholder": "选择仓库",
+                "action": "selectRepo",
+                "args": {"from": "header"},
+                "grow": true,
+                "options": [
+                    {"value": "D:/repo", "label": "repo", "badge": "3", "tone": "accent", "args": {"path": "D:/repo"}},
+                    {"value": "D:/other", "label": "other", "icon": "folder", "disabled": true}
+                ]
+            }
+        });
+        let response = parse_render_response(&value).unwrap();
+        let PluginUiNode::Select(select) = response.ui else {
+            panic!("expected select");
+        };
+        assert_eq!(select.key, "repo-select");
+        assert_eq!(select.value, "D:/repo");
+        assert_eq!(select.placeholder, "选择仓库");
+        assert_eq!(select.action, "selectRepo");
+        assert!(select.grow);
+        assert!(!select.disabled);
+        assert_eq!(select.options.len(), 2);
+        assert_eq!(select.options[0].badge.as_deref(), Some("3"));
+        assert_eq!(select.options[0].tone, PluginTone::Accent);
+        assert_eq!(select.options[0].args.as_ref().unwrap()["path"], "D:/repo");
+        assert_eq!(select.options[1].icon.as_deref(), Some("folder"));
+        assert!(select.options[1].disabled);
+
+        let minimal = json!({
+            "ok": true,
+            "ui": {"type": "select", "key": "pick", "action": "pick", "options": []}
+        });
+        let response = parse_render_response(&minimal).unwrap();
+        let PluginUiNode::Select(select) = response.ui else {
+            panic!("expected select");
+        };
+        assert_eq!(select.placeholder, "请选择");
+        assert!(select.grow);
+        assert!(select.options.is_empty());
+
+        for (bad, needle) in [
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "options": [{"value": "x"}]}}),
+                "label",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "options": [{"value": " ", "label": "x"}]}}),
+                "value",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "options": [{"value": "x", "label": "A"}, {"value": "x", "label": "B"}]}}),
+                "重复",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "options": [{"value": "x", "label": "A", "badge": 1}]}}),
+                "badge",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "options": [{"value": "x", "label": "A", "args": []}]}}),
+                "args",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "bad key", "action": "a", "options": []}}),
+                "key",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a"}}),
+                "options",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": " ", "options": []}}),
+                "action",
+            ),
+        ] {
+            let err = parse_render_response(&bad).unwrap_err();
+            assert!(err.contains(needle), "expected `{needle}` in: {err}");
+        }
     }
 
     #[test]

@@ -455,14 +455,53 @@ pub fn render(s: &AppState) -> El {
         root
     };
 
-    col()
+    let mut root = col()
         .key("dev-projects-widget")
         .w_full()
         .h_full()
         .min_h(0.0)
         .gap(6.0)
-        .child(header)
-        .child(body)
+        .child(header);
+    if let Some(err) = &dev.action_error {
+        root = root.child(
+            row()
+                .key("devctl-action-error")
+                .w_full()
+                .padding(8.0)
+                .gap(6.0)
+                .items_center()
+                .radius(10.0)
+                .fill(danger_a(0.10))
+                .border(1.0, danger_a(0.26))
+                .child(icon(&icons::INFO, 12.0).color(danger_soft()))
+                .child(
+                    text(err.clone())
+                        .font(T_MICRO)
+                        .color(danger_soft())
+                        .wrap()
+                        .max_lines(3)
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .child(
+                    el().key("devctl-action-error-close")
+                        .role("button")
+                        .label("关闭操作失败提示")
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .size(22.0, 22.0)
+                        .radius(6.0)
+                        .center()
+                        .hover_fill(overlay(0.10))
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            s.devctl.action_error = None;
+                        })
+                        .child(icon(&icons::CLOSE, 11.0).color(danger_soft())),
+                ),
+        );
+    }
+    root.child(body)
 }
 
 /* ---------------- 日志弹窗 ---------------- */
@@ -470,6 +509,7 @@ pub fn render(s: &AppState) -> El {
 pub fn devctl_logs_backdrop() -> El {
     el().key("devctl-logs-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.64))
         .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_devctl_logs(tx))
@@ -595,10 +635,11 @@ fn logs_body(logs: &DevLogsView) -> El {
         ))
 }
 
-pub fn devctl_logs_modal(s: &AppState) -> El {
+pub fn devctl_logs_modal(s: &AppState, viewport: Viewport) -> El {
     let Some(logs) = &s.devctl.logs else {
         return el().size(0.0, 0.0);
     };
+    let (dialog_w, dialog_h) = viewport.fit_dialog(760.0, 600.0);
     let close_btn = el().key("devlogs-close")
         .role("button")
         .label("关闭日志")
@@ -680,9 +721,10 @@ pub fn devctl_logs_modal(s: &AppState) -> El {
         .key("devlogs-dialog")
         .role("dialog")
         .label(format!("{} 日志", logs.name))
-        .w(760.0)
-        .h(600.0)
-        .padding(22.0)
+        .w(dialog_w)
+        .h(dialog_h)
+        .min_h(0.0)
+        .padding(if viewport.is_compact() { 16.0 } else { 22.0 })
         .gap(14.0)
         .radius(24.0)
         .fill(modal_bg())

@@ -3,11 +3,11 @@
 //! 顶栏高度与 `App::titlebar(Titlebar::new(TOPBAR_HEIGHT))` 保持一致：Windows 标题栏按钮由 Rune
 //! 绘制在右侧，视图通过 `ChromeInsets` 预留空间；空白区域调用 `.window_drag()` 支持拖动窗口与
 //! 双击最大化。搜索框只在软件库页面显示（页面内部其余区域不再重复放置）。
-//! 四个全局入口固定在右侧，悬停显示说明；控制台的「编辑桌面 / 添加小部件」放在固定入口左侧，中间以竖线分隔。
+//! 五个全局入口固定在右侧，悬停显示说明；控制台的「编辑桌面 / 添加小部件」放在固定入口左侧，中间以竖线分隔。
 
 use rune::{
-    ChromeInsets, Color, Curve, Cursor, Easing, El, Icon, Tx, col, el, icon, row, spacer, text,
-    text_input,
+    Align, ChromeInsets, Color, Curve, Cursor, Easing, El, Icon, LoopSpec, Tx, col, el, icon,
+    row, spacer, text, text_input,
 };
 
 use crate::activity::ActivityTab;
@@ -26,7 +26,8 @@ const ROW_GAP: f32 = 10.0;
 /// 品牌区固定宽度（仅头像），页面切换菜单据此对齐到下拉按钮左侧。
 const BRAND_W: f32 = 28.0;
 const PAGE_SELECTOR_W: f32 = 154.0;
-const ACTIONS_W: f32 = 4.0 * 34.0 + 3.0 * 4.0;
+const ACTIONS_W: f32 = 5.0 * 34.0 + 4.0 * 4.0;
+const LIBRARY_ACTIONS_W: f32 = 106.0;
 const ICON_SIZE: f32 = 18.0;
 const SEARCH_MAX_W: f32 = 420.0;
 const SEARCH_MIN_W: f32 = 200.0;
@@ -140,6 +141,7 @@ fn search_box(s: &AppState, width: f32) -> El {
                 .shrink()
                 .min_w(0.0)
                 .h(32.0)
+                .align_y(Align::Center)
                 .fill(Color::TRANSPARENT)
                 .on_edit(|s: &mut AppState| &mut s.search)
                 .on_input_change(|s: &mut AppState, _| {
@@ -263,7 +265,7 @@ fn actions(s: &AppState) -> El {
     );
     let plugins_btn = action_button(
         "topbar-plugins",
-        &icons::SPARKLE,
+        &icons::PUZZLE,
         "插件市场".into(),
         "插件市场",
         s.market.open,
@@ -313,6 +315,24 @@ fn actions(s: &AppState) -> El {
             }
         },
     );
+    let fullscreen = s.big_picture;
+    let big_picture_btn = action_button(
+        "topbar-big-picture",
+        if fullscreen {
+            &icons::EXIT_FULLSCREEN
+        } else {
+            &icons::FULLSCREEN
+        },
+        if fullscreen { "退出全屏" } else { "全屏模式" }.into(),
+        if fullscreen {
+            "退出全屏（F11）"
+        } else {
+            "全屏显示当前界面（F11）"
+        },
+        fullscreen,
+        None,
+        |s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx),
+    );
     let settings_btn = action_button(
         "topbar-settings",
         &icons::GEAR,
@@ -335,6 +355,7 @@ fn actions(s: &AppState) -> El {
         .child(updates_btn)
         .child(plugins_btn)
         .child(activity_btn)
+        .child(big_picture_btn)
         .child(settings_btn);
     row()
         .key("topbar-actions")
@@ -357,8 +378,8 @@ fn console_actions() -> El {
     let add_btn = action_button(
         "topbar-add-widget",
         &icons::PLUS,
-        "添加小部件".into(),
-        "添加小部件",
+        "添加".into(),
+        "添加",
         false,
         None,
         |s: &mut AppState, _tx: &mut Tx| s.console_open_picker(),
@@ -370,6 +391,69 @@ fn console_actions() -> El {
         .items_center()
         .child(edit_btn)
         .child(add_btn)
+}
+
+fn library_actions(s: &AppState) -> El {
+    let accent = crate::theme::accent();
+    let scanning = s.dock.scanning;
+    el()
+        .key("topbar-scan-apps")
+        .role("button")
+        .label(if scanning { "扫描中" } else { "扫描软件" })
+        .help(if scanning {
+            "正在扫描本机软件…"
+        } else {
+            "重新扫描本机软件（注册表、开始菜单与 Store 应用）"
+        })
+        .help_delay(0.35)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(34.0)
+        .w(LIBRARY_ACTIONS_W)
+        .radius(9.0)
+        .gap(6.0)
+        .center()
+        .fill(if scanning {
+            accent.alpha(0.10)
+        } else {
+            accent
+        })
+        .border(
+            1.0,
+            if scanning {
+                accent.alpha(0.30)
+            } else {
+                accent
+            },
+        )
+        .hover_brightness(if scanning { 1.0 } else { 1.06 })
+        .press_scale(0.97)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            tx.instant();
+            s.dock.scan();
+        })
+        .child({
+            let ic = icon(&icons::REFRESH, 14.0).color(if scanning {
+                accent_ink(accent)
+            } else {
+                Color::WHITE
+            });
+            if scanning {
+                ic.looping(LoopSpec::rotation(0.9).essential(true))
+            } else {
+                ic
+            }
+        })
+        .child(
+            text(if scanning { "扫描中…" } else { "扫描软件" })
+                .font(T_BTN)
+                .color(if scanning {
+                    accent_ink(accent)
+                } else {
+                    Color::WHITE
+                }),
+        )
 }
 
 fn action_divider() -> El {
@@ -389,11 +473,12 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
         .pr(TOPBAR_PAD + insets.trailing)
         .gap(ROW_GAP)
         .items_center()
-        .fill(topbar_bg().alpha(0.92))
-        .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08))
-        .window_drag()
-        .child(brand())
-        .child(page_selector(s));
+        .fill(ui_surface(topbar_bg(), 0.92))
+        .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08));
+    if !s.big_picture {
+        bar = bar.window_drag();
+    }
+    bar = bar.child(brand()).child(page_selector(s));
     if s.page == crate::Page::Library {
         // 窗口变窄时优先压缩搜索框，避免顶栏功能入口挤到窗口按钮下面。
         let fixed = TOPBAR_PAD * 2.0
@@ -401,16 +486,31 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
             + insets.trailing
             + BRAND_W
             + PAGE_SELECTOR_W
+            + LIBRARY_ACTIONS_W
+            + 1.0
             + ACTIONS_W
-            + ROW_GAP * 4.0;
+            + ROW_GAP * 6.0;
         let search_w = (window_width - fixed).clamp(SEARCH_MIN_W, SEARCH_MAX_W);
         bar = bar.child(search_box(s, search_w));
     }
-    // 固定全局入口靠右；控制台专属操作紧挨固定入口左侧，中间用竖线分隔。
+    // 固定全局入口靠右；控制台专属操作、软件库扫描或当前插件页面的工具栏位于固定入口左侧，中间用竖线分隔。
     bar = bar.child(spacer());
-    if s.page == crate::Page::Console && !s.console.edit_mode {
+    let dynamic_actions = if s.page == crate::Page::Console && !s.console.edit_mode {
+        Some(console_actions())
+    } else if s.page == crate::Page::Library {
+        Some(library_actions(s))
+    } else if s.page == crate::Page::Plugin {
+        s.active_plugin_page
+            .as_ref()
+            .and_then(|(plugin_id, page_id)| {
+                crate::components::plugin_page::page_topbar(s, plugin_id, page_id)
+            })
+    } else {
+        None
+    };
+    if let Some(dynamic_actions) = dynamic_actions {
         bar = bar
-            .child(console_actions())
+            .child(dynamic_actions)
             .child(action_divider());
     }
     bar.child(actions(s))
@@ -533,7 +633,8 @@ pub fn nav_menu(s: &AppState) -> El {
         .padding(6.0)
         .gap(2.0)
         .radius(14.0)
-        .fill(modal_bg())
+        .backdrop_blur(14.0)
+        .fill(floating_bg())
         .border(1.0, overlay(0.12))
         .shadow(18.0, 48.0, black(if is_dark() { 0.50 } else { 0.18 }))
         .transition(menu_transition())

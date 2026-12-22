@@ -1,11 +1,11 @@
-//! 插件市场弹窗：官方索引发现 + 直接输入 GitHub 仓库安装/更新。
+//! 插件市场弹窗：官方索引发现、GitHub topic 探索、多插件仓库选择与安装/更新。
 
-use appdock_core::github::IndexEntry;
+use appdock_core::github::{DiscoveredPlugin, GitHubRepoSummary, IndexEntry};
 use rune::tok::TextStyle;
 use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
 use crate::AppState;
-use crate::plugin_market::MarketTab;
+use crate::plugin_market::{MarketTab, PluginMarketState, RepoPluginsState};
 use crate::theme::*;
 
 fn accent_color() -> Color {
@@ -21,13 +21,131 @@ fn entry_icon(name: Option<&str>) -> &'static Icon {
         "grid" => &crate::icons::GRID,
         "info" => &crate::icons::INFO,
         "system" => &crate::icons::SYSTEM,
+        "code" => &crate::icons::CODE,
+        "activity" => &crate::icons::ACTIVITY,
+        "download" => &crate::icons::DOWNLOAD,
+        "shield" => &crate::icons::SHIELD,
         _ => &crate::icons::SPARKLE,
     }
+}
+
+fn format_relative(ts: f64, now: f64) -> String {
+    let delta = (now - ts).max(0.0);
+    if delta < 5.0 {
+        "刚刚".into()
+    } else if delta < 60.0 {
+        format!("{} 秒前", delta as u64)
+    } else if delta < 3600.0 {
+        format!("{} 分钟前", (delta / 60.0) as u64)
+    } else if delta < 86_400.0 {
+        format!("{} 小时前", (delta / 3600.0) as u64)
+    } else {
+        format!("{} 天前", (delta / 86_400.0) as u64)
+    }
+}
+
+fn key_part(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn notice_row(key: &str, title: &str, body: &str, danger: bool) -> El {
+    let fg = if danger { danger_soft() } else { warn_soft() };
+    let bg = if danger { danger_a(0.08) } else { warn_a(0.08) };
+    let border = if danger { danger_a(0.24) } else { warn_a(0.24) };
+    row().key(key)
+        .w_full()
+        .padding(9.0)
+        .gap(8.0)
+        .items_start()
+        .radius(10.0)
+        .fill(bg)
+        .border(1.0, border)
+        .child(
+            icon(
+                if danger {
+                    &crate::icons::SHIELD
+                } else {
+                    &crate::icons::INFO
+                },
+                14.0,
+            )
+            .color(fg),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(title.to_string())
+                        .font(TextStyle::new(12.0, 700.0))
+                        .color(fg),
+                )
+                .child(
+                    text(body.to_string())
+                        .font(T_MICRO)
+                        .color(text2())
+                        .wrap()
+                        .max_lines(3),
+                ),
+        )
+}
+
+fn tag_chip(
+    key: impl Into<String>,
+    label: String,
+    active: bool,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key.into())
+        .role("button")
+        .label(format!("筛选标签：{label}"))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(26.0)
+        .px(9.0)
+        .radius(8.0)
+        .center()
+        .fill(if active {
+            accent_color().alpha(0.14)
+        } else {
+            overlay(0.04)
+        })
+        .border(
+            1.0,
+            if active {
+                accent_color().alpha(0.24)
+            } else {
+                overlay(0.06)
+            },
+        )
+        .hover_fill(overlay(0.08))
+        .on_press(action)
+        .child(
+            text(label)
+                .font(T_MICRO)
+                .color(if active {
+                    accent_color()
+                } else {
+                    text2()
+                }),
+        )
 }
 
 pub fn market_backdrop() -> El {
     el().key("market-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.62))
         .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_plugin_market(tx))
@@ -86,6 +204,7 @@ fn small_button(
 fn tab_button(label: &'static str, active: bool, tab: MarketTab) -> El {
     let key = match tab {
         MarketTab::Discover => "market-tab-discover",
+        MarketTab::Explore => "market-tab-explore",
         MarketTab::GitHub => "market-tab-github",
     };
     el().key(key)
@@ -102,10 +221,7 @@ fn tab_button(label: &'static str, active: bool, tab: MarketTab) -> El {
         .border(1.0, if active { overlay(0.08) } else { Color::TRANSPARENT })
         .hover_fill(if active { panel_bg() } else { overlay(0.04) })
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            s.market.tab = tab;
-            if tab == MarketTab::Discover && !s.market.index_loaded && !s.market.index_loading {
-                s.market.refresh_index();
-            }
+            s.market.switch_tab(tab);
         })
         .child(
             text(label)
@@ -122,20 +238,40 @@ fn index_row(s: &AppState, entry: &IndexEntry) -> El {
         .find(|p| p.id() == Some(entry.id.as_str()))
         .and_then(|p| p.manifest.as_ref())
         .map(|m| m.version.clone());
+    let incompatible = PluginMarketState::entry_incompatible_reason(entry);
     let source = entry.source.clone();
     let entry_id = entry.id.clone();
     let version_label = match (&installed, &entry.version) {
+        (Some(iv), Some(ev)) if PluginMarketState::is_update(ev, iv) => {
+            format!("v{iv} → v{ev}")
+        }
         (Some(iv), _) => format!("v{iv} · 已安装"),
         (None, Some(v)) => format!("v{v}"),
         (None, None) => String::new(),
     };
-    let action_label = if installed.is_some() { "查看 / 更新" } else { "安装" };
-    let mut meta = format!("{}", entry.source.repo_label());
+    let action_label = if incompatible.is_some() {
+        "不兼容"
+    } else if installed.is_some() {
+        "查看 / 更新"
+    } else {
+        "安装"
+    };
+    let mut meta = entry.source.repo_label();
     if !entry.author.trim().is_empty() {
         meta = format!("{} · {}", entry.author.trim(), meta);
     }
-    row()
-        .key(format!("market-entry-{}", entry.id))
+    if !entry.tags.is_empty() {
+        let tags = entry
+            .tags
+            .iter()
+            .map(|t| format!("#{t}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        meta = format!("{meta} · {tags}");
+    }
+    let row_key = format!("market-entry-{}", entry.id);
+    let card = row()
+        .key(row_key)
         .w_full()
         .padding(12.0)
         .gap(11.0)
@@ -189,97 +325,266 @@ fn index_row(s: &AppState, entry: &IndexEntry) -> El {
                         .font(T_MICRO)
                         .color(muted())
                         .truncate(),
+                )
+                .child(
+                    if let Some(reason) = &incompatible {
+                        card_note(format!("不兼容：{reason}"), true)
+                    } else {
+                        card_note(format!("位置：{}", entry_type_label(entry)), false)
+                    },
                 ),
         )
         .child(small_button(
             format!("market-install-{}", entry.id),
             action_label,
-            !s.market.preview_loading && !s.market.installing,
+            incompatible.is_none() && !s.market.preview_loading && !s.market.installing,
             installed.is_none(),
             move |s, _tx| {
                 s.market.start_preview(source.clone(), Some(entry_id.clone()));
             },
-        ))
+        ));
+    card
+}
+
+fn entry_type_label(entry: &IndexEntry) -> String {
+    if let Some(subdir) = entry.source.subdir.as_deref() {
+        format!("仓库子目录 {subdir}")
+    } else {
+        "仓库根目录".to_string()
+    }
+}
+
+fn card_note(text_value: String, danger: bool) -> El {
+    text(text_value)
+        .font(T_MICRO)
+        .color(if danger { danger_soft() } else { muted() })
+        .truncate()
+        .min_w(0.0)
 }
 
 fn discover_tab(s: &AppState) -> El {
-    let index_url = crate::plugin_market::PluginMarketState::index_url_label();
+    let index_url = PluginMarketState::index_url_label();
+    let now = crate::activity::now_secs();
+    let updated = s
+        .market
+        .index_cache_time
+        .map(|ts| format!("上次更新：{}", format_relative(ts, now)))
+        .unwrap_or_else(|| "尚未读取到有效索引".to_string());
     let top = row()
         .w_full()
         .gap(8.0)
         .items_center()
         .child(
-            text(format!("索引：{index_url}"))
-                .font(T_MICRO)
-                .color(muted())
-                .truncate()
+            col()
+                .grow(1.0)
                 .min_w(0.0)
-                .grow(1.0),
+                .gap(2.0)
+                .child(
+                    text(format!("索引：{index_url}"))
+                        .font(T_MICRO)
+                        .color(muted())
+                        .truncate()
+                        .min_w(0.0),
+                )
+                .child(
+                    text(updated)
+                        .font(T_MICRO)
+                        .color(muted())
+                        .truncate(),
+                ),
         )
         .child(small_button(
             "market-index-refresh",
-            if s.market.index_loading { "读取中…" } else { "刷新索引" },
+            if s.market.index_loading {
+                "刷新中…"
+            } else {
+                "刷新索引"
+            },
             !s.market.index_loading,
             false,
-            |s, _tx| s.plugin_market_refresh_index(),
+            |s, _tx| s.market.refresh_index(),
         ));
 
-    let body: El = if s.market.index_loading && s.market.index_entries.is_empty() {
-        col()
-            .key("market-index-loading")
+    let mut root = col()
+        .key("market-discover")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .transition(rise_transition())
+        .child(top);
+
+    if let Some(err) = &s.market.index_error
+        && !s.market.index_entries.is_empty()
+    {
+        root = root.child(notice_row(
+            "market-index-error",
+            "索引刷新失败，当前显示缓存列表",
+            err,
+            true,
+        ));
+    }
+    if let Some(err) = &s.market.index_cache_error {
+        root = root.child(notice_row(
+            "market-index-cache-warning",
+            "索引缓存不可用",
+            err,
+            false,
+        ));
+    }
+
+    if s.market.index_loading && s.market.index_entries.is_empty() {
+        return root.child(
+            col()
+                .key("market-index-loading")
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .child(
+                    icon(&crate::icons::REFRESH, 22.0)
+                        .color(muted())
+                        .looping(LoopSpec::rotation(0.9).essential(true)),
+                )
+                .child(text("正在读取插件索引…").font(T_SMALL).color(muted())),
+        );
+    }
+    if let Some(err) = &s.market.index_error
+        && s.market.index_entries.is_empty()
+    {
+        return root.child(index_error_state(err));
+    }
+    if s.market.index_entries.is_empty() {
+        return root.child(
+            col()
+                .key("market-index-empty")
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .child(icon(&crate::icons::SPARKLE, 24.0).color(muted()))
+                .child(text("索引里还没有插件").font(T_EMPTY_TITLE).color(foreground()))
+                .child(
+                    text("可以到「GitHub 探索」查找带 appdock-plugin topic 的仓库，或在「GitHub 仓库」直接输入仓库地址。")
+                        .font(T_SMALL)
+                        .color(muted())
+                        .align(Align::Center)
+                        .wrap()
+                        .max_w(520.0),
+                ),
+        );
+    }
+
+    let search = text_input(
+        &s.market.index_query,
+        TextStyle::new(12.5, 500.0).lh(19.0),
+    )
+    .key("market-index-search")
+    .label("搜索插件")
+    .placeholder("搜索插件名称、简介、作者、标签或 ID", muted())
+    .color(foreground())
+    .h(34.0)
+    .px(10.0)
+    .align_y(Align::Center)
+    .grow(1.0)
+    .min_w(0.0)
+    .fill(overlay(0.04))
+    .border(1.0, overlay(0.07))
+    .radius(9.0)
+    .on_edit(|s: &mut AppState| &mut s.market.index_query);
+
+    let mut controls = col()
+        .key("market-index-controls")
+        .w_full()
+        .gap(7.0)
+        .child(search);
+
+    let mut tags: Vec<String> = Vec::new();
+    for entry in &s.market.index_entries {
+        for tag in &entry.tags {
+            if !tags.iter().any(|existing| existing == tag) {
+                tags.push(tag.clone());
+            }
+        }
+    }
+    tags.sort();
+    if !tags.is_empty() {
+        let mut tag_row = row()
+            .key("market-index-tags")
             .w_full()
-            .grow(1.0)
+            .flex_wrap()
+            .gap(6.0)
             .items_center()
-            .justify_center()
-            .gap(8.0)
-            .child(
-                icon(&crate::icons::REFRESH, 22.0)
-                    .color(muted())
-                    .looping(LoopSpec::rotation(0.9).essential(true)),
-            )
-            .child(text("正在读取插件索引…").font(T_SMALL).color(muted()))
-    } else if let Some(err) = &s.market.index_error {
-        col()
-            .key("market-index-error")
-            .w_full()
-            .grow(1.0)
-            .items_center()
-            .justify_center()
-            .gap(8.0)
-            .padding(12.0)
-            .child(icon(&crate::icons::SHIELD, 24.0).color(danger_soft()))
-            .child(text("读取插件索引失败").font(T_EMPTY_TITLE).color(foreground()))
-            .child(
-                text(err.clone())
-                    .font(T_SMALL)
-                    .color(text2())
-                    .align(Align::Center)
-                    .wrap()
-                    .max_lines(4)
-                    .max_w(560.0),
-            )
-            .child(small_button(
-                "market-index-retry",
-                "重试",
-                true,
-                false,
-                |s, _tx| s.plugin_market_refresh_index(),
-            ))
-    } else if s.market.index_entries.is_empty() {
-        col()
-            .key("market-index-empty")
-            .w_full()
-            .grow(1.0)
-            .items_center()
-            .justify_center()
-            .gap(8.0)
-            .child(icon(&crate::icons::SPARKLE, 24.0).color(muted()))
-            .child(text("索引里还没有插件").font(T_EMPTY_TITLE).color(foreground()))
-            .child(
-                text("可以在「GitHub 仓库」标签页直接输入插件仓库地址安装。")
-                    .font(T_SMALL)
-                    .color(muted()),
-            )
+            .child(tag_chip(
+                "market-tag-all",
+                "全部".into(),
+                s.market.index_tag.is_none(),
+                |s: &mut AppState, _tx: &mut Tx| {
+                    s.market.index_tag = None;
+                },
+            ));
+        for (idx, tag) in tags.into_iter().enumerate() {
+            let active = s.market.index_tag.as_deref() == Some(tag.as_str());
+            let choice = tag.clone();
+            tag_row = tag_row.child(tag_chip(
+                format!("market-tag-{idx}"),
+                tag,
+                active,
+                move |s: &mut AppState, _tx: &mut Tx| {
+                    if s.market.index_tag.as_deref() == Some(choice.as_str()) {
+                        s.market.index_tag = None;
+                    } else {
+                        s.market.index_tag = Some(choice.clone());
+                    }
+                },
+            ));
+        }
+        controls = controls.child(tag_row);
+    }
+    root = root.child(controls);
+
+    let query = s.market.index_query.text.trim().to_lowercase();
+    let active_tag = s.market.index_tag.as_deref();
+    let filtered: Vec<&IndexEntry> = s
+        .market
+        .index_entries
+        .iter()
+        .filter(|entry| {
+            let tag_ok = active_tag
+                .is_none_or(|tag| entry.tags.iter().any(|t| t == tag));
+            if !tag_ok {
+                return false;
+            }
+            if query.is_empty() {
+                return true;
+            }
+            entry.name.to_lowercase().contains(&query)
+                || entry.id.to_lowercase().contains(&query)
+                || entry.description.to_lowercase().contains(&query)
+                || entry.author.to_lowercase().contains(&query)
+                || entry.tags.iter().any(|t| t.to_lowercase().contains(&query))
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        root.child(
+            col()
+                .key("market-index-no-match")
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .child(icon(&crate::icons::SEARCH, 24.0).color(muted()))
+                .child(text("没有匹配的插件").font(T_EMPTY_TITLE).color(foreground()))
+                .child(
+                    text("尝试更换搜索关键词或清除标签筛选。")
+                        .font(T_SMALL)
+                        .color(muted()),
+                ),
+        )
     } else {
         let mut list = col()
             .key("market-index-list")
@@ -290,21 +595,470 @@ fn discover_tab(s: &AppState) -> El {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             });
-        for entry in &s.market.index_entries {
+        for entry in filtered {
             list = list.child(index_row(s, entry));
         }
-        list
+        root.child(list)
+    }
+}
+
+fn index_error_state(err: &str) -> El {
+    col()
+        .key("market-index-error")
+        .w_full()
+        .grow(1.0)
+        .items_center()
+        .justify_center()
+        .gap(8.0)
+        .padding(12.0)
+        .child(icon(&crate::icons::SHIELD, 24.0).color(danger_soft()))
+        .child(text("读取插件索引失败").font(T_EMPTY_TITLE).color(foreground()))
+        .child(
+            text(err.to_string())
+                .font(T_SMALL)
+                .color(text2())
+                .align(Align::Center)
+                .wrap()
+                .max_lines(4)
+                .max_w(560.0),
+        )
+        .child(small_button(
+            "market-index-retry",
+            "重试",
+            true,
+            false,
+            |s, _tx| s.market.refresh_index(),
+        ))
+}
+
+fn discovered_plugin_row(
+    key: String,
+    button_key: String,
+    plugin: &DiscoveredPlugin,
+    button_label: &'static str,
+) -> El {
+    let m = &plugin.manifest;
+    let mut features = Vec::new();
+    for page in &m.pages {
+        features.push(format!("页面 · {}", page.title));
+    }
+    for widget in &m.widgets {
+        features.push(format!("组件 · {}", widget.title));
+    }
+    const CONSOLE_ONLY: &str = "控制台小组件";
+    let feature_text = if features.is_empty() {
+        CONSOLE_ONLY.to_string()
+    } else {
+        features.join(" · ")
     };
+    let path_label = plugin
+        .source
+        .subdir
+        .clone()
+        .unwrap_or_else(|| plugin.source.repo_label());
+    let source = plugin.source.clone();
+    let manifest = plugin.manifest.clone();
+    row().key(key)
+        .w_full()
+        .padding(11.0)
+        .gap(9.0)
+        .items_center()
+        .radius(12.0)
+        .fill(overlay(0.03))
+        .border(1.0, overlay(0.06))
+        .child(
+            el().size(34.0, 34.0)
+                .radius(10.0)
+                .fill(accent_color().alpha(0.12))
+                .border(1.0, accent_color().alpha(0.20))
+                .center()
+                .child(icon(&crate::icons::SPARKLE, 16.0).color(accent_color())),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .items_center()
+                        .child(
+                            text(m.name.clone())
+                                .font(T_CARD_NAME)
+                                .color(foreground())
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!("v{}", m.version))
+                                .font(T_MICRO)
+                                .color(muted())
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(if m.description.trim().is_empty() {
+                        "（无简介）".to_string()
+                    } else {
+                        m.description.clone()
+                    })
+                    .font(T_SMALL)
+                    .color(text2())
+                    .wrap()
+                    .max_lines(2),
+                )
+                .child(
+                    text(format!("{feature_text} · {path_label}"))
+                        .font(T_MICRO)
+                        .color(muted())
+                        .truncate(),
+                ),
+        )
+        .child(small_button(
+            button_key,
+            button_label,
+            true,
+            false,
+            move |s, _tx| {
+                s.market.preview_plugin(source.clone(), manifest.clone());
+            },
+        ))
+}
+
+fn explore_repo_card(s: &AppState, index: usize, repo: &GitHubRepoSummary) -> El {
+    let repo_key = key_part(&repo.full_name);
+    let expanded = s.market.explore_expanded.get(&repo.full_name).cloned();
+    let loading = matches!(expanded, Some(RepoPluginsState::Loading));
+    let load_label = match &expanded {
+        None => "查看插件",
+        Some(RepoPluginsState::Loading) => "读取中…",
+        Some(RepoPluginsState::Ready { .. }) | Some(RepoPluginsState::Error(_)) => "重新读取",
+    };
+    let updated = repo
+        .updated_at
+        .chars()
+        .take(10)
+        .collect::<String>();
+    let meta = if repo.stars > 0 {
+        format!("Star {} · 更新于 {updated}", repo.stars)
+    } else {
+        format!("更新于 {updated}")
+    };
+    let full_name = repo.full_name.clone();
+    let mut card = col()
+        .key(format!("market-explore-repo-{repo_key}"))
+        .w_full()
+        .padding(11.0)
+        .gap(8.0)
+        .radius(12.0)
+        .fill(overlay(0.03))
+        .border(1.0, overlay(0.07))
+        .child(
+            row()
+                .w_full()
+                .gap(9.0)
+                .items_center()
+                .child(
+                    el().size(34.0, 34.0)
+                        .radius(10.0)
+                        .fill(accent_color().alpha(0.12))
+                        .border(1.0, accent_color().alpha(0.20))
+                        .center()
+                        .child(icon(&crate::icons::SPARKLE, 16.0).color(accent_color())),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(repo.full_name.clone())
+                                .font(T_CARD_NAME)
+                                .color(foreground())
+                                .truncate(),
+                        )
+                        .child(
+                            text(if repo.description.trim().is_empty() {
+                                "未提供仓库简介".to_string()
+                            } else {
+                                repo.description.clone()
+                            })
+                            .font(T_SMALL)
+                            .color(text2())
+                            .wrap()
+                            .max_lines(2),
+                        )
+                        .child(
+                            text(meta)
+                                .font(T_MICRO)
+                                .color(muted())
+                                .truncate(),
+                        ),
+                )
+                .child(small_button(
+                    format!("market-explore-load-{}-{index}", repo_key),
+                    load_label,
+                    !loading,
+                    false,
+                    move |s, _tx| {
+                        s.market.load_explore_repo(&full_name);
+                    },
+                )),
+        );
+    if let Some(state) = expanded {
+        match state {
+            RepoPluginsState::Loading => {
+                card = card.child(
+                    row()
+                        .key(format!("market-explore-loading-{repo_key}"))
+                        .w_full()
+                        .gap(7.0)
+                        .items_center()
+                        .child(
+                            icon(&crate::icons::REFRESH, 13.0)
+                                .color(muted())
+                                .looping(LoopSpec::rotation(0.9).essential(true)),
+                        )
+                        .child(
+                            text("正在读取仓库插件清单…")
+                                .font(T_MICRO)
+                                .color(muted()),
+                        ),
+                );
+            }
+            RepoPluginsState::Error(err) => {
+                let err_key = format!("market-explore-error-{repo_key}");
+                card = card.child(notice_row(
+                    &err_key,
+                    "读取该仓库的插件失败",
+                    &err,
+                    true,
+                ));
+            }
+            RepoPluginsState::Ready { plugins, errors } => {
+                for (idx, err) in errors.iter().enumerate() {
+                    let err_key = format!("market-explore-plugin-error-{repo_key}-{idx}");
+                    card = card.child(notice_row(
+                        &err_key,
+                        "仓库中有插件清单无法加载",
+                        err,
+                        false,
+                    ));
+                }
+                if plugins.is_empty() {
+                    card = card.child(
+                        text("没有可安装的插件")
+                            .font(T_MICRO)
+                            .color(muted())
+                            .px(2.0),
+                    );
+                } else {
+                    for (idx, plugin) in plugins.iter().enumerate() {
+                        card = card.child(discovered_plugin_row(
+                            format!("market-explore-plugin-{repo_key}-{idx}"),
+                            format!("market-explore-install-{repo_key}-{idx}"),
+                            plugin,
+                            "预览 / 安装",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    card
+}
+
+fn explore_tab(s: &AppState) -> El {
+    let now = crate::activity::now_secs();
+    let updated = s
+        .market
+        .explore_cache_time
+        .map(|ts| format!("上次更新：{}", format_relative(ts, now)))
+        .unwrap_or_default();
+    let meta_text = if s.market.explore_loaded || !s.market.explore_repos.is_empty() {
+        format!(
+            "GitHub topic: {} · 共 {} 个仓库 · 已加载 {}{}",
+            appdock_core::github::PLUGIN_SEARCH_TOPIC,
+            s.market.explore_total_count,
+            s.market.explore_repos.len(),
+            if updated.is_empty() {
+                String::new()
+            } else {
+                format!(" · {updated}")
+            }
+        )
+    } else {
+        format!(
+            "搜索所有添加 GitHub topic「{}」的公开插件仓库（未审核）",
+            appdock_core::github::PLUGIN_SEARCH_TOPIC
+        )
+    };
+    let top = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text(meta_text)
+                .font(T_MICRO)
+                .color(muted())
+                .truncate()
+                .min_w(0.0)
+                .grow(1.0),
+        )
+        .child(small_button(
+            "market-explore-refresh",
+            if s.market.explore_loading {
+                "搜索中…"
+            } else {
+                "刷新搜索"
+            },
+            !s.market.explore_loading,
+            false,
+            |s, _tx| s.market.refresh_explore(),
+        ));
 
     let mut root = col()
-        .key("market-discover")
+        .key("market-explore")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .gap(10.0)
         .transition(rise_transition())
         .child(top);
-    root = root.child(body);
+
+    if let Some(err) = &s.market.explore_error
+        && !s.market.explore_repos.is_empty()
+    {
+        root = root.child(notice_row(
+            "market-explore-error",
+            "搜索刷新失败，当前显示缓存列表",
+            err,
+            true,
+        ));
+    }
+    if let Some(err) = &s.market.explore_cache_error {
+        root = root.child(notice_row(
+            "market-explore-cache-warning",
+            "GitHub 探索缓存不可用",
+            err,
+            false,
+        ));
+    }
+
+    if s.market.explore_loading && s.market.explore_repos.is_empty() {
+        return root.child(
+            col()
+                .key("market-explore-loading")
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .child(
+                    icon(&crate::icons::REFRESH, 22.0)
+                        .color(muted())
+                        .looping(LoopSpec::rotation(0.9).essential(true)),
+                )
+                .child(
+                    text("正在搜索 GitHub 上的 AppDock 插件仓库…")
+                        .font(T_SMALL)
+                        .color(muted()),
+                ),
+        );
+    }
+    if let Some(err) = &s.market.explore_error
+        && s.market.explore_repos.is_empty()
+    {
+        return root.child(
+            col()
+                .key("market-explore-error")
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .padding(12.0)
+                .child(icon(&crate::icons::SHIELD, 24.0).color(danger_soft()))
+                .child(
+                    text("搜索 GitHub 插件失败")
+                        .font(T_EMPTY_TITLE)
+                        .color(foreground()),
+                )
+                .child(
+                    text(err.clone())
+                        .font(T_SMALL)
+                        .color(text2())
+                        .align(Align::Center)
+                        .wrap()
+                        .max_lines(4)
+                        .max_w(560.0),
+                )
+                .child(small_button(
+                    "market-explore-retry",
+                    "重试",
+                    true,
+                    false,
+                    |s, _tx| s.market.refresh_explore(),
+                )),
+        );
+    }
+    if s.market.explore_repos.is_empty() {
+        return root.child(
+            col()
+                .key("market-explore-empty")
+                .w_full()
+                .grow(1.0)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .child(icon(&crate::icons::SPARKLE, 24.0).color(muted()))
+                .child(
+                    text("还没有发现带 topic 的插件仓库")
+                        .font(T_EMPTY_TITLE)
+                        .color(foreground()),
+                )
+                .child(
+                    text(format!(
+                        "插件仓库在 GitHub 添加 topic「{}」并声明 {} 后就会出现在这里；也可以直接用「GitHub 仓库」输入地址安装。",
+                        appdock_core::github::PLUGIN_SEARCH_TOPIC,
+                        appdock_core::github::COLLECTION_MANIFEST_FILE
+                    ))
+                    .font(T_SMALL)
+                    .color(muted())
+                    .align(Align::Center)
+                    .wrap()
+                    .max_w(540.0),
+                ),
+        );
+    }
+
+    let mut list = col()
+        .key("market-explore-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (idx, repo) in s.market.explore_repos.iter().enumerate() {
+        list = list.child(explore_repo_card(s, idx, repo));
+    }
+    root = root.child(list);
+    if s.market.can_load_more_explore() {
+        root = root.child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(small_button(
+                    "market-explore-more",
+                    "加载更多仓库",
+                    true,
+                    false,
+                    |s, _tx| s.market.load_more_explore(),
+                )),
+        );
+    }
     root
 }
 
@@ -316,6 +1070,7 @@ fn github_tab(s: &AppState) -> El {
         .color(foreground())
         .h(36.0)
         .px(12.0)
+        .align_y(Align::Center)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -330,7 +1085,11 @@ fn github_tab(s: &AppState) -> El {
 
     let fetch_btn = small_button(
         "market-fetch-repo",
-        if s.market.preview_loading { "读取中…" } else { "读取插件信息" },
+        if s.market.preview_loading {
+            "读取中…"
+        } else {
+            "读取插件信息"
+        },
         !s.market.preview_loading && !s.market.installing,
         true,
         |s, _tx| s.plugin_market_fetch_repo(),
@@ -343,11 +1102,14 @@ fn github_tab(s: &AppState) -> El {
         .child(input)
         .child(fetch_btn);
 
-    let hint = text("支持 owner/repo、仓库首页 URL，或 /tree/<分支>/<子目录>；会先读取仓库根目录（或子目录）的 plugin.json 预览，确认后再下载安装。")
-        .font(T_MICRO)
-        .color(muted())
-        .wrap()
-        .max_lines(2);
+    let hint = text(format!(
+        "读取仓库根目录的 {}（可包含多个子插件，安装时选择）或兼容旧单插件 plugin.json；也支持 owner/repo@ref 或 /tree/<分支>/<子目录>。",
+        appdock_core::github::COLLECTION_MANIFEST_FILE
+    ))
+    .font(T_MICRO)
+    .color(muted())
+    .wrap()
+    .max_lines(2);
 
     let body: El = if s.market.preview_loading {
         col()
@@ -362,7 +1124,11 @@ fn github_tab(s: &AppState) -> El {
                     .color(muted())
                     .looping(LoopSpec::rotation(0.9).essential(true)),
             )
-            .child(text("正在读取 plugin.json…").font(T_SMALL).color(muted()))
+            .child(
+                text("正在读取仓库插件信息…")
+                    .font(T_SMALL)
+                    .color(muted()),
+            )
     } else if let Some(err) = &s.market.preview_error {
         col()
             .key("market-preview-error")
@@ -377,7 +1143,11 @@ fn github_tab(s: &AppState) -> El {
                     .gap(6.0)
                     .items_center()
                     .child(icon(&crate::icons::SHIELD, 15.0).color(danger_soft()))
-                    .child(text("读取插件信息失败").font(T_SIDE_ITEM).color(danger_soft())),
+                    .child(
+                        text("读取插件信息失败")
+                            .font(T_SIDE_ITEM)
+                            .color(danger_soft()),
+                    ),
             )
             .child(
                 text(err.clone())
@@ -386,6 +1156,42 @@ fn github_tab(s: &AppState) -> El {
                     .wrap()
                     .max_lines(5),
             )
+    } else if let Some(view) = &s.market.repo_discovery {
+        let mut list = col()
+            .key("market-repo-plugins")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(8.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                text(format!(
+                    "发现 {} 个插件，请选择要预览并安装的插件：",
+                    view.plugins.len()
+                ))
+                .font(T_SMALL)
+                .color(text2()),
+            );
+        for (idx, err) in view.errors.iter().enumerate() {
+            let err_key = format!("market-repo-plugin-error-{idx}");
+            list = list.child(notice_row(
+                &err_key,
+                "仓库中有插件清单无法加载",
+                err,
+                false,
+            ));
+        }
+        for (idx, plugin) in view.plugins.iter().enumerate() {
+            list = list.child(discovered_plugin_row(
+                format!("market-repo-plugin-{idx}"),
+                format!("market-repo-plugin-select-{idx}"),
+                plugin,
+                "预览 / 安装",
+            ));
+        }
+        list
     } else if let Some(preview) = &s.market.preview {
         let m = &preview.manifest;
         let installed_version = s
@@ -468,7 +1274,11 @@ fn github_tab(s: &AppState) -> El {
                             .child(
                                 text(format!(
                                     "{} · {} · id: {}",
-                                    if m.author.trim().is_empty() { "未知作者" } else { m.author.trim() },
+                                    if m.author.trim().is_empty() {
+                                        "未知作者"
+                                    } else {
+                                        m.author.trim()
+                                    },
                                     preview.source.display(),
                                     m.id
                                 ))
@@ -522,11 +1332,13 @@ fn github_tab(s: &AppState) -> El {
             );
         if let Some(iv) = &installed_version {
             card = card.child(
-                text(format!("本机已安装 v{iv}；确认后会替换原有插件目录，已保存的组件配置不会丢失。"))
-                    .font(T_MICRO)
-                    .color(warn_soft())
-                    .wrap()
-                    .max_lines(2),
+                text(format!(
+                    "本机已安装 v{iv}；确认后会替换原有插件目录，已保存的组件配置不会丢失。"
+                ))
+                .font(T_MICRO)
+                .color(warn_soft())
+                .wrap()
+                .max_lines(2),
             );
         }
         let install_btn = small_button(
@@ -563,18 +1375,23 @@ fn github_tab(s: &AppState) -> El {
             .justify_center()
             .gap(8.0)
             .child(icon(&crate::icons::TERMINAL, 24.0).color(muted()))
-            .child(text("从 GitHub 仓库安装插件").font(T_EMPTY_TITLE).color(foreground()))
             .child(
-                text("输入仓库地址并读取 plugin.json，确认插件信息与入口命令后再安装。")
+                text("从 GitHub 仓库安装插件")
+                    .font(T_EMPTY_TITLE)
+                    .color(foreground()),
+            )
+            .child(
+                text("输入仓库地址并读取插件信息；多插件仓库会先列出全部子插件，再选择要安装的那个。")
                     .font(T_SMALL)
                     .color(muted())
                     .align(Align::Center)
                     .wrap()
-                    .max_w(440.0),
+                    .max_w(460.0),
             )
     };
 
-    col()
+    let scroll_body = s.market.preview.is_some() || s.market.preview_error.is_some();
+    let mut root = col()
         .key("market-github")
         .w_full()
         .grow(1.0)
@@ -582,14 +1399,31 @@ fn github_tab(s: &AppState) -> El {
         .gap(10.0)
         .transition(rise_transition())
         .child(input_row)
-        .child(hint)
-        .child(body)
+        .child(hint);
+    if scroll_body {
+        root = root.child(
+            col()
+                .key("market-github-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body),
+        );
+    } else {
+        root = root.child(body);
+    }
+    root
 }
 
-pub fn market_modal(s: &AppState) -> El {
+pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
     if !s.market.open {
         return el().size(0.0, 0.0);
     }
+    let (dialog_w, dialog_h) = viewport.fit_dialog(860.0, 680.0);
+    let pad = if viewport.is_compact() { 16.0 } else { 22.0 };
     let close_btn = el().key("market-close")
         .role("button")
         .label("关闭插件市场")
@@ -624,7 +1458,7 @@ pub fn market_modal(s: &AppState) -> El {
                         .color(foreground()),
                 )
                 .child(
-                    text("从官方索引发现插件，或直接从 GitHub 仓库安装 / 更新")
+                    text("官方索引发现、GitHub topic 探索，或从指定仓库选择并安装插件")
                         .font(T_SMALL)
                         .color(muted()),
                 ),
@@ -640,13 +1474,26 @@ pub fn market_modal(s: &AppState) -> El {
         .radius(10.0)
         .fill(overlay(0.05))
         .border(1.0, overlay(0.06))
-        .child(tab_button("发现插件", s.market.tab == MarketTab::Discover, MarketTab::Discover))
-        .child(tab_button("GitHub 仓库", s.market.tab == MarketTab::GitHub, MarketTab::GitHub));
+        .child(tab_button(
+            "发现插件",
+            s.market.tab == MarketTab::Discover,
+            MarketTab::Discover,
+        ))
+        .child(tab_button(
+            "GitHub 探索",
+            s.market.tab == MarketTab::Explore,
+            MarketTab::Explore,
+        ))
+        .child(tab_button(
+            "GitHub 仓库",
+            s.market.tab == MarketTab::GitHub,
+            MarketTab::GitHub,
+        ));
 
-    let content = if s.market.tab == MarketTab::Discover {
-        discover_tab(s)
-    } else {
-        github_tab(s)
+    let content = match s.market.tab {
+        MarketTab::Discover => discover_tab(s),
+        MarketTab::Explore => explore_tab(s),
+        MarketTab::GitHub => github_tab(s),
     };
 
     let footer = row()
@@ -655,7 +1502,7 @@ pub fn market_modal(s: &AppState) -> El {
         .items_start()
         .child(icon(&crate::icons::SHIELD, 13.0).color(muted()))
         .child(
-            text("插件会在本机以当前用户权限执行任意代码，请只安装你信任的来源；安装前会展示 plugin.json 预览。")
+            text("插件会在本机以当前用户权限执行任意代码，请只安装你信任的来源；安装前会展示 plugin.json 预览。GitHub 探索结果未经过官方审核。")
                 .font(T_MICRO)
                 .color(muted())
                 .wrap()
@@ -668,9 +1515,10 @@ pub fn market_modal(s: &AppState) -> El {
         .key("market-dialog")
         .role("dialog")
         .label("插件市场")
-        .w(860.0)
-        .h(680.0)
-        .padding(22.0)
+        .w(dialog_w)
+        .h(dialog_h)
+        .min_h(0.0)
+        .padding(pad)
         .gap(12.0)
         .radius(20.0)
         .fill(modal_bg())

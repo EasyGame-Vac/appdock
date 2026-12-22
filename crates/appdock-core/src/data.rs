@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 /// 从本机提取到的真实软件图标（直通 alpha 的 sRGB RGBA8）。
 #[derive(Clone, Debug)]
 pub struct IconImage {
@@ -12,7 +14,7 @@ pub struct IconImage {
     pub rgba: Arc<[u8]>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Palette {
     pub bg1: u32,
     pub bg2: u32,
@@ -23,7 +25,7 @@ pub struct Palette {
     pub line: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
     Rings,
     Grid,
@@ -41,7 +43,7 @@ pub enum Pattern {
     Prism,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppSource {
     Registry,
     StartMenu,
@@ -67,7 +69,7 @@ impl AppSource {
 }
 
 /// 真实启动入口：普通可执行文件（带快捷方式参数）或 `shell:AppsFolder` 应用。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Launch {
     Exe { path: String, args: String },
     ShellApp { app_id: String },

@@ -12,10 +12,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::plugins::{PluginManifest, load_manifest_from_dir, parse_manifest};
+use crate::plugins::{ALLOWED_ICONS, PluginManifest, load_manifest_from_dir, parse_manifest};
 
 pub const DEFAULT_INDEX_URL: &str =
     "https://raw.githubusercontent.com/EasyGame-Vac/appdock-plugins/main/index.json";
+
+/// 多插件仓库根目录的集合清单：列出仓库内每个子插件的相对目录。
+pub const COLLECTION_MANIFEST_FILE: &str = "appdock-plugins.json";
+/// GitHub 插件仓库约定使用的 topic，用于「GitHub 探索」发现。
+pub const PLUGIN_SEARCH_TOPIC: &str = "appdock-plugin";
+const COLLECTION_MAX_PLUGINS: usize = 64;
+const INDEX_MAX_TAGS: usize = 8;
+const SEARCH_PER_PAGE_MAX: u32 = 50;
 
 /// 官方插件索引地址，可用环境变量 `APPDOCK_PLUGIN_INDEX_URL` 覆盖（也支持本地文件路径）。
 pub fn index_url() -> String {
@@ -49,6 +57,14 @@ fn valid_ref(s: &str) -> bool {
         && !s
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#' | '@'))
+}
+
+fn valid_plugin_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !s.starts_with('.')
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +194,9 @@ pub struct IndexEntry {
     pub source: GitHubSource,
     pub version: Option<String>,
     pub icon: Option<String>,
+    pub api_version: u32,
+    pub min_app_version: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl IndexEntry {
@@ -186,9 +205,174 @@ impl IndexEntry {
     }
 }
 
+/// 多插件仓库集合清单中的一项。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionPluginRef {
+    pub path: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// `appdock-plugins.json` 的解析结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoCollection {
+    pub schema_version: u32,
+    pub plugins: Vec<CollectionPluginRef>,
+}
+
+fn parse_relative_subdir(raw: &str, context: &str) -> Result<String, String> {
+    let normalized = raw.trim().replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err(format!("{context} 必须是仓库内相对路径：{raw}"));
+    }
+    let trimmed = normalized.trim_end_matches('/');
+    if !valid_relative_path(trimmed) {
+        return Err(format!("{context} 不合法：{raw}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 解析仓库根目录的 `appdock-plugins.json`：一个仓库可以同时提供多个子插件。
+pub fn parse_collection(text: &str) -> Result<RepoCollection, String> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| format!("{COLLECTION_MANIFEST_FILE} 不是合法 JSON：{e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("{COLLECTION_MANIFEST_FILE} 必须是 JSON 对象"))?;
+    let schema_version = match obj.get("schemaVersion") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| format!("{COLLECTION_MANIFEST_FILE} 的 schemaVersion 必须是整数"))?,
+    };
+    if schema_version != 1 {
+        return Err(format!(
+            "不支持的仓库插件集合版本 {schema_version}（当前支持 1）"
+        ));
+    }
+    let arr = obj
+        .get("plugins")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{COLLECTION_MANIFEST_FILE} 缺少 plugins 数组"))?;
+    if arr.is_empty() {
+        return Err(format!("{COLLECTION_MANIFEST_FILE} 至少需要声明一个插件"));
+    }
+    if arr.len() > COLLECTION_MAX_PLUGINS {
+        return Err(format!(
+            "{COLLECTION_MANIFEST_FILE} 插件数量超过上限（最多 {COLLECTION_MAX_PLUGINS} 个）"
+        ));
+    }
+    let mut plugins = Vec::with_capacity(arr.len());
+    let mut seen = std::collections::HashSet::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let pos = idx + 1;
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("{COLLECTION_MANIFEST_FILE} 第 {pos} 项必须是对象"))?;
+        let raw_path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{COLLECTION_MANIFEST_FILE} 第 {pos} 项缺少 path"))?;
+        let path = parse_relative_subdir(raw_path, &format!("第 {pos} 项 path"))?;
+        if !seen.insert(path.clone()) {
+            return Err(format!(
+                "{COLLECTION_MANIFEST_FILE} 存在重复的插件目录：{path}"
+            ));
+        }
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        plugins.push(CollectionPluginRef {
+            path,
+            name,
+            description,
+        });
+    }
+    Ok(RepoCollection {
+        schema_version: schema_version as u32,
+        plugins,
+    })
+}
+
+/// 单个已从仓库读取并校验通过的插件。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiscoveredPlugin {
+    pub source: GitHubSource,
+    pub manifest: PluginManifest,
+}
+
+/// 仓库内插件发现结果：`errors` 记录部分子插件加载失败的原因，成功项仍可选择。
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepoDiscovery {
+    pub plugins: Vec<DiscoveredPlugin>,
+    pub errors: Vec<String>,
+}
+
+impl RepoDiscovery {
+    pub fn into_single(self) -> Option<DiscoveredPlugin> {
+        if self.errors.is_empty() && self.plugins.len() == 1 {
+            self.plugins.into_iter().next()
+        } else {
+            None
+        }
+    }
+}
+
+fn parse_index_tags(item: &Value, pos: usize) -> Result<Vec<String>, String> {
+    let Some(raw) = item.get("tags") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| format!("索引第 {pos} 项 tags 必须是字符串数组"))?;
+    if arr.len() > INDEX_MAX_TAGS {
+        return Err(format!(
+            "索引第 {pos} 项 tags 最多 {INDEX_MAX_TAGS} 个"
+        ));
+    }
+    let mut tags = Vec::new();
+    for tag in arr {
+        let text = tag
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("索引第 {pos} 项 tags 只能包含非空字符串"))?;
+        if text.chars().count() > 24 {
+            return Err(format!("索引第 {pos} 项 tag 过长（最多 24 字符）：{text}"));
+        }
+        if !tags.iter().any(|existing| existing == text) {
+            tags.push(text.to_string());
+        }
+    }
+    Ok(tags)
+}
+
 pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|e| format!("插件索引不是合法 JSON：{e}"))?;
+    if let Some(obj) = value.as_object()
+        && let Some(schema) = obj.get("schemaVersion")
+        && !schema.is_null()
+    {
+        let schema = schema
+            .as_u64()
+            .ok_or_else(|| "插件索引 schemaVersion 必须是整数".to_string())?;
+        if schema != 1 {
+            return Err(format!("不支持的插件索引版本 {schema}（当前支持 1）"));
+        }
+    }
     let arr = if let Some(arr) = value.get("plugins").and_then(Value::as_array) {
         arr
     } else if let Some(arr) = value.as_array() {
@@ -200,6 +384,9 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (idx, item) in arr.iter().enumerate() {
         let pos = idx + 1;
+        if !item.is_object() {
+            return Err(format!("索引第 {pos} 项必须是对象"));
+        }
         let repo_text = item
             .get("repo")
             .and_then(Value::as_str)
@@ -207,44 +394,99 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
             .ok_or_else(|| format!("索引第 {pos} 项缺少 repo"))?;
         let mut source = GitHubSource::parse(repo_text)
             .map_err(|e| format!("索引第 {pos} 项 repo 无效：{e}"))?;
-        if let Some(r) = item.get("ref").and_then(Value::as_str) {
-            let r = r.trim();
-            if !r.is_empty() {
-                if !valid_ref(r) {
-                    return Err(format!("索引第 {pos} 项 ref 不合法：{r}"));
+        if let Some(r) = item.get("ref") {
+            if !r.is_null() {
+                let r = r
+                    .as_str()
+                    .ok_or_else(|| format!("索引第 {pos} 项 ref 必须是字符串"))?;
+                let r = r.trim();
+                if !r.is_empty() {
+                    if !valid_ref(r) {
+                        return Err(format!("索引第 {pos} 项 ref 不合法：{r}"));
+                    }
+                    source.ref_ = Some(r.to_string());
                 }
-                source.ref_ = Some(r.to_string());
             }
         }
-        if let Some(sub) = item.get("subdir").and_then(Value::as_str) {
-            let sub = sub.trim().trim_matches('/');
-            if !sub.is_empty() {
-                if !valid_relative_path(sub) {
-                    return Err(format!("索引第 {pos} 项 subdir 不合法：{sub}"));
+        if let Some(sub) = item.get("subdir") {
+            if !sub.is_null() {
+                let sub = sub
+                    .as_str()
+                    .ok_or_else(|| format!("索引第 {pos} 项 subdir 必须是字符串"))?;
+                if !sub.trim().is_empty() {
+                    source.subdir = Some(parse_relative_subdir(
+                        sub,
+                        &format!("索引第 {pos} 项 subdir"),
+                    )?);
                 }
-                source.subdir = Some(sub.to_string());
             }
         }
-        let name = item
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let id = if id.is_empty() {
-            format!("{}-{}", source.owner, source.repo)
-        } else {
-            id
+        let name = match item.get("name") {
+            None | Some(Value::Null) => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("索引第 {pos} 项 name 必须是字符串"))?
+                .trim()
+                .to_string(),
         };
+        let mut id = match item.get("id") {
+            None | Some(Value::Null) => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("索引第 {pos} 项 id 必须是字符串"))?
+                .trim()
+                .to_string(),
+        };
+        if id.is_empty() {
+            id = format!("{}-{}", source.owner, source.repo);
+        }
+        if !valid_plugin_id(&id) {
+            return Err(format!(
+                "索引第 {pos} 项 id 不合法：{id}（只允许字母数字、点、下划线、中划线，且最多 64 字符）"
+            ));
+        }
+        if id.starts_with("core.") {
+            return Err(format!(
+                "索引第 {pos} 项 id 不能使用保留前缀 core.：{id}"
+            ));
+        }
         if !seen.insert(id.clone()) {
             return Err(format!("索引中存在重复插件 id：{id}"));
         }
+        let api_version = match item.get("apiVersion") {
+            None | Some(Value::Null) => crate::plugins::PLUGIN_API_VERSION,
+            Some(v) => v
+                .as_u64()
+                .filter(|v| *v > 0 && *v <= u32::MAX as u64)
+                .ok_or_else(|| format!("索引第 {pos} 项 apiVersion 必须是正整数"))?
+                as u32,
+        };
+        let min_app_version = match item.get("minAppVersion") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("索引第 {pos} 项 minAppVersion 必须是非空字符串"))?;
+                Some(s.trim_start_matches('v').to_string())
+            }
+        };
+        let icon = match item.get("icon") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let icon = v
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("索引第 {pos} 项 icon 必须是非空字符串"))?;
+                if !ALLOWED_ICONS.contains(&icon) {
+                    return Err(format!("索引第 {pos} 项使用了未知图标：{icon}"));
+                }
+                Some(icon.to_string())
+            }
+        };
+        let tags = parse_index_tags(item, pos)?;
         entries.push(IndexEntry {
             name: if name.is_empty() {
                 source.repo.clone()
@@ -270,10 +512,10 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
                 .and_then(Value::as_str)
                 .map(|s| s.trim().trim_start_matches('v').to_string())
                 .filter(|s| !s.is_empty()),
-            icon: item
-                .get("icon")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            icon,
+            api_version,
+            min_app_version,
+            tags,
         });
     }
     Ok(entries)
@@ -377,9 +619,13 @@ pub fn fetch_text(url: &str, timeout: Duration) -> Result<String, String> {
     Ok(stdout)
 }
 
-pub fn fetch_index() -> Result<Vec<IndexEntry>, String> {
+pub fn fetch_index_raw() -> Result<String, String> {
     let url = index_url();
-    let text = fetch_text(&url, Duration::from_secs(20))?;
+    fetch_text(&url, Duration::from_secs(20))
+}
+
+pub fn fetch_index() -> Result<Vec<IndexEntry>, String> {
+    let text = fetch_index_raw()?;
     parse_index(&text)
 }
 
@@ -391,6 +637,201 @@ pub fn fetch_github_manifest(source: &GitHubSource) -> Result<PluginManifest, St
         .map_err(|e| format!("{url} 不是合法 JSON：{e}"))?;
     let manifest = parse_manifest(&value, Path::new(&source.display()))?;
     Ok(manifest)
+}
+
+/// 读取并校验一个 GitHub 仓库中可安装的插件。
+///
+/// 规则：
+/// - 根目录存在 `appdock-plugins.json`：按集合清单逐个读取子目录 `plugin.json`，返回所有可用子插件；
+/// - 否则回退到根目录 `plugin.json`（兼容单插件仓库）；
+/// - 输入地址带 `subdir` 时只读取该子目录的 `plugin.json`。
+pub fn discover_repo_plugins(source: &GitHubSource) -> Result<RepoDiscovery, String> {
+    if source.subdir.is_some() {
+        let manifest = fetch_github_manifest(source)
+            .map_err(|e| format!("读取 {} 失败：{e}", source.display()))?;
+        return Ok(RepoDiscovery {
+            plugins: vec![DiscoveredPlugin {
+                source: source.clone(),
+                manifest,
+            }],
+            errors: Vec::new(),
+        });
+    }
+    let collection_url = source.raw_url(COLLECTION_MANIFEST_FILE);
+    match fetch_text(&collection_url, Duration::from_secs(20)) {
+        Ok(text) => {
+            let collection = parse_collection(&text)?;
+            let mut plugins = Vec::new();
+            let mut errors = Vec::new();
+            for item in collection.plugins {
+                let mut sub_source = source.clone();
+                sub_source.subdir = Some(item.path.clone());
+                match fetch_github_manifest(&sub_source) {
+                    Ok(manifest) => plugins.push(DiscoveredPlugin {
+                        source: sub_source,
+                        manifest,
+                    }),
+                    Err(e) => errors.push(format!("{}：{e}", item.path)),
+                }
+            }
+            if plugins.is_empty() {
+                return Err(format!(
+                    "仓库内所有插件都无法加载：{}",
+                    errors.join("；")
+                ));
+            }
+            Ok(RepoDiscovery { plugins, errors })
+        }
+        Err(collection_err) => match fetch_github_manifest(source) {
+            Ok(manifest) => Ok(RepoDiscovery {
+                plugins: vec![DiscoveredPlugin {
+                    source: source.clone(),
+                    manifest,
+                }],
+                errors: Vec::new(),
+            }),
+            Err(plugin_err) => Err(format!(
+                "仓库中未找到有效插件清单（需要 {COLLECTION_MANIFEST_FILE} 或根目录 plugin.json）；集合文件读取失败：{collection_err}；plugin.json 读取失败：{plugin_err}"
+            )),
+        },
+    }
+}
+
+/// GitHub topic 搜索返回的仓库摘要。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHubRepoSummary {
+    pub full_name: String,
+    pub description: String,
+    pub default_branch: String,
+    pub stars: u64,
+    pub updated_at: String,
+    pub html_url: String,
+}
+
+/// GitHub topic 搜索结果页。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHubPluginSearch {
+    pub total_count: u64,
+    pub incomplete_results: bool,
+    pub repos: Vec<GitHubRepoSummary>,
+}
+
+pub fn plugin_search_url(page: u32, per_page: u32) -> String {
+    let page = page.max(1);
+    let per_page = per_page.clamp(1, SEARCH_PER_PAGE_MAX);
+    format!(
+        "https://api.github.com/search/repositories?q=topic%3A{PLUGIN_SEARCH_TOPIC}&sort=updated&order=desc&per_page={per_page}&page={page}"
+    )
+}
+
+/// 读取 GitHub 仓库搜索的原始 JSON（保留原文，供调用方做本地缓存）。
+pub fn fetch_plugin_search_raw(page: u32, per_page: u32) -> Result<String, String> {
+    let url = plugin_search_url(page, per_page);
+    let mut cmd = Command::new(curl_program());
+    cmd.args([
+        "-sS",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "20",
+        "-A",
+        "AppDock-PluginFetcher/0.1",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        &url,
+    ]);
+    let (status, stdout, stderr) = run_capture(cmd, Duration::from_secs(25))
+        .map_err(|e| format!("请求 GitHub 仓库搜索失败：{e}"))?;
+    if !status.success() {
+        let err = stderr.trim();
+        return Err(if err.is_empty() {
+            format!("GitHub 仓库搜索失败（退出码 {}）", status.code().unwrap_or(-1))
+        } else {
+            format!("GitHub 仓库搜索失败：{err}")
+        });
+    }
+    if stdout.trim().is_empty() {
+        return Err("GitHub 仓库搜索没有返回内容".into());
+    }
+    Ok(stdout)
+}
+
+pub fn parse_plugin_search(text: &str) -> Result<GitHubPluginSearch, String> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| format!("GitHub 仓库搜索响应不是合法 JSON：{e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "GitHub 仓库搜索响应必须是 JSON 对象".to_string())?;
+    if let Some(message) = obj.get("message").and_then(Value::as_str)
+        && !obj.contains_key("items")
+    {
+        return Err(format!("GitHub 仓库搜索失败：{message}"));
+    }
+    let total_count = obj
+        .get("total_count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "GitHub 仓库搜索响应缺少 total_count".to_string())?;
+    let incomplete_results = obj
+        .get("incomplete_results")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let items = obj
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "GitHub 仓库搜索响应缺少 items 数组".to_string())?;
+    let mut repos = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let pos = idx + 1;
+        let full_name = item
+            .get("full_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("GitHub 搜索结果第 {pos} 项缺少 full_name"))?;
+        GitHubSource::parse(full_name)
+            .map_err(|e| format!("GitHub 搜索结果第 {pos} 项 full_name 无效：{e}"))?;
+        let html_url = item
+            .get("html_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("https://github.com/{full_name}"));
+        repos.push(GitHubRepoSummary {
+            full_name: full_name.to_string(),
+            description: item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            default_branch: item
+                .get("default_branch")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            stars: item.get("stargazers_count").and_then(Value::as_u64).unwrap_or(0),
+            updated_at: item
+                .get("updated_at")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            html_url,
+        });
+    }
+    Ok(GitHubPluginSearch {
+        total_count,
+        incomplete_results,
+        repos,
+    })
+}
+
+pub fn fetch_plugin_search(page: u32, per_page: u32) -> Result<GitHubPluginSearch, String> {
+    let text = fetch_plugin_search_raw(page, per_page)?;
+    parse_plugin_search(&text)
 }
 
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
@@ -692,6 +1133,110 @@ mod tests {
 
         assert!(parse_index("{}").is_err());
         assert!(parse_index(r#"{"plugins":[{"repo":"owner/repo"},{"repo":"owner/repo"}]}"#).is_err());
+    }
+
+    #[test]
+    fn parses_multi_plugin_collection_manifest() {
+        let collection = parse_collection(
+            r#"{
+              "schemaVersion": 1,
+              "plugins": [
+                {"path": "plugins/demo", "name": "演示", "description": "demo"},
+                {"path": "plugins/git/"}
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(collection.plugins.len(), 2);
+        assert_eq!(collection.plugins[0].path, "plugins/demo");
+        assert_eq!(collection.plugins[0].name.as_deref(), Some("演示"));
+        assert_eq!(collection.plugins[1].path, "plugins/git");
+        assert_eq!(collection.plugins[1].name, None);
+
+        assert!(parse_collection(r#"{"plugins":[]}"#).is_err());
+        assert!(parse_collection(r#"{"schemaVersion":2,"plugins":[{"path":"a"}]}"#).is_err());
+        assert!(parse_collection(r#"{"plugins":[{"path":"../escape"}]}"#).is_err());
+        assert!(
+            parse_collection(r#"{"plugins":[{"path":"a"},{"path":"a"}]}"#).is_err()
+        );
+        assert!(parse_collection(r#"{"plugins":[{"path":"/abs"}]}"#).unwrap_err().contains("path"));
+    }
+
+    #[test]
+    fn parses_extended_index_fields_and_rejects_bad_metadata() {
+        let index = r#"{
+          "schemaVersion": 1,
+          "plugins": [
+            {
+              "id": "demo.plugin",
+              "name": "演示",
+              "repo": "owner/repo",
+              "subdir": "plugins/demo",
+              "version": "1.2.0",
+              "icon": "sparkle",
+              "apiVersion": 1,
+              "minAppVersion": "0.1.0",
+              "tags": ["演示", "工具", "演示"]
+            }
+          ]
+        }"#;
+        let entries = parse_index(index).unwrap();
+        assert_eq!(entries[0].api_version, 1);
+        assert_eq!(entries[0].min_app_version.as_deref(), Some("0.1.0"));
+        assert_eq!(entries[0].tags, vec!["演示", "工具"]);
+
+        assert!(parse_index(r#"{"schemaVersion":2,"plugins":[]}"#).is_err());
+        assert!(
+            parse_index(r#"{"plugins":[{"id":"core.fake","repo":"owner/repo"}]}"#)
+                .unwrap_err()
+                .contains("core.")
+        );
+        assert!(
+            parse_index(r#"{"plugins":[{"id":"x","repo":"owner/repo","icon":"not-real"}]}"#)
+                .unwrap_err()
+                .contains("未知图标")
+        );
+        assert!(
+            parse_index(r#"{"plugins":[{"id":"x","repo":"owner/repo","tags":"bad"}]}"#)
+                .unwrap_err()
+                .contains("tags")
+        );
+    }
+
+    #[test]
+    fn parses_github_topic_search_results_and_errors() {
+        let fixture = r#"{
+          "total_count": 2,
+          "incomplete_results": false,
+          "items": [
+            {
+              "full_name": "alice/appdock-tools",
+              "description": "Tools",
+              "default_branch": "main",
+              "stargazers_count": 7,
+              "updated_at": "2026-12-22T00:00:00Z",
+              "html_url": "https://github.com/alice/appdock-tools"
+            },
+            {
+              "full_name": "bob/demo",
+              "description": null
+            }
+          ]
+        }"#;
+        let result = parse_plugin_search(fixture).unwrap();
+        assert_eq!(result.total_count, 2);
+        assert_eq!(result.repos.len(), 2);
+        assert_eq!(result.repos[0].full_name, "alice/appdock-tools");
+        assert_eq!(result.repos[0].stars, 7);
+        assert_eq!(result.repos[0].default_branch, "main");
+        assert_eq!(result.repos[1].description, "");
+        assert_eq!(result.repos[1].html_url, "https://github.com/bob/demo");
+
+        let rate_limited = r#"{"message":"API rate limit exceeded","documentation_url":"x"}"#;
+        let err = parse_plugin_search(rate_limited).unwrap_err();
+        assert!(err.contains("API rate limit exceeded"), "{err}");
+        assert!(parse_plugin_search(r#"{"total_count":0}"#).is_err());
+        assert!(parse_plugin_search(&r#"{"total_count":1,"items":[{"full_name":"bad name"}]}"#).is_err());
     }
 
     #[test]

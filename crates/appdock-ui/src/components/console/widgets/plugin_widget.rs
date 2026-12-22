@@ -1,7 +1,8 @@
 //! 插件组件通用渲染器：把插件返回的声明式 UI 树渲染为 AppDock 原生 Rune 组件。
 
 use appdock_core::plugins::{
-    PluginAlign, PluginLayout, PluginSurface, PluginTextSize, PluginTone, PluginUiNode,
+    PluginAlign, PluginLayout, PluginSelect, PluginSurface, PluginTextSize, PluginTone,
+    PluginUiNode,
 };
 use rune::tok::TextStyle;
 use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text};
@@ -335,7 +336,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                     .min_h(52.0)
                     .return_inserts_newline(true);
             } else {
-                field = field.single_line().h(34.0);
+                field = field.single_line().h(34.0).align_y(Align::Center);
             }
             if *grow {
                 field = field.grow(1.0).min_w(0.0);
@@ -435,6 +436,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             }
             if !*disabled && !ctx.pending {
                 let target = ctx.target.clone();
+                let checkbox_key = checkbox_key.clone();
                 let action = action.clone();
                 let args: Value = args.clone();
                 box_el = box_el
@@ -444,13 +446,261 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                     .press_on_return()
                     .cursor(Cursor::Pointer)
                     .hover_fill(overlay(0.06))
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        dispatch_action(s, &target, action.clone(), args.clone())
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| match &target {
+                        PluginTarget::Page { plugin_id, page_id } => s.plugin_page_checkbox_action(
+                            plugin_id,
+                            page_id,
+                            &checkbox_key,
+                            action.clone(),
+                            args.clone(),
+                        ),
+                        _ => dispatch_action(s, &target, action.clone(), args.clone()),
                     });
             } else {
                 box_el = box_el.opacity(0.45);
             }
             box_el
+        }
+        PluginUiNode::Select(select) => {
+            let PluginSelect {
+                key: select_key,
+                value,
+                placeholder,
+                action,
+                args,
+                options,
+                grow,
+                disabled,
+            } = select;
+            let select_id = format!("{key}::{}", select_key);
+            let is_open =
+                !*disabled && !ctx.pending && s.plugin_select_is_open(&select_id);
+            let selected = options.iter().find(|opt| opt.value == *value);
+            let mut trigger = el()
+                .key(format!("{key}-trigger"))
+                .role("combobox")
+                .label(format!(
+                    "{}：{}",
+                    placeholder,
+                    selected.map(|o| o.label.as_str()).unwrap_or(placeholder.as_str())
+                ))
+                .w_full()
+                .h(34.0)
+                .px(10.0)
+                .gap(6.0)
+                .items_center()
+                .radius(10.0)
+                .fill(if is_open { overlay(0.08) } else { overlay(0.05) })
+                .border(
+                    1.0,
+                    if is_open {
+                        accent.alpha(0.55)
+                    } else {
+                        overlay(0.10)
+                    },
+                )
+                .hover_fill(overlay(0.08));
+            if let Some(opt) = selected {
+                if let Some(ic) = &opt.icon {
+                    trigger = trigger.child(
+                        icon(plugin_icon(ic), 14.0).color(tone_color(opt.tone, accent)),
+                    );
+                }
+                trigger = trigger.child(
+                    text(opt.label.clone())
+                        .font(T_BTN)
+                        .color(foreground())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                );
+                if let Some(badge) = &opt.badge {
+                    let fg = tone_color(opt.tone, accent);
+                    let (bg, border) = tone_surface(opt.tone, accent);
+                    trigger = trigger.child(
+                        el().key(format!("{key}-selected-badge"))
+                            .h(21.0)
+                            .px(7.0)
+                            .radius(6.0)
+                            .fill(bg)
+                            .border(1.0, border)
+                            .center()
+                            .child(text(badge.clone()).font(T_BADGE).color(fg)),
+                    );
+                }
+            } else {
+                trigger = trigger.child(
+                    text(placeholder.clone())
+                        .font(T_BTN)
+                        .color(muted())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                );
+            }
+            trigger = trigger.child(
+                icon(&icons::CHEVRON_DOWN, 14.0).color(muted()),
+            );
+            if !*disabled && !ctx.pending {
+                let toggle_id = select_id.clone();
+                trigger = trigger
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.plugin_select_toggle(&toggle_id);
+                    });
+            } else {
+                trigger = trigger.opacity(0.45);
+            }
+
+            let mut wrapper = col()
+                .key(format!("{key}-select"))
+                .gap(0.0)
+                .min_w(0.0);
+            if *grow {
+                wrapper = wrapper.grow(1.0).min_w(0.0);
+            } else {
+                wrapper = wrapper.w_full();
+            }
+            wrapper = wrapper.child(trigger);
+
+            if is_open {
+                let mut menu = col()
+                    .key(format!("{key}-menu"))
+                    .pin(Some(0.0), Some(38.0), Some(0.0), None)
+                    .gap(2.0)
+                    .padding(4.0)
+                    .radius(10.0)
+                    .fill(crate::theme::modal_bg())
+                    .backdrop_blur(10.0)
+                    .border(1.0, overlay(0.14))
+                    .shadow(16.0, 36.0, black(if is_dark() { 0.55 } else { 0.20 }))
+                    .raise();
+                if options.is_empty() {
+                    menu = menu.child(
+                        row().key(format!("{key}-empty"))
+                            .w_full()
+                            .h(32.0)
+                            .px(8.0)
+                            .items_center()
+                            .child(text("没有可选项").font(T_SMALL).color(muted())),
+                    );
+                } else {
+                    for (index, opt) in options.iter().enumerate() {
+                        let is_selected = opt.value == *value;
+                        let mut option_el = el()
+                            .key(format!("{key}-option-{index}"))
+                            .role("option")
+                            .label(opt.label.clone())
+                            .w_full()
+                            .h(32.0)
+                            .px(8.0)
+                            .gap(6.0)
+                            .items_center()
+                            .radius(7.0)
+                            .hover_fill(overlay(0.08));
+                        if is_selected {
+                            option_el = option_el.fill(accent.alpha(0.12));
+                        }
+                        if !opt.disabled && !ctx.pending {
+                            let target = ctx.target.clone();
+                            let action = action.clone();
+                            let base_args = args.clone();
+                            let option = opt.clone();
+                            let close_id = select_id.clone();
+                            option_el = option_el
+                                .focusable(true)
+                                .press_on_return()
+                                .cursor(Cursor::Pointer)
+                                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.plugin_select_close(&close_id);
+                                    let mut merged = base_args
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    merged.insert(
+                                        "value".into(),
+                                        Value::String(option.value.clone()),
+                                    );
+                                    if let Some(Value::Object(extra)) = &option.args {
+                                        for (k, v) in extra {
+                                            merged.insert(k.clone(), v.clone());
+                                        }
+                                    }
+                                    dispatch_action(
+                                        s,
+                                        &target,
+                                        action.clone(),
+                                        Value::Object(merged),
+                                    );
+                                });
+                        } else {
+                            option_el = option_el.opacity(0.45);
+                        }
+                        if let Some(ic) = &opt.icon {
+                            option_el = option_el.child(
+                                icon(plugin_icon(ic), 14.0)
+                                    .color(tone_color(opt.tone, accent)),
+                            );
+                        }
+                        let label_color = if is_selected {
+                            accent_ink(accent)
+                        } else if opt.disabled {
+                            muted()
+                        } else {
+                            foreground()
+                        };
+                        option_el = option_el.child(
+                            text(opt.label.clone())
+                                .font(T_BTN)
+                                .color(label_color)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        );
+                        if let Some(badge) = &opt.badge {
+                            let fg = tone_color(opt.tone, accent);
+                            let (bg, border) = tone_surface(opt.tone, accent);
+                            option_el = option_el.child(
+                                el().key(format!("{key}-option-{index}-badge"))
+                                    .h(21.0)
+                                    .px(7.0)
+                                    .radius(6.0)
+                                    .fill(bg)
+                                    .border(1.0, border)
+                                    .center()
+                                    .child(text(badge.clone()).font(T_BADGE).color(fg)),
+                            );
+                        }
+                        if is_selected {
+                            option_el = option_el.child(
+                                icon(&icons::CHECK, 13.0).color(accent_ink(accent)),
+                            );
+                        }
+                        menu = menu.child(option_el);
+                    }
+                }
+                wrapper = wrapper.child(menu);
+            }
+            wrapper
+        }
+        PluginUiNode::Dialog(dialog) => {
+            let layout = PluginLayout {
+                gap: 10.0,
+                align: PluginAlign::Stretch,
+                justify: PluginAlign::Start,
+                wrap: false,
+                grow: false,
+                width: None,
+                height: None,
+                pad_x: None,
+                pad_y: None,
+                scroll: false,
+                surface: PluginSurface::Panel,
+                children: dialog.children.clone(),
+            };
+            render_layout(s, ctx, false, &layout, path, depth + 1)
         }
         PluginUiNode::Button {
             key: _,
@@ -663,11 +913,22 @@ pub(crate) fn render_tree(
     pending: bool,
     ui: &PluginUiNode,
 ) -> El {
+    render_tree_at(s, target, pending, ui, "root")
+}
+
+/// 同 `render_tree`，但使用指定的根路径前缀，避免页面主体与顶栏工具栏节点 key 冲突。
+pub(crate) fn render_tree_at(
+    s: &AppState,
+    target: &PluginTarget,
+    pending: bool,
+    ui: &PluginUiNode,
+    root_path: &str,
+) -> El {
     let ctx = RenderCtx {
         target: target.clone(),
         pending,
     };
-    render_node(s, &ctx, ui, "root", 0)
+    render_node(s, &ctx, ui, root_path, 0)
 }
 
 pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> El {
@@ -719,7 +980,7 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
         .h_full()
         .min_h(0.0)
         .gap(6.0);
-    if let Some(action) = &render.pending_action {
+    if render.pending_action.is_some() {
         root = root.child(
             row()
                 .key(format!("plugin-widget-{item_id}-pending"))
@@ -733,7 +994,7 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
                 .border(1.0, plugin_accent().alpha(0.24))
                 .child(icon(&icons::REFRESH, 12.0).color(accent_ink(plugin_accent())))
                 .child(
-                    text(format!("正在执行 {action}…"))
+                    text("正在处理操作…")
                         .font(T_MICRO)
                         .color(accent_ink(plugin_accent()))
                         .truncate(),

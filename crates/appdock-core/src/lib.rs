@@ -9,6 +9,7 @@ pub mod github;
 pub mod plugins;
 pub mod running;
 pub mod scan;
+pub mod scan_cache;
 pub mod wallpaper;
 pub mod winget;
 
@@ -16,5 +17,8 @@ pub use data::{
     AppItem, AppSource, CATEGORIES, Category, IconImage, Launch, Palette, Pattern, category_color,
     category_label, fmt_mb, format_size_mb,
 };
-pub use dock::{Dock, PAGE_SIZE, Scope, Toast, ToastIcon, ToastKind, UpdatedEntry};
+pub use dock::{
+    Dock, MAX_VISIBLE_TOASTS, PAGE_SIZE, Scope, Toast, ToastIcon, ToastKind, UninstallOutcome,
+    UninstallRecord, UpdatedEntry,
+};
 pub use winget::UpdateInfo;

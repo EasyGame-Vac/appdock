@@ -2,7 +2,6 @@
 //! 点击列表项直接打开该软件的独立详情页。
 
 use appdock_core::{AppItem, PAGE_SIZE, Scope, category_label};
-use rune::tok::TextStyle;
 use rune::{Align, Color, Cursor, El, Icon, LoopSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
@@ -23,84 +22,6 @@ pub fn library(s: &AppState) -> El {
     let dock = &s.dock;
     let matched = dock.visible_total();
     let visible = dock.visible_items();
-
-    let accent = crate::theme::accent();
-    let scanning = dock.scanning;
-    let scan_btn = el()
-        .key("scan-btn")
-        .role("button")
-        .label(if scanning { "扫描中" } else { "扫描软件" })
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(36.0)
-        .px(12.0)
-        .radius(9.0)
-        .gap(6.0)
-        .center()
-        .fill(if scanning {
-            accent.alpha(0.10)
-        } else {
-            accent
-        })
-        .border(
-            1.0,
-            if scanning {
-                accent.alpha(0.30)
-            } else {
-                accent
-            },
-        )
-        .hover_brightness(if scanning { 1.0 } else { 1.06 })
-        .press_scale(0.98)
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            tx.instant();
-            s.dock.scan();
-        })
-        .child(
-            {
-                let ic = icon(&icons::REFRESH, 14.0).color(if scanning {
-                    accent_ink(accent)
-                } else {
-                    Color::WHITE
-                });
-                if scanning {
-                    ic.looping(LoopSpec::rotation(0.9).essential(true))
-                } else {
-                    ic
-                }
-            },
-        )
-        .child(
-            text(if scanning { "扫描中…" } else { "扫描软件" })
-                .font(T_BTN)
-                .color(if scanning {
-                    accent_ink(accent)
-                } else {
-                    Color::WHITE
-                }),
-        );
-
-    let header = row()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .gap(16.0)
-        .child(
-            col()
-                .gap(3.0)
-                .child(
-                    text(dock.library_title())
-                        .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
-                        .color(foreground()),
-                )
-                .child(
-                    text(dock.library_sub(matched))
-                        .font(T_SECTION_SUB)
-                        .color(muted()),
-                ),
-        )
-        .child(scan_btn);
 
     let list = if visible.is_empty() {
         empty_state(s)
@@ -195,7 +116,6 @@ pub fn library(s: &AppState) -> El {
         .key("library")
         .w_full()
         .gap(14.0)
-        .child(header)
         .child(list);
     if let Some(p) = pager {
         root = root.child(p);

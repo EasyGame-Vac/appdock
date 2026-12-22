@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 appdock-procs.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"
 

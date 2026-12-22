@@ -9,11 +9,14 @@ use crate::theme::*;
 pub fn uninstall_backdrop() -> El {
     el().key("modal-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.68))
         .transition(overlay_fade())
 }
 
-pub fn uninstall_modal(s: &AppState) -> El {
+pub fn uninstall_modal(s: &AppState, viewport: Viewport) -> El {
+    let dialog_w = viewport.fit_width(420.0);
+    let dialog_h = viewport.fit_height(430.0);
     let dock = &s.dock;
     let Some(app) = dock.modal_app.as_deref().and_then(|id| dock.app(id)) else {
         return el().size(0.0, 0.0);
@@ -65,7 +68,8 @@ pub fn uninstall_modal(s: &AppState) -> El {
         .key("uninstall-dialog")
         .role("dialog")
         .labelled_by("modal-title")
-        .w(420.0)
+        .w(dialog_w)
+        .max_h(dialog_h)
         .padding(24.0)
         .gap(12.0)
         .items_center()

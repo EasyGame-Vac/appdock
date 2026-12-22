@@ -1,19 +1,29 @@
-//! 插件市场 / GitHub 安装状态：官方索引发现、直接输入 GitHub 仓库、
-//! 拉取 plugin.json 预览、确认安装/更新与检查更新。
+//! 插件市场 / GitHub 发现状态：
+//! 官方索引发现（带本地缓存/搜索/兼容性）、GitHub topic 探索、多插件仓库选择与安装预览。
 
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use appdock_core::github::{self, GitHubSource, IndexEntry};
-use appdock_core::plugins::PluginManifest;
-use appdock_core::{ToastIcon, ToastKind};
+use appdock_core::github::{
+    self, DiscoveredPlugin, GitHubPluginSearch, GitHubRepoSummary, GitHubSource, IndexEntry,
+    RepoDiscovery,
+};
+use appdock_core::plugins::{PLUGIN_API_VERSION, PluginManifest};
 use rune::{TextEdit, Waker};
+use serde_json::Value;
 
 use crate::plugins::PluginState;
+
+const INDEX_CACHE_TTL_SECS: f64 = 6.0 * 3600.0;
+const EXPLORE_CACHE_TTL_SECS: f64 = 30.0 * 60.0;
+pub const EXPLORE_PAGE_SIZE: u32 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarketTab {
     Discover,
+    Explore,
     GitHub,
 }
 
@@ -24,12 +34,33 @@ pub struct InstallPreview {
     pub update_of: Option<String>,
 }
 
+/// 多插件仓库发现结果视图（根目录 `appdock-plugins.json` 或根 `plugin.json`）。
+#[derive(Clone, Debug)]
+pub struct RepoDiscoveryView {
+    pub plugins: Vec<DiscoveredPlugin>,
+    pub errors: Vec<String>,
+}
+
+/// GitHub 探索列表中某个仓库的展开状态。
+#[derive(Clone, Debug)]
+pub enum RepoPluginsState {
+    Loading,
+    Ready {
+        plugins: Vec<DiscoveredPlugin>,
+        errors: Vec<String>,
+    },
+    Error(String),
+}
+
 pub enum MarketEffect {
-    Toast(ToastKind, ToastIcon, String),
     /// 插件安装失败（error 为完整原始错误）。
     InstallFailed { error: String },
     /// 检查插件更新失败。
     UpdateCheckFailed { plugin_id: String, error: String },
+    /// 检查插件更新发现可安装的新版本。
+    UpdateAvailable { plugin_id: String, version: String },
+    /// 检查插件更新确认已是最新版本。
+    UpdateUpToDate { plugin_id: String, version: String },
     Installed {
         source: GitHubSource,
         manifest: PluginManifest,
@@ -37,7 +68,11 @@ pub enum MarketEffect {
 }
 
 enum MarketMsg {
-    Index(Result<Vec<IndexEntry>, String>),
+    Index(Result<(Vec<IndexEntry>, String), String>),
+    RepoDiscovery {
+        token: u64,
+        result: Result<RepoDiscovery, String>,
+    },
     Preview {
         token: u64,
         result: Result<(GitHubSource, PluginManifest), String>,
@@ -52,6 +87,113 @@ enum MarketMsg {
         current_version: String,
         result: Result<PluginManifest, String>,
     },
+    Explore {
+        page: u32,
+        append: bool,
+        result: Result<(GitHubPluginSearch, String), String>,
+    },
+    ExploreRepo {
+        full_name: String,
+        result: Result<RepoDiscovery, String>,
+    },
+}
+
+fn now_secs() -> f64 {
+    crate::activity::now_secs()
+}
+
+fn index_cache_path() -> PathBuf {
+    crate::config_dir().join("plugin-index-cache.json")
+}
+
+fn explore_cache_path() -> PathBuf {
+    crate::config_dir().join("plugin-explore-cache.json")
+}
+
+fn read_optional_cache(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("无法读取缓存 {}：{e}", path.display())),
+    }
+}
+
+fn write_cache(path: &Path, value: &Value) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("无法创建缓存目录 {}：{e}", dir.display()))?;
+    }
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("无法序列化缓存：{e}"))?;
+    std::fs::write(path, text).map_err(|e| format!("无法写入缓存 {}：{e}", path.display()))
+}
+
+fn load_index_cache() -> Result<Option<(Vec<IndexEntry>, f64)>, String> {
+    let Some(text) = read_optional_cache(&index_cache_path())? else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("插件索引缓存不是合法 JSON：{e}"))?;
+    let url = value.get("url").and_then(Value::as_str).unwrap_or("");
+    if url != github::index_url() {
+        return Ok(None);
+    }
+    let fetched_at = value
+        .get("fetched_at")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let raw = value
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "插件索引缓存缺少 text".to_string())?;
+    let entries = github::parse_index(raw)
+        .map_err(|e| format!("插件索引缓存内容无效：{e}"))?;
+    Ok(Some((entries, fetched_at)))
+}
+
+fn save_index_cache(raw: &str) -> Result<(), String> {
+    write_cache(
+        &index_cache_path(),
+        &serde_json::json!({
+            "url": github::index_url(),
+            "fetched_at": now_secs(),
+            "text": raw,
+        }),
+    )
+}
+
+fn load_explore_cache() -> Result<Option<(GitHubPluginSearch, f64)>, String> {
+    let Some(text) = read_optional_cache(&explore_cache_path())? else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("GitHub 探索缓存不是合法 JSON：{e}"))?;
+    let topic = value.get("topic").and_then(Value::as_str).unwrap_or("");
+    if topic != github::PLUGIN_SEARCH_TOPIC {
+        return Ok(None);
+    }
+    let fetched_at = value
+        .get("fetched_at")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let raw = value
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "GitHub 探索缓存缺少 text".to_string())?;
+    let search = github::parse_plugin_search(raw)
+        .map_err(|e| format!("GitHub 探索缓存内容无效：{e}"))?;
+    Ok(Some((search, fetched_at)))
+}
+
+fn save_explore_cache(raw: &str) -> Result<(), String> {
+    write_cache(
+        &explore_cache_path(),
+        &serde_json::json!({
+            "topic": github::PLUGIN_SEARCH_TOPIC,
+            "fetched_at": now_secs(),
+            "text": raw,
+        }),
+    )
 }
 
 pub struct PluginMarketState {
@@ -61,6 +203,20 @@ pub struct PluginMarketState {
     pub index_loaded: bool,
     pub index_loading: bool,
     pub index_error: Option<String>,
+    pub index_query: TextEdit,
+    pub index_tag: Option<String>,
+    pub index_cache_time: Option<f64>,
+    pub index_cache_error: Option<String>,
+    pub explore_repos: Vec<GitHubRepoSummary>,
+    pub explore_total_count: u64,
+    pub explore_page: u32,
+    pub explore_loaded: bool,
+    pub explore_loading: bool,
+    pub explore_error: Option<String>,
+    pub explore_cache_time: Option<f64>,
+    pub explore_cache_error: Option<String>,
+    pub explore_expanded: HashMap<String, RepoPluginsState>,
+    pub repo_discovery: Option<RepoDiscoveryView>,
     pub repo_input: TextEdit,
     pub preview: Option<InstallPreview>,
     pub preview_loading: bool,
@@ -91,6 +247,20 @@ impl PluginMarketState {
             index_loaded: false,
             index_loading: false,
             index_error: None,
+            index_query: TextEdit::default(),
+            index_tag: None,
+            index_cache_time: None,
+            index_cache_error: None,
+            explore_repos: Vec::new(),
+            explore_total_count: 0,
+            explore_page: 0,
+            explore_loaded: false,
+            explore_loading: false,
+            explore_error: None,
+            explore_cache_time: None,
+            explore_cache_error: None,
+            explore_expanded: HashMap::new(),
+            repo_discovery: None,
             repo_input: TextEdit::default(),
             preview: None,
             preview_loading: false,
@@ -118,15 +288,41 @@ impl PluginMarketState {
         github::version_newer(latest, current)
     }
 
+    /// 索引条目的宿主兼容性：不兼容返回明确原因。
+    pub fn entry_incompatible_reason(entry: &IndexEntry) -> Option<String> {
+        if entry.api_version != PLUGIN_API_VERSION {
+            return Some(format!(
+                "需要 apiVersion {}，当前 AppDock 支持 {}",
+                entry.api_version, PLUGIN_API_VERSION
+            ));
+        }
+        if let Some(min) = &entry.min_app_version
+            && github::version_newer(min, crate::update::CURRENT_VERSION)
+        {
+            return Some(format!(
+                "需要 AppDock >= v{min}，当前 v{}",
+                crate::update::CURRENT_VERSION
+            ));
+        }
+        None
+    }
+
     pub fn open_dialog(&mut self, tab: MarketTab) {
         self.open = true;
-        self.tab = tab;
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
         self.install_error = None;
-        if tab == MarketTab::Discover && !self.index_loaded && !self.index_loading {
-            self.refresh_index();
+        self.repo_discovery = None;
+        self.switch_tab(tab);
+    }
+
+    pub fn switch_tab(&mut self, tab: MarketTab) {
+        self.tab = tab;
+        match tab {
+            MarketTab::Discover => self.ensure_index_loaded(),
+            MarketTab::Explore => self.ensure_explore_loaded(),
+            MarketTab::GitHub => {}
         }
     }
 
@@ -136,6 +332,31 @@ impl PluginMarketState {
         self.preview_loading = false;
         self.preview_error = None;
         self.install_error = None;
+        self.repo_discovery = None;
+    }
+
+    fn ensure_index_loaded(&mut self) {
+        if self.index_loading || self.index_loaded {
+            return;
+        }
+        let now = now_secs();
+        let mut fresh = false;
+        match load_index_cache() {
+            Ok(Some((entries, fetched_at))) => {
+                self.index_entries = entries;
+                self.index_loaded = true;
+                self.index_cache_time = Some(fetched_at);
+                let age = now - fetched_at;
+                if age >= 0.0 && age < INDEX_CACHE_TTL_SECS {
+                    fresh = true;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.index_cache_error = Some(e),
+        }
+        if !fresh {
+            self.refresh_index();
+        }
     }
 
     pub fn refresh_index(&mut self) {
@@ -147,8 +368,108 @@ impl PluginMarketState {
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         thread::spawn(move || {
-            let result = github::fetch_index();
+            let result = github::fetch_index_raw()
+                .and_then(|raw| github::parse_index(&raw).map(|entries| (entries, raw)));
             let _ = tx.send(MarketMsg::Index(result));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn ensure_explore_loaded(&mut self) {
+        if self.explore_loaded || self.explore_loading {
+            return;
+        }
+        let now = now_secs();
+        let mut fresh = false;
+        match load_explore_cache() {
+            Ok(Some((search, fetched_at))) => {
+                self.explore_repos = search.repos;
+                self.explore_total_count = search.total_count;
+                self.explore_page = 1;
+                self.explore_loaded = true;
+                self.explore_cache_time = Some(fetched_at);
+                let age = now - fetched_at;
+                if age >= 0.0 && age < EXPLORE_CACHE_TTL_SECS {
+                    fresh = true;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.explore_cache_error = Some(e),
+        }
+        if !fresh {
+            self.refresh_explore();
+        }
+    }
+
+    pub fn refresh_explore(&mut self) {
+        self.start_explore_page(1, false);
+    }
+
+    pub fn load_more_explore(&mut self) {
+        if self.explore_loading {
+            return;
+        }
+        self.start_explore_page(self.explore_page.max(1) + 1, true);
+    }
+
+    fn start_explore_page(&mut self, page: u32, append: bool) {
+        if self.explore_loading {
+            return;
+        }
+        self.explore_loading = true;
+        self.explore_error = None;
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = github::fetch_plugin_search_raw(page, EXPLORE_PAGE_SIZE)
+                .and_then(|raw| {
+                    github::parse_plugin_search(&raw).map(|search| (search, raw))
+                });
+            let _ = tx.send(MarketMsg::Explore {
+                page,
+                append,
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    pub fn can_load_more_explore(&self) -> bool {
+        self.explore_loaded
+            && !self.explore_loading
+            && (self.explore_repos.len() as u64) < self.explore_total_count
+    }
+
+    pub fn load_explore_repo(&mut self, full_name: &str) {
+        if matches!(
+            self.explore_expanded.get(full_name),
+            Some(RepoPluginsState::Loading)
+        ) {
+            return;
+        }
+        let source = match GitHubSource::parse(full_name) {
+            Ok(source) => source,
+            Err(e) => {
+                self.explore_expanded
+                    .insert(full_name.to_string(), RepoPluginsState::Error(e));
+                return;
+            }
+        };
+        self.explore_expanded
+            .insert(full_name.to_string(), RepoPluginsState::Loading);
+        let key = full_name.to_string();
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = github::discover_repo_plugins(&source);
+            let _ = tx.send(MarketMsg::ExploreRepo {
+                full_name: key,
+                result,
+            });
             if let Some(wake) = wake {
                 wake();
             }
@@ -158,19 +479,42 @@ impl PluginMarketState {
     pub fn fetch_repo_input(&mut self) {
         let text = self.repo_input.text.trim().to_string();
         match GitHubSource::parse(&text) {
-            Ok(source) => self.start_preview(source, None),
+            Ok(source) => self.start_repo_discovery(source),
             Err(e) => {
                 self.preview = None;
+                self.repo_discovery = None;
                 self.preview_loading = false;
                 self.preview_error = Some(e);
             }
         }
     }
 
+    /// 读取指定 GitHub 仓库的插件集合（`appdock-plugins.json`）或兼容单插件根 `plugin.json`。
+    pub fn start_repo_discovery(&mut self, source: GitHubSource) {
+        self.tab = MarketTab::GitHub;
+        self.preview = None;
+        self.repo_discovery = None;
+        self.preview_error = None;
+        self.install_error = None;
+        self.preview_loading = true;
+        self.preview_token = self.preview_token.saturating_add(1);
+        let token = self.preview_token;
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = github::discover_repo_plugins(&source);
+            let _ = tx.send(MarketMsg::RepoDiscovery { token, result });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
     pub fn start_preview(&mut self, source: GitHubSource, expected_id: Option<String>) {
         // 允许新预览覆盖旧请求：token 自增后，旧请求即使晚到也会被 `poll_messages` 丢弃。
         // 预览与确认安装统一展示在「GitHub 仓库」页，从发现页点击安装也会自动切过去。
         self.tab = MarketTab::GitHub;
+        self.repo_discovery = None;
         self.preview = None;
         self.preview_error = None;
         self.install_error = None;
@@ -199,10 +543,26 @@ impl PluginMarketState {
         });
     }
 
-    /// 输入框内容变化时作废正在进行的预览请求与旧预览结果。
+    /// 直接展示已发现并校验过的插件（多插件仓库选择或 GitHub 探索展开结果）。
+    pub fn preview_plugin(&mut self, source: GitHubSource, manifest: PluginManifest) {
+        self.tab = MarketTab::GitHub;
+        self.preview_token = self.preview_token.saturating_add(1);
+        self.preview_loading = false;
+        self.preview_error = None;
+        self.install_error = None;
+        self.repo_discovery = None;
+        self.preview = Some(InstallPreview {
+            source,
+            manifest,
+            update_of: None,
+        });
+    }
+
+    /// 输入框内容变化时作废正在进行的预览/发现请求与旧预览结果。
     pub fn invalidate_preview(&mut self) {
         self.preview_token = self.preview_token.saturating_add(1);
         self.preview = None;
+        self.repo_discovery = None;
         self.preview_loading = false;
         self.preview_error = None;
         self.install_error = None;
@@ -271,13 +631,51 @@ impl PluginMarketState {
                     self.index_loading = false;
                     self.index_loaded = true;
                     match result {
-                        Ok(entries) => {
+                        Ok((entries, raw)) => {
                             self.index_entries = entries;
                             self.index_error = None;
+                            self.index_cache_time = Some(now_secs());
+                            match save_index_cache(&raw) {
+                                Ok(()) => self.index_cache_error = None,
+                                Err(e) => self.index_cache_error = Some(e),
+                            }
                         }
                         Err(e) => {
-                            self.index_entries.clear();
+                            // 保留已有缓存列表，刷新失败通过顶部错误条提示。
                             self.index_error = Some(e);
+                        }
+                    }
+                }
+                Ok(MarketMsg::RepoDiscovery { token, result }) => {
+                    if token != self.preview_token {
+                        continue;
+                    }
+                    changed = true;
+                    self.preview_loading = false;
+                    match result {
+                        Ok(mut discovery) => {
+                            if discovery.errors.is_empty() && discovery.plugins.len() == 1 {
+                                let plugin = discovery.plugins.remove(0);
+                                self.repo_discovery = None;
+                                self.preview = Some(InstallPreview {
+                                    source: plugin.source,
+                                    manifest: plugin.manifest,
+                                    update_of: None,
+                                });
+                                self.preview_error = None;
+                            } else {
+                                self.preview = None;
+                                self.preview_error = None;
+                                self.repo_discovery = Some(RepoDiscoveryView {
+                                    plugins: discovery.plugins,
+                                    errors: discovery.errors,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            self.preview = None;
+                            self.repo_discovery = None;
+                            self.preview_error = Some(e);
                         }
                     }
                 }
@@ -310,6 +708,7 @@ impl PluginMarketState {
                             self.install_error = None;
                             self.open = false;
                             self.preview = None;
+                            self.repo_discovery = None;
                             effects.push(MarketEffect::Installed { source, manifest });
                         }
                         Err(e) => {
@@ -330,40 +729,36 @@ impl PluginMarketState {
                     }
                     match result {
                         Ok(manifest) if manifest.id != plugin_id => {
-                            effects.push(MarketEffect::Toast(
-                                ToastKind::Warn,
-                                ToastIcon::Info,
-                                format!(
-                                    "检查更新失败：仓库中的插件 id 为 {}，与已安装插件 {plugin_id} 不一致",
+                            effects.push(MarketEffect::UpdateCheckFailed {
+                                plugin_id,
+                                error: format!(
+                                    "仓库中的插件 id 为 {}，与已安装插件不一致",
                                     manifest.id
                                 ),
-                            ));
+                            });
                         }
                         Ok(manifest) => {
                             if github::version_newer(&manifest.version, &current_version) {
+                                let version = manifest.version.clone();
                                 self.open = true;
                                 self.tab = MarketTab::GitHub;
+                                self.repo_discovery = None;
                                 self.preview = Some(InstallPreview {
                                     source,
-                                    manifest: manifest.clone(),
-                                    update_of: Some(plugin_id),
+                                    manifest,
+                                    update_of: Some(plugin_id.clone()),
                                 });
                                 self.preview_error = None;
                                 self.install_error = None;
-                                effects.push(MarketEffect::Toast(
-                                    ToastKind::Info,
-                                    ToastIcon::Download,
-                                    format!(
-                                        "发现新版本：{} v{}",
-                                        manifest.name, manifest.version
-                                    ),
-                                ));
+                                effects.push(MarketEffect::UpdateAvailable {
+                                    plugin_id,
+                                    version,
+                                });
                             } else {
-                                effects.push(MarketEffect::Toast(
-                                    ToastKind::Info,
-                                    ToastIcon::Check,
-                                    format!("已是最新版本 v{current_version}"),
-                                ));
+                                effects.push(MarketEffect::UpdateUpToDate {
+                                    plugin_id,
+                                    version: current_version,
+                                });
                             }
                         }
                         Err(e) => effects.push(MarketEffect::UpdateCheckFailed {
@@ -371,6 +766,56 @@ impl PluginMarketState {
                             error: e,
                         }),
                     }
+                }
+                Ok(MarketMsg::Explore {
+                    page,
+                    append,
+                    result,
+                }) => {
+                    changed = true;
+                    self.explore_loading = false;
+                    self.explore_loaded = true;
+                    match result {
+                        Ok((search, raw)) => {
+                            if append {
+                                let mut seen: HashSet<String> = self
+                                    .explore_repos
+                                    .iter()
+                                    .map(|repo| repo.full_name.clone())
+                                    .collect();
+                                for repo in search.repos {
+                                    if seen.insert(repo.full_name.clone()) {
+                                        self.explore_repos.push(repo);
+                                    }
+                                }
+                            } else {
+                                self.explore_repos = search.repos;
+                                self.explore_page = page.max(1);
+                                self.explore_cache_time = Some(now_secs());
+                                match save_explore_cache(&raw) {
+                                    Ok(()) => self.explore_cache_error = None,
+                                    Err(e) => self.explore_cache_error = Some(e),
+                                }
+                            }
+                            self.explore_total_count = search.total_count;
+                            self.explore_error = None;
+                        }
+                        Err(e) => {
+                            // 保留已有列表，错误在 Explore 顶部显示。
+                            self.explore_error = Some(e);
+                        }
+                    }
+                }
+                Ok(MarketMsg::ExploreRepo { full_name, result }) => {
+                    changed = true;
+                    let state = match result {
+                        Ok(discovery) => RepoPluginsState::Ready {
+                            plugins: discovery.plugins,
+                            errors: discovery.errors,
+                        },
+                        Err(e) => RepoPluginsState::Error(e),
+                    };
+                    self.explore_expanded.insert(full_name, state);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
@@ -383,15 +828,98 @@ impl PluginMarketState {
     pub fn prime_index_blocking(&mut self) {
         self.index_loading = false;
         self.index_loaded = true;
-        match github::fetch_index() {
-            Ok(entries) => {
+        match github::fetch_index_raw()
+            .and_then(|raw| github::parse_index(&raw).map(|entries| (entries, raw)))
+        {
+            Ok((entries, raw)) => {
                 self.index_entries = entries;
                 self.index_error = None;
+                self.index_cache_time = Some(now_secs());
+                match save_index_cache(&raw) {
+                    Ok(()) => self.index_cache_error = None,
+                    Err(e) => self.index_cache_error = Some(e),
+                }
             }
-            Err(e) => {
-                self.index_entries.clear();
-                self.index_error = Some(e);
-            }
+            Err(e) => self.index_error = Some(e),
         }
+    }
+
+    /// 无头场景 / 诊断用：同步发现指定 GitHub 仓库中的插件（支持多插件集合清单）。
+    pub fn prime_repo_blocking(&mut self, source: GitHubSource) {
+        self.tab = MarketTab::GitHub;
+        self.preview_loading = false;
+        self.preview = None;
+        self.repo_discovery = None;
+        self.preview_error = None;
+        match github::discover_repo_plugins(&source) {
+            Ok(mut discovery) => {
+                if discovery.errors.is_empty() && discovery.plugins.len() == 1 {
+                    let plugin = discovery.plugins.remove(0);
+                    self.preview = Some(InstallPreview {
+                        source: plugin.source,
+                        manifest: plugin.manifest,
+                        update_of: None,
+                    });
+                } else {
+                    self.repo_discovery = Some(RepoDiscoveryView {
+                        plugins: discovery.plugins,
+                        errors: discovery.errors,
+                    });
+                }
+            }
+            Err(e) => self.preview_error = Some(e),
+        }
+    }
+
+    /// 无头场景 / 诊断用：同步搜索 GitHub topic 插件仓库。
+    pub fn prime_explore_blocking(&mut self) {
+        self.explore_loading = false;
+        self.explore_loaded = true;
+        match github::fetch_plugin_search_raw(1, EXPLORE_PAGE_SIZE).and_then(|raw| {
+            github::parse_plugin_search(&raw).map(|search| (search, raw))
+        }) {
+            Ok((search, raw)) => {
+                self.explore_repos = search.repos;
+                self.explore_total_count = search.total_count;
+                self.explore_page = 1;
+                self.explore_error = None;
+                self.explore_cache_time = Some(now_secs());
+                match save_explore_cache(&raw) {
+                    Ok(()) => self.explore_cache_error = None,
+                    Err(e) => self.explore_cache_error = Some(e),
+                }
+            }
+            Err(e) => self.explore_error = Some(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index_entry(api_version: u32, min_app_version: Option<&str>) -> IndexEntry {
+        IndexEntry {
+            id: "demo.test".into(),
+            name: "Demo".into(),
+            description: String::new(),
+            author: String::new(),
+            source: GitHubSource::parse("owner/repo").unwrap(),
+            version: Some("1.0.0".into()),
+            icon: None,
+            api_version,
+            min_app_version: min_app_version.map(str::to_string),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn reports_incompatible_api_or_min_app_version() {
+        assert!(PluginMarketState::entry_incompatible_reason(&index_entry(1, None)).is_none());
+        let api = PluginMarketState::entry_incompatible_reason(&index_entry(2, None)).unwrap();
+        assert!(api.contains("apiVersion 2"), "{api}");
+        let old = PluginMarketState::entry_incompatible_reason(&index_entry(1, Some("99.0.0"))).unwrap();
+        assert!(old.contains("99.0.0"), "{old}");
+        assert!(PluginMarketState::entry_incompatible_reason(&index_entry(1, Some("0.0.1"))).is_none());
     }
 }

@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use appdock_core::{ToastIcon, ToastKind};
 use rune::tok::TextStyle;
 use rune::{
     Align, Color, Cursor, Drag, El, Icon, Phase, Tx, col, el, icon, row, text,
@@ -20,23 +19,97 @@ fn accent_color() -> Color {
 }
 const CAPTION_H: f32 = 22.0;
 
-fn edit_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
-    move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
-        Phase::Down => s.console_begin_drag(item_id, d.window_point(), true),
-        Phase::Move => s.console_update_drag(d.window_point()),
-        Phase::Up => s.console_end_drag(d.cancelled()),
+/// 桌面 App 图标的标准边长；文件夹内图标复用同一尺寸，保持内外一致。
+fn app_icon_side(w_px: f32, h_px: f32) -> f32 {
+    (h_px - CAPTION_H - 12.0)
+        .clamp(34.0, 340.0)
+        .min((w_px - 12.0).max(34.0))
+}
+
+const DIRECT_DRAG_SLOP: f32 = 6.0;
+const TOUCH_DRAG_SLOP: f32 = 8.0;
+
+fn drag_distance_exceeded(dx: f32, dy: f32, touch: bool) -> bool {
+    if touch {
+        dx.hypot(dy) > TOUCH_DRAG_SLOP
+    } else {
+        dx.abs() > DIRECT_DRAG_SLOP || dy.abs() > DIRECT_DRAG_SLOP
     }
 }
 
-fn long_press_edit_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
+/// 桌面项直接拖拽：按下并移动超过 ~6px 才进入拖拽；未超过阈值时事件留给单击 / 长按。
+/// `click_slop(DIRECT_DRAG_SLOP)` 让 Rune 在超过阈值后自动抑制 on_press 并取消长按。
+fn item_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
     move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
         Phase::Down => {
-            // 先只进入拖拽状态，手势结束后由 console_end_drag 切到编辑态，避免重建元素打断长按拖动。
-            s.console_begin_drag(item_id, d.window_point(), true);
+            d.set_data_xy(d.window_point());
         }
-        Phase::Move => s.console_update_drag(d.window_point()),
-        Phase::Up => s.console_end_drag(d.cancelled()),
+        Phase::Move => {
+            let active = s
+                .console
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.active && drag.item_id == item_id);
+            if active {
+                s.console_update_drag(d.window_point());
+                return;
+            }
+            if !drag_distance_exceeded(d.dx, d.dy, d.touch()) {
+                return;
+            }
+            let pointer = d.window_point();
+            let stored = d.data_xy();
+            let press = if stored[0] == 0.0 && stored[1] == 0.0 {
+                [pointer[0] - d.dx, pointer[1] - d.dy]
+            } else {
+                stored
+            };
+            s.console_begin_drag(item_id, press, true);
+            if s
+                .console
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.active && drag.item_id == item_id)
+            {
+                s.console_update_drag(pointer);
+            }
+        }
+        Phase::Up => {
+            if s
+                .console
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.item_id == item_id)
+            {
+                s.console_end_drag(d.cancelled());
+            }
+        }
     }
+}
+
+/// 小组件整卡可拖：内部按钮/列表行有自己的 on_press，单层父级 on_drag 接不到从这些子控件开始的拖拽。
+/// 用横 / 纵两个正交 claim 层在超过阈值后接管按压；未超过阈值时仍由子控件正常点击，
+/// 文本输入 / 可选中文本 / 自带 on_drag 的子控件保持各自手势。
+fn widget_drag_claims(item_id: u64, content: El) -> El {
+    el().key(format!("desk-drag-claim-v-{item_id}"))
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .drag_threshold(DIRECT_DRAG_SLOP)
+        .claims_drag_axis(false)
+        .on_drag(item_drag_handler(item_id))
+        .child(
+            el().key(format!("desk-drag-claim-h-{item_id}"))
+                .w_full()
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .drag_threshold(DIRECT_DRAG_SLOP)
+                .claims_drag_axis(true)
+                .on_drag(item_drag_handler(item_id))
+                .child(content),
+        )
 }
 
 fn resize_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
@@ -114,7 +187,8 @@ fn rename_badge(key: String, folder_id: u64) -> El {
         .pin(None, Some(-7.0), None, Some(-7.0))
         .size(24.0, 24.0)
         .radius(12.0)
-        .fill(modal_bg())
+        .backdrop_blur(8.0)
+        .fill(floating_bg())
         .border(1.0, overlay(0.16))
         .center()
         .shadow(4.0, 10.0, black(0.28))
@@ -166,9 +240,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
     let item_id = item.id;
     let level = item.size_level();
     let editing = s.console.edit_mode && !ghost;
-    let icon_side = (h_px - CAPTION_H - 12.0)
-        .clamp(34.0, 340.0)
-        .min((w_px - 12.0).max(34.0));
+    let icon_side = app_icon_side(w_px, h_px);
     let glyph_font = match level {
         1 => 17.0,
         2 => 48.0,
@@ -219,13 +291,6 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         .drag
         .as_ref()
         .is_some_and(|d| d.active && d.merge_target == Some(item_id));
-    let drop_target = s.console.drag.as_ref().and_then(|d| {
-        if d.active && d.drop_target == Some(item_id) {
-            Some(d.drop_after)
-        } else {
-            None
-        }
-    });
     let mut root = col()
         .key(format!("desk-item-{item_id}"))
         .w_full()
@@ -240,21 +305,6 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         root = root
             .fill(accent_color().alpha(0.16))
             .border(2.0, accent_color());
-    } else if let Some(after) = drop_target {
-        root = root
-            .fill(accent_color().alpha(0.08))
-            .border(1.0, accent_color().alpha(0.45))
-            .child(
-                el().pin(
-                    if after { None } else { Some(-6.0) },
-                    Some(10.0),
-                    if after { Some(-6.0) } else { None },
-                    Some(10.0),
-                )
-                .w(4.0)
-                .radius(2.0)
-                .fill(accent_color()),
-            );
     }
     if is_source {
         root = root.opacity(0.28);
@@ -273,7 +323,9 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         let remove_app_id = app.id.clone();
         root = root
             .cursor(Cursor::Grab)
-            .on_drag(edit_drag_handler(item_id))
+            .hover_fill(overlay(0.04))
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
             .child(app_remove_ring(
                 format!("edit-app-remove-{item_id}"),
                 format!("从桌面移除 {}", app.name),
@@ -286,101 +338,21 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
     }
 
     let press_app_id = app.id.clone();
-    let lp_app_id = app.id.clone();
     root.cursor(Cursor::Pointer)
         .role("button")
-        .label(format!("{}，单击启动，长按更多操作", app.name))
+        .label(format!("{}，单击启动，右键或长按更多操作", app.name))
         .focusable(true)
         .press_on_return()
+        .hover_fill(overlay(0.04))
+        .press_scale(0.97)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.console_app_press(item_id, &press_app_id)
         })
+        .click_slop(DIRECT_DRAG_SLOP)
+        .on_drag(item_drag_handler(item_id))
         .long_press_delay(Duration::from_millis(480))
-        .on_long_press_drag(move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
-            Phase::Down => s.console_open_app_menu(item_id, &lp_app_id),
-            Phase::Move => {
-                let pending = s
-                    .console
-                    .drag
-                    .as_ref()
-                    .is_some_and(|dr| dr.item_id == item_id && !dr.active);
-                if pending {
-                    if (d.dx * d.dx + d.dy * d.dy).sqrt() >= 10.0 {
-                        s.console_activate_drag(item_id, d.window_point());
-                    }
-                } else if s
-                    .console
-                    .drag
-                    .as_ref()
-                    .is_some_and(|dr| dr.active && dr.item_id == item_id)
-                {
-                    s.console_update_drag(d.window_point());
-                }
-            }
-            Phase::Up => {
-                if s
-                    .console
-                    .drag
-                    .as_ref()
-                    .is_some_and(|dr| dr.active && dr.item_id == item_id)
-                {
-                    s.console_end_drag(d.cancelled());
-                } else {
-                    s.console.drag = None;
-                }
-            }
-        })
-        .on_drag(move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
-            Phase::Down => {
-                if s.console.edit_mode {
-                    s.console_begin_drag(item_id, d.window_point(), true);
-                } else {
-                    let menu_for_this = s.console.menu_dismiss_item == Some(item_id)
-                        || s
-                            .console
-                            .app_menu
-                            .as_ref()
-                            .is_some_and(|m| m.item_id == item_id);
-                    if menu_for_this {
-                        // 弹窗打开时再次按住该 App：先记录待拖拽，移动超过阈值才真正进入拖拽态，
-                        // 单纯单击则由 on_press 消耗 menu_dismiss_item 抑制启动。
-                        if s.console.app_menu.is_some() {
-                            s.console.app_menu = None;
-                        }
-                        s.console_begin_drag(item_id, d.window_point(), false);
-                    }
-                }
-            }
-            Phase::Move => {
-                let Some(drag) = s.console.drag.as_ref() else {
-                    return;
-                };
-                if drag.item_id != item_id {
-                    return;
-                }
-                if drag.active {
-                    s.console_update_drag(d.window_point());
-                } else if d.dx.abs() >= 4.0 || d.dy.abs() >= 4.0 {
-                    s.console_activate_drag(item_id, d.window_point());
-                }
-            }
-            Phase::Up => {
-                let active = s
-                    .console
-                    .drag
-                    .as_ref()
-                    .is_some_and(|dr| dr.item_id == item_id && dr.active);
-                if active {
-                    s.console_end_drag(d.cancelled());
-                } else if s
-                    .console
-                    .drag
-                    .as_ref()
-                    .is_some_and(|dr| dr.item_id == item_id)
-                {
-                    s.console.drag = None;
-                }
-            }
+        .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
+            s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
         })
 }
 
@@ -390,41 +362,72 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     };
     let item_id = item.id;
     let editing = s.console.edit_mode && !ghost;
-    let level = item.size_level();
-    let side = (h_px - CAPTION_H - 12.0)
-        .clamp(40.0, 340.0)
-        .min((w_px - 12.0).max(40.0));
-    let cols = level as usize + 1;
-    let pad = side * 0.09;
-    let gap = match level {
-        1 => 4.0,
-        2 => 6.0,
-        _ => 8.0,
+    let title = if name.trim().is_empty() {
+        "文件夹".to_string()
+    } else {
+        name.clone()
     };
-    let mini = ((side - pad * 2.0 - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(8.0);
-    let cap = cols * cols;
-    let overflow = apps.len() > cap;
-    let shown_count = if overflow { cap - 1 } else { apps.len().min(cap) };
-    let mut grid_col = col().gap(gap).items_center().justify_center();
-    for r in 0..cols {
-        let mut line = row().gap(gap).items_center().justify_center();
-        for c in 0..cols {
-            let idx = r * cols + c;
+
+    // 文件夹作为一个完整卡片组件，占满整个网格占位（与小组件一致）：
+    // 标题像小组件一样放在卡片内部左上角，不再额外占下方 caption，底边自然对齐。
+    let card_w = w_px.max(40.0);
+    let card_h = h_px.max(40.0);
+    let dense = card_w.min(card_h) < 150.0;
+    let pad = if dense { 8.0 } else { 12.0 };
+    let header_h = 20.0;
+    let header_gap = if dense { 6.0 } else { 8.0 };
+    let gap = if dense { 5.0 } else { 8.0 };
+    let inner_w = (card_w - pad * 2.0).max(20.0);
+    let inner_h = (card_h - pad * 2.0 - header_h - header_gap).max(20.0);
+
+    // 与桌面普通 App 图标同尺寸；1×1 小文件夹空间不足时才退化为 2×2 微缩预览。
+    let standard_icon = app_icon_side(s.console.metrics().cell, s.console.metrics().cell);
+    let mini = if dense {
+        ((inner_w - gap) / 2.0)
+            .min((inner_h - gap) / 2.0)
+            .clamp(10.0, standard_icon)
+    } else {
+        standard_icon
+    };
+    let total = apps.len();
+    let max_cols = (((inner_w + gap) / (mini + gap)).floor() as usize).clamp(1, 6);
+    let max_rows = (((inner_h + gap) / (mini + gap)).floor() as usize).clamp(1, 4);
+    let cap = max_cols * max_rows;
+    let overflow = total > cap;
+    let shown_count = if overflow {
+        cap.saturating_sub(1)
+    } else {
+        total.min(cap)
+    };
+    let slot_count = shown_count + usize::from(overflow);
+    // 固定图标尺寸，按可用宽度尽量多排；按行从左到右、从上到下铺开并锚定左上角。
+    let cols = max_cols.min(slot_count.max(1));
+    let rows = ((slot_count.max(1) + cols - 1) / cols).max(1);
+    let mut grid_col = col().gap(gap).items_start().justify_start();
+    for r in 0..rows {
+        let start = r * cols;
+        if start >= slot_count {
+            break;
+        }
+        let count = cols.min(slot_count - start);
+        let mut line = row().gap(gap).items_start().justify_start();
+        for c in 0..count {
+            let idx = start + c;
             let slot = if idx < shown_count {
                 if let Some(app) = apps.get(idx).and_then(|id| s.dock.app(id)) {
                     crate::art::app_icon_tile(s, app, mini, mini * 0.28, mini * 0.42)
                 } else {
-                    el().size(mini, mini)
+                    el().size(mini, mini).radius(mini * 0.28).fill(overlay(0.06))
                 }
-            } else if idx == shown_count && overflow {
-                let plus = apps.len() - shown_count;
+            } else if overflow {
+                let plus = total.saturating_sub(shown_count);
                 el().size(mini, mini)
                     .radius(mini * 0.28)
                     .fill(overlay(0.10))
                     .center()
                     .child(
                         text(format!("+{plus}"))
-                            .font(TextStyle::new((mini * 0.30).max(10.0), 700.0))
+                            .font(TextStyle::new((mini * 0.32).max(10.0), 700.0))
                             .color(text2()),
                     )
             } else {
@@ -434,34 +437,49 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         }
         grid_col = grid_col.child(line);
     }
+
+    let header = widget_header(item_id, title, &icons::FOLDER);
     let folder_tile = col()
         .key(format!("folder-tile-{item_id}"))
-        .size(side, side)
-        .padding(pad)
-        .radius(side * 0.26)
-        .fill(overlay(0.055))
-        .border(1.0, overlay(0.14))
-        .shadow(6.0, 18.0, black(0.22))
-        .items_center()
-        .justify_center()
-        .child(grid_col);
-    let inner = col()
         .w_full()
         .h_full()
-        .items_center()
-        .justify_center()
-        .gap(6.0)
-        .padding(4.0)
-        .child(folder_tile)
+        .min_w(0.0)
+        .min_h(0.0)
+        .padding(pad)
+        .gap(header_gap)
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(card_bg())
+        .border(
+            1.0,
+            if editing {
+                accent_color().alpha(0.45)
+            } else {
+                card_border()
+            },
+        )
+        .shadow(6.0, 18.0, card_shadow())
+        .items_start()
+        .justify_start()
+        .child(header)
         .child(
-            text(if name.trim().is_empty() { "文件夹" } else { name })
-                .font(TextStyle::new(12.5 + (level.saturating_sub(1) as f32) * 2.0, 500.0))
-                .color(foreground())
-                .align(Align::Center)
-                .truncate()
+            col()
+                .key(format!("folder-body-{item_id}"))
+                .w_full()
                 .grow(1.0)
-                .min_w(0.0),
+                .min_w(0.0)
+                .min_h(0.0)
+                .items_start()
+                .justify_start()
+                .child(grid_col),
         );
+    let inner = col()
+        .key(format!("desk-inner-{item_id}"))
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(folder_tile);
     let is_source = s
         .console
         .drag
@@ -512,10 +530,15 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     root = root
         .cursor(Cursor::Pointer)
         .role("button")
-        .label(format!("文件夹 {}，点击打开", if name.trim().is_empty() { "文件夹" } else { name }))
+        .label(format!("文件夹 {}，点击打开，右键或长按更多操作", if name.trim().is_empty() { "文件夹" } else { name }))
         .focusable(true)
         .press_on_return()
+        .hover_fill(overlay(0.04))
+        .press_scale(0.97)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            if s.console.edit_mode {
+                return;
+            }
             if s.console.menu_dismiss_item == Some(open_id) {
                 s.console.menu_dismiss_item = None;
                 return;
@@ -526,7 +549,8 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     if editing {
         root = root
             .cursor(Cursor::Grab)
-            .on_drag(edit_drag_handler(item_id))
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
             .child(rename_badge(format!("edit-folder-rename-{item_id}"), item_id))
             .child(remove_badge(
                 format!("edit-folder-remove-{item_id}"),
@@ -536,8 +560,12 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
             .child(resize_handle(item_id));
     } else {
         root = root
-            .long_press_delay(Duration::from_millis(320))
-            .on_long_press_drag(long_press_edit_handler(item_id));
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
+            .long_press_delay(Duration::from_millis(480))
+            .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
+                s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
+            });
     }
     root
 }
@@ -634,6 +662,11 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         .drag
         .as_ref()
         .is_some_and(|d| d.active && d.item_id == item_id);
+    let content = if !editing && !ghost {
+        widget_drag_claims(item_id, inner)
+    } else {
+        inner
+    };
     let mut root = col()
         .key(if ghost {
             format!("desk-drag-ghost-item-{item_id}")
@@ -644,7 +677,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .child(inner);
+        .child(content);
     if ghost {
         return root;
     }
@@ -654,7 +687,8 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
     if editing {
         root = root
             .cursor(Cursor::Grab)
-            .on_drag(edit_drag_handler(item_id))
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
             .child(remove_badge(
                 format!("edit-widget-remove-{item_id}"),
                 format!("移除{item_title}小组件"),
@@ -663,8 +697,12 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
             .child(resize_handle(item_id));
     } else {
         root = root
-            .long_press_delay(Duration::from_millis(320))
-            .on_long_press_drag(long_press_edit_handler(item_id));
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
+            .long_press_delay(Duration::from_millis(480))
+            .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
+                s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
+            });
     }
     root
 }
@@ -725,7 +763,7 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
                         .px(5.0)
                         .radius(8.5)
                         .fill(danger())
-                        .border(2.0, card_bg())
+                        .border(2.0, card_bg_solid())
                         .center()
                         .child(text(updates.to_string()).font(T_BADGE).color(Color::WHITE)),
                 );
@@ -763,16 +801,7 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
                     let next = s.prefs.theme.cycle();
                     s.set_theme(next, tx);
                 }),
-                "配置目录" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    let dir = crate::config_dir().display().to_string();
-                    if let Err(e) = appdock_core::actions::open_folder(&dir) {
-                        s.dock.push_toast(
-                            ToastKind::Warn,
-                            ToastIcon::Folder,
-                            format!("无法打开配置目录：{e}"),
-                        );
-                    }
-                }),
+                "配置目录" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.open_config_dir()),
                 "项目仓库" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_project_page()),
                 _ => tile,
             };
@@ -835,6 +864,11 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .drag
         .as_ref()
         .is_some_and(|d| d.active && d.item_id == item_id);
+    let content = if !editing && !ghost {
+        widget_drag_claims(item_id, inner)
+    } else {
+        inner
+    };
     let mut root = col()
         .key(if ghost {
             format!("desk-drag-ghost-item-{item_id}")
@@ -845,7 +879,7 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .child(inner);
+        .child(content);
     if ghost {
         return root;
     }
@@ -855,12 +889,22 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     if editing {
         root = root
             .cursor(Cursor::Grab)
-            .on_drag(edit_drag_handler(item_id))
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
+            .child(remove_badge(
+                format!("edit-system-remove-{item_id}"),
+                "移除系统功能小组件".into(),
+                move |s: &mut AppState, _tx: &mut Tx| s.console_remove_widget(item_id),
+            ))
             .child(resize_handle(item_id));
     } else {
         root = root
-            .long_press_delay(Duration::from_millis(320))
-            .on_long_press_drag(long_press_edit_handler(item_id));
+            .click_slop(DIRECT_DRAG_SLOP)
+            .on_drag(item_drag_handler(item_id))
+            .long_press_delay(Duration::from_millis(480))
+            .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
+                s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
+            });
     }
     root
 }
@@ -881,6 +925,21 @@ pub fn render_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
 /// 拖拽时跟随指针的浮起预览：只保留元素视觉，不附带编辑角标、缩放手柄与交互。
 pub fn render_ghost(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
     render_item_with(s, item, w_px, h_px, true).inert()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_threshold_matches_slop() {
+        assert!(!drag_distance_exceeded(5.9, 5.9, false));
+        assert!(drag_distance_exceeded(6.1, 0.0, false));
+        assert!(drag_distance_exceeded(0.0, 6.1, false));
+        // 触屏跟随 Rune 原生 8pt 欧氏 slop，避免 6~8px 拖动后仍触发点击。
+        assert!(!drag_distance_exceeded(5.6, 5.6, true));
+        assert!(drag_distance_exceeded(8.1, 0.0, true));
+    }
 }
 
 

@@ -23,7 +23,10 @@ pub const PAGE_SIZE: usize = 24;
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 const LAUNCH_DELAY: f64 = 0.55;
+/// 普通操作反馈的自动消失时间（秒）。
 const TOAST_TTL: f64 = 3.2;
+/// 右下角同时展示的最大 Toast 数；超出时优先淘汰过期的普通提示。
+pub const MAX_VISIBLE_TOASTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -59,12 +62,38 @@ pub struct Toast {
     pub icon: ToastIcon,
     pub text: String,
     pub created: f64,
+    /// 相同内容的提示在过期前重复出现时累加，界面显示 ×N。
+    pub count: u32,
+    /// 错误/警告类提示常驻，直到用户手动关闭。
+    pub sticky: bool,
+    /// 指针悬停时暂停自动消失计时。
+    pub paused: bool,
+    deadline: f64,
+    remaining: f64,
 }
 
 #[derive(Clone, Debug)]
 pub struct UpdatedEntry {
     pub name: String,
     pub latest: String,
+}
+
+/// 卸载流程的最终结果，由 `AppState` 同步到活动中心。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UninstallOutcome {
+    Removed,
+    /// 卸载程序报错，或流程结束后仍检测到软件；`Some` 为卸载程序错误。
+    NotRemoved(Option<String>),
+    /// 卸载流程结束，但重新扫描失败。
+    ScanFailed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct UninstallRecord {
+    pub id: String,
+    pub name: String,
+    pub outcome: UninstallOutcome,
+    pub at: f64,
 }
 
 enum WorkerMsg {
@@ -128,6 +157,8 @@ pub struct Dock {
     pub active_update: Option<String>,
     pub update_queue: VecDeque<String>,
     pub uninstalling: Vec<String>,
+    /// 卸载流程结果日志（按完成顺序追加），由 UI 同步到活动中心后清空消费游标。
+    pub uninstall_log: Vec<UninstallRecord>,
     ignore_scans: usize,
     pub clock: f64,
     last_tick: f64,
@@ -155,10 +186,23 @@ impl Dock {
     }
 
     /// 首次启动扫描（真实读取本机软件，在后台线程执行）。
+    /// 即使已从缓存恢复软件列表，只要还没完成真实扫描，也要在后台刷新一次。
     pub fn start_initial_scan(&mut self) {
-        if self.items.is_empty() && !self.scanning && self.last_scan_at.is_none() {
+        if self.initial_scan_due() {
             self.start_scan(true, true);
         }
+    }
+
+    fn initial_scan_due(&self) -> bool {
+        !self.scanning && self.last_scan_at.is_none()
+    }
+
+    /// 用上次扫描缓存填充首帧软件列表；不更新 `last_scan_at`，后台扫描仍会执行并覆盖校正。
+    pub fn hydrate_cached_items(&mut self, items: Vec<AppItem>) {
+        if items.is_empty() {
+            return;
+        }
+        self.set_items(items);
     }
 
     /// 用给定软件列表构造不触发扫描的实例（仅供单元测试使用）。
@@ -208,6 +252,7 @@ impl Dock {
             active_update: None,
             update_queue: VecDeque::new(),
             uninstalling: Vec::new(),
+            uninstall_log: Vec::new(),
             ignore_scans: 0,
             clock: 0.0,
             last_tick: 0.0,
@@ -537,9 +582,31 @@ impl Dock {
 
     /* ---------------- Toast ---------------- */
 
+    /// 推送一条 Toast：相同类型/文案在过期前合并为 ×N；错误提示常驻直到手动关闭；
+    /// 最多同时显示 [`MAX_VISIBLE_TOASTS`] 条，优先淘汰可自动消失的旧提示。
     pub fn push_toast(&mut self, kind: ToastKind, icon: ToastIcon, text: impl Into<String>) {
-        if self.toasts.len() >= 4 {
-            self.toasts.remove(0);
+        let text = text.into();
+        let sticky = matches!(kind, ToastKind::Warn);
+        let ttl = if sticky { f64::INFINITY } else { TOAST_TTL };
+        if let Some(toast) = self
+            .toasts
+            .iter_mut()
+            .find(|toast| toast.kind == kind && toast.text == text)
+        {
+            toast.icon = icon;
+            toast.count = toast.count.saturating_add(1);
+            toast.remaining = ttl;
+            if !toast.paused {
+                toast.deadline = self.clock + ttl;
+            }
+            return;
+        }
+        while self.toasts.len() >= MAX_VISIBLE_TOASTS {
+            if let Some(index) = self.toasts.iter().position(|toast| !toast.sticky) {
+                self.toasts.remove(index);
+            } else {
+                self.toasts.remove(0);
+            }
         }
         let id = self.next_toast_id;
         self.next_toast_id += 1;
@@ -547,9 +614,39 @@ impl Dock {
             id,
             kind,
             icon,
-            text: text.into(),
+            text,
             created: self.clock,
+            count: 1,
+            sticky,
+            paused: false,
+            deadline: self.clock + ttl,
+            remaining: ttl,
         });
+    }
+
+    /// 关闭指定 Toast（点击关闭按钮时调用）。
+    pub fn dismiss_toast(&mut self, id: u64) -> bool {
+        let before = self.toasts.len();
+        self.toasts.retain(|toast| toast.id != id);
+        self.toasts.len() != before
+    }
+
+    /// 指针进入/离开 Toast 时暂停或恢复自动消失计时（错误提示本身常驻，不需暂停）。
+    pub fn set_toast_hover(&mut self, id: u64, hovered: bool) {
+        let now = self.clock;
+        let Some(toast) = self.toasts.iter_mut().find(|toast| toast.id == id) else {
+            return;
+        };
+        if toast.sticky {
+            return;
+        }
+        if hovered && !toast.paused {
+            toast.paused = true;
+            toast.remaining = (toast.deadline - now).max(0.0);
+        } else if !hovered && toast.paused {
+            toast.paused = false;
+            toast.deadline = now + toast.remaining;
+        }
     }
 
     /* ---------------- 扫描 ---------------- */
@@ -704,11 +801,7 @@ impl Dock {
         }
         let name = app.name.clone();
         if !app.can_launch() {
-            self.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("{name} 没有可用的启动入口"),
-            );
+            // UI 已禁用无启动入口的按钮/仅在控制台图标点击时给出明确失败反馈。
             return;
         }
         match actions::spawn_launch(app) {
@@ -720,7 +813,6 @@ impl Dock {
             }
             Ok(Launched::Detached) => {
                 self.record_launch(id);
-                self.push_toast(ToastKind::Ok, ToastIcon::Play, format!("已启动 {name}"));
                 self.request_running_rescan();
             }
             Err(e) => {
@@ -774,16 +866,14 @@ impl Dock {
     }
 
     fn handle_stopped(&mut self, name: String, killed: usize, error: Option<String>) -> bool {
-        if !name.is_empty() {
-            if killed > 0 || error.is_none() {
-                self.push_toast(ToastKind::Info, ToastIcon::Stop, format!("已结束 {name}"));
-            } else if let Some(err) = error {
-                self.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Stop,
-                    format!("结束 {name} 失败：{err}"),
-                );
-            }
+        if !name.is_empty() && killed == 0
+            && let Some(err) = error
+        {
+            self.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Stop,
+                format!("结束 {name} 失败：{err}"),
+            );
         }
         self.request_running_rescan();
         true
@@ -836,9 +926,9 @@ impl Dock {
         changed
     }
 
-    /// 主按钮：更新 > 结束运行 > 启动；无入口时给出明确提示。
+    /// 主按钮：更新 > 结束运行 > 启动；无启动入口时按钮在界面中禁用。
     pub fn primary_action(&mut self) {
-        let Some((id, name)) = self.selected_app().map(|a| (a.id.clone(), a.name.clone())) else {
+        let Some(id) = self.selected_app().map(|a| a.id.clone()) else {
             return;
         };
         if self.is_uninstalling(&id) || self.is_app_upgrading(&id) {
@@ -857,39 +947,22 @@ impl Dock {
         }
         if self.app(&id).is_some_and(|a| a.can_launch()) {
             self.launch(&id);
-        } else {
-            self.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("{name} 没有可用的启动入口"),
-            );
         }
     }
 
     /* ---------------- 更新（winget） ---------------- */
 
-    /// 手动检查更新（会先给一个“正在检查”的 Toast）。
+    /// 手动检查更新（进度与结果由更新中心和活动中心呈现）。
     pub fn check_updates(&mut self) {
-        if self.updates_checking {
-            self.push_toast(ToastKind::Info, ToastIcon::Refresh, "正在检查更新，请稍候…");
-            return;
-        }
-        self.start_check_updates(true);
+        self.start_check_updates();
     }
 
-    fn start_check_updates(&mut self, notice: bool) {
+    fn start_check_updates(&mut self) {
         if self.updates_checking {
             return;
         }
         self.updates_checking = true;
         self.updates_error = None;
-        if notice {
-            self.push_toast(
-                ToastKind::Info,
-                ToastIcon::Refresh,
-                "正在通过 winget 检查更新…",
-            );
-        }
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         thread::spawn(move || {
@@ -902,15 +975,14 @@ impl Dock {
     }
 
     pub fn start_update(&mut self, winget_id: &str) {
-        let Some(u) = self.updates.iter().find(|u| u.winget_id == winget_id) else {
+        if !self.updates.iter().any(|u| u.winget_id == winget_id) {
             return;
-        };
+        }
         if self.active_update.as_deref() == Some(winget_id)
             || self.update_queue.iter().any(|q| q == winget_id)
         {
             return;
         }
-        let name = u.name.clone();
         if let Some(u) = self.updates.iter_mut().find(|u| u.winget_id == winget_id) {
             u.error = None;
         }
@@ -918,22 +990,15 @@ impl Dock {
             self.begin_upgrade(winget_id.to_string(), true);
         } else {
             self.update_queue.push_back(winget_id.to_string());
-            self.push_toast(
-                ToastKind::Info,
-                ToastIcon::Download,
-                format!("已加入更新队列：{name}"),
-            );
         }
     }
 
     pub fn update_all(&mut self) {
         if self.updates.is_empty() {
-            if self.updates_checking {
-                self.push_toast(ToastKind::Info, ToastIcon::Refresh, "正在检查更新，请稍候…");
-            } else if self.updates_checked_at.is_none() || self.updates_error.is_some() {
+            if !self.updates_checking
+                && (self.updates_checked_at.is_none() || self.updates_error.is_some())
+            {
                 self.check_updates();
-            } else {
-                self.push_toast(ToastKind::Ok, ToastIcon::Check, "没有可更新的应用");
             }
             return;
         }
@@ -947,14 +1012,8 @@ impl Dock {
             })
             .collect();
         if ids.is_empty() {
-            self.push_toast(
-                ToastKind::Info,
-                ToastIcon::Download,
-                "所有可用更新都在进行或排队中",
-            );
             return;
         }
-        let added = ids.len();
         for id in ids {
             if let Some(u) = self.updates.iter_mut().find(|u| u.winget_id == id) {
                 u.error = None;
@@ -965,14 +1024,9 @@ impl Dock {
                 self.update_queue.push_back(id);
             }
         }
-        self.push_toast(
-            ToastKind::Info,
-            ToastIcon::Download,
-            format!("开始更新 {added} 个应用（winget 依次执行）"),
-        );
     }
 
-    fn begin_upgrade(&mut self, winget_id: String, notice: bool) {
+    fn begin_upgrade(&mut self, winget_id: String, _notice: bool) {
         let Some(u) = self.updates.iter().find(|u| u.winget_id == winget_id) else {
             self.active_update = None;
             return;
@@ -983,13 +1037,6 @@ impl Dock {
             u.error = None;
         }
         self.active_update = Some(winget_id.clone());
-        if notice {
-            self.push_toast(
-                ToastKind::Info,
-                ToastIcon::Download,
-                format!("开始通过 winget 更新 {name}…"),
-            );
-        }
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         thread::spawn(move || {
@@ -1024,11 +1071,6 @@ impl Dock {
                     },
                 );
                 self.updated_log.truncate(8);
-                self.push_toast(
-                    ToastKind::Ok,
-                    ToastIcon::Check,
-                    format!("{name} 已更新至 v{version}"),
-                );
                 self.active_update = None;
                 self.start_scan(false, false);
             }
@@ -1056,23 +1098,11 @@ impl Dock {
 
     pub fn open_folder(&mut self, id: &str) {
         let Some(app) = self.app(id) else { return };
-        let name = app.name.clone();
-        match app.open_dir() {
-            None => {
-                self.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Folder,
-                    format!("未记录 {name} 的安装目录"),
-                );
-            }
-            Some(dir) => match actions::open_folder(&dir) {
-                Ok(()) => self.push_toast(
-                    ToastKind::Info,
-                    ToastIcon::Folder,
-                    format!("已打开安装目录：{dir}"),
-                ),
-                Err(e) => self.push_toast(ToastKind::Warn, ToastIcon::Folder, e),
-            },
+        let Some(dir) = app.open_dir() else {
+            return;
+        };
+        if let Err(e) = actions::open_folder(&dir) {
+            self.push_toast(ToastKind::Warn, ToastIcon::Folder, e);
         }
     }
 
@@ -1089,11 +1119,6 @@ impl Dock {
             return;
         }
         if !app.has_uninstall() {
-            self.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Trash,
-                format!("{} 没有提供卸载命令", app.name),
-            );
             return;
         }
         self.modal_app = Some(id.to_string());
@@ -1164,33 +1189,18 @@ impl Dock {
 
     fn handle_scan(&mut self, result: Result<Vec<AppItem>, String>) -> bool {
         self.scanning = false;
-        let notice = self.scan_notice;
         let refresh = self.scan_refresh;
         match result {
             Ok(items) => {
-                let n = items.len();
                 self.set_items(items);
                 self.last_scan_at = Some(self.clock);
                 self.request_running_rescan();
-                if notice {
-                    self.push_toast(
-                        ToastKind::Ok,
-                        ToastIcon::Check,
-                        format!("扫描完成：发现 {n} 个已安装软件"),
-                    );
-                }
                 if refresh && self.auto_check_updates && !self.updates_checking {
-                    self.start_check_updates(false);
+                    self.start_check_updates();
                 }
             }
             Err(e) => {
-                self.last_error = Some(e.clone());
-                let prefix = if notice {
-                    "扫描失败"
-                } else {
-                    "重新扫描失败"
-                };
-                self.push_toast(ToastKind::Warn, ToastIcon::Search, format!("{prefix}：{e}"));
+                self.last_error = Some(e);
             }
         }
         if let Some((notice, refresh)) = self.queued_scan.take() {
@@ -1204,7 +1214,6 @@ impl Dock {
         match result {
             Ok(mut list) => {
                 winget::assign_app_ids(&self.items, &mut list);
-                let n = list.len();
                 self.updates = list;
                 self.updates_checked_at = Some(self.clock);
                 self.updates_error = None;
@@ -1216,27 +1225,9 @@ impl Dock {
                 {
                     self.begin_upgrade(next, false);
                 }
-                if n == 0 {
-                    self.push_toast(
-                        ToastKind::Ok,
-                        ToastIcon::Check,
-                        "检查完成：winget 未发现可用更新",
-                    );
-                } else {
-                    self.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Download,
-                        format!("检查完成：发现 {n} 个可用更新"),
-                    );
-                }
             }
             Err(e) => {
-                self.updates_error = Some(e.clone());
-                self.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Refresh,
-                    format!("检查更新失败：{e}"),
-                );
+                self.updates_error = Some(e);
             }
         }
         true
@@ -1256,33 +1247,32 @@ impl Dock {
                 self.set_items(items);
                 self.last_scan_at = Some(self.clock);
                 self.request_running_rescan();
-                if still_installed {
+                let outcome = if still_installed {
                     match run {
-                        Err(e) => self.push_toast(
-                            ToastKind::Warn,
-                            ToastIcon::Trash,
-                            format!("{name} 未卸载：{e}"),
-                        ),
-                        Ok(()) => self.push_toast(
-                            ToastKind::Info,
-                            ToastIcon::Trash,
-                            format!("卸载流程已结束，但仍检测到 {name}（可能已取消）"),
-                        ),
+                        Err(e) => UninstallOutcome::NotRemoved(Some(e)),
+                        Ok(()) => UninstallOutcome::NotRemoved(None),
                     }
                 } else {
-                    self.push_toast(ToastKind::Ok, ToastIcon::Check, format!("已卸载 {name}"));
-                }
+                    UninstallOutcome::Removed
+                };
+                self.uninstall_log.push(UninstallRecord {
+                    id,
+                    name,
+                    outcome,
+                    at: self.clock,
+                });
                 if !self.updates_checking {
-                    self.start_check_updates(false);
+                    self.start_check_updates();
                 }
             }
             Err(e) => {
                 self.last_error = Some(e.clone());
-                self.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Trash,
-                    format!("卸载流程结束，但重新扫描失败：{e}"),
-                );
+                self.uninstall_log.push(UninstallRecord {
+                    id,
+                    name,
+                    outcome: UninstallOutcome::ScanFailed(e),
+                    at: self.clock,
+                });
             }
         }
         true
@@ -1302,7 +1292,8 @@ impl Dock {
         if let Some(exp) = self
             .toasts
             .iter()
-            .map(|t| t.created + TOAST_TTL)
+            .filter(|t| !t.paused && t.deadline.is_finite())
+            .map(|t| t.deadline)
             .reduce(f64::min)
         {
             consider(exp - self.clock);
@@ -1377,8 +1368,7 @@ impl Dock {
         if self.launching.is_some() && now >= self.launch_done_at {
             let id = self.launching.take().unwrap_or_default();
             self.launch_child.take();
-            if let Some(name) = self.app(&id).map(|a| a.name.clone()) {
-                self.push_toast(ToastKind::Ok, ToastIcon::Play, format!("已启动 {name}"));
+            if self.app(&id).is_some() {
                 changed = true;
                 self.request_running_rescan();
             }
@@ -1400,9 +1390,10 @@ impl Dock {
             changed = true;
         }
 
-        // Toast 过期
+        // Toast 过期（常驻错误与悬停暂停的提示保留）
         let before = self.toasts.len();
-        self.toasts.retain(|t| now - t.created < TOAST_TTL);
+        self.toasts
+            .retain(|t| t.paused || now < t.deadline);
         if self.toasts.len() != before {
             changed = true;
         }
@@ -1485,11 +1476,8 @@ mod tests {
         assert_eq!(d.active_count(), 3);
         assert_eq!(d.selected, "reg-b");
         assert!(d.last_scan_at.is_some());
-        assert!(
-            d.toasts
-                .iter()
-                .any(|t| t.text.contains("扫描完成：发现 3 个"))
-        );
+        // 扫描结果同步到活动中心，不再额外弹 Toast。
+        assert!(d.toasts.is_empty());
     }
 
     #[test]
@@ -1501,7 +1489,7 @@ mod tests {
         assert!(d.tick(0.1));
         assert_eq!(d.active_count(), 1);
         assert_eq!(d.last_error.as_deref(), Some("PowerShell 不可用"));
-        assert!(d.toasts.iter().any(|t| t.text.contains("扫描失败")));
+        assert!(d.toasts.is_empty());
     }
 
     #[test]
@@ -1638,13 +1626,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_launch_target_warns_without_entering_launching() {
+    fn missing_launch_target_does_not_enter_launching() {
         let a = test_item("reg-a", "NoLaunch", "system");
         let mut d = Dock::with_items(vec![a]);
         d.launch("reg-a");
         assert!(d.launching.is_none());
         assert!(d.running.is_empty());
-        assert!(d.toasts.last().unwrap().text.contains("没有可用的启动入口"));
+        assert!(d.toasts.is_empty());
     }
 
     #[test]
@@ -1656,7 +1644,24 @@ mod tests {
         assert!(!d.app("reg-a").unwrap().has_uninstall());
         d.open_modal("reg-a");
         assert!(d.modal_app.is_none());
-        assert!(d.toasts.last().unwrap().text.contains("没有提供卸载命令"));
+        assert!(d.toasts.is_empty());
+    }
+
+    #[test]
+    fn cached_items_hydrate_without_marking_scan_complete() {
+        let a = test_item("reg-a", "Alpha", "system");
+        let mut d = Dock::new();
+        assert!(d.initial_scan_due());
+        d.hydrate_cached_items(vec![a]);
+        assert_eq!(d.items.len(), 1);
+        assert_eq!(d.items[0].name, "Alpha");
+        assert_eq!(d.selected, "reg-a");
+        assert!(d.last_scan_at.is_none());
+        assert!(d.scanning == false);
+        // 缓存不是“扫描完成”：后台真实扫描仍会执行并覆盖校正。
+        assert!(d.initial_scan_due());
+        d.hydrate_cached_items(Vec::new());
+        assert_eq!(d.items.len(), 1);
     }
 
     #[test]
@@ -1671,6 +1676,43 @@ mod tests {
         assert!(d.tick(4.0));
         assert!(d.toasts.is_empty());
         assert!(d.next_wake_in().is_none());
+    }
+
+    #[test]
+    fn toasts_dedupe_cap_sticky_and_hover_pause() {
+        let mut d = Dock::with_items(vec![test_item("reg-a", "Alpha", "system")]);
+        d.push_toast(ToastKind::Info, ToastIcon::Info, "same");
+        d.push_toast(ToastKind::Info, ToastIcon::Info, "same");
+        assert_eq!(d.toasts.len(), 1);
+        assert_eq!(d.toasts[0].count, 2);
+
+        // 错误提示常驻，不会随普通提示一起过期。
+        d.push_toast(ToastKind::Warn, ToastIcon::Info, "boom");
+        assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn && t.sticky));
+        d.tick(0.1);
+        let hovered_id = d
+            .toasts
+            .iter()
+            .find(|t| t.kind == ToastKind::Info)
+            .map(|t| t.id)
+            .unwrap();
+        d.set_toast_hover(hovered_id, true);
+        assert!(d.toasts.iter().any(|t| t.id == hovered_id && t.paused));
+        d.tick(10.0);
+        assert!(d.toasts.iter().any(|t| t.id == hovered_id));
+        assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn));
+        d.set_toast_hover(hovered_id, false);
+        d.tick(20.0);
+        assert!(!d.toasts.iter().any(|t| t.id == hovered_id));
+        assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn));
+
+        // 超出上限时淘汰旧的普通提示/旧错误，不无限堆叠。
+        for i in 0..6 {
+            d.push_toast(ToastKind::Warn, ToastIcon::Info, format!("err-{i}"));
+        }
+        assert_eq!(d.toasts.len(), MAX_VISIBLE_TOASTS);
+        assert!(d.dismiss_toast(d.toasts[0].id));
+        assert_eq!(d.toasts.len(), MAX_VISIBLE_TOASTS - 1);
     }
 
     #[test]

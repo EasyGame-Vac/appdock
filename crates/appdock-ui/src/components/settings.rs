@@ -1,9 +1,9 @@
 //! 设置弹窗：外观主题、扫描/更新行为、运行中检测、Store 应用显示与关于信息。
 
-use appdock_core::{ToastIcon, ToastKind};
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
+use crate::MotionPref;
 use crate::ThemeMode;
 use crate::console::WidgetKind;
 use crate::plugin_market::MarketTab;
@@ -18,6 +18,7 @@ const SETTINGS_H: f32 = 680.0;
 pub fn settings_backdrop() -> El {
     el().key("settings-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
         .fill(scrim(0.62))
         .transition(overlay_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
@@ -99,6 +100,93 @@ fn toggle_row(
                 )
                 .child(toggle_switch(on, accent)),
         )
+}
+
+fn ui_opacity_control(s: &AppState, accent: Color) -> El {
+    let opacity = s.prefs.ui_opacity.clamp(crate::theme::MIN_UI_OPACITY, 1.0);
+    let span = 1.0 - crate::theme::MIN_UI_OPACITY;
+    let frac = ((opacity - crate::theme::MIN_UI_OPACITY) / span).clamp(0.0, 1.0);
+    let pct = (opacity * 100.0).round() as i32;
+    let track = row()
+        .key("settings-ui-opacity-track")
+        .role("slider")
+        .label(format!("界面不透明度，当前 {pct}%"))
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(34.0)
+        .items_center()
+        .gap(0.0)
+        .on_drag(|s: &mut AppState, d: &mut Drag, _tx: &mut Tx| {
+            if !matches!(d.phase, Phase::Down | Phase::Move) || d.w <= 0.0 {
+                return;
+            }
+            let f = (d.x / d.w).clamp(0.0, 1.0);
+            let opacity = crate::theme::MIN_UI_OPACITY + f * (1.0 - crate::theme::MIN_UI_OPACITY);
+            s.set_ui_opacity(opacity);
+        })
+        .child(
+            el().grow(frac.max(0.001))
+                .min_w(0.0)
+                .h(6.0)
+                .radius(3.0)
+                .fill(if frac > 0.002 {
+                    accent
+                } else {
+                    Color::TRANSPARENT
+                }),
+        )
+        .child(
+            el().size(18.0, 18.0)
+                .radius(9.0)
+                .fill(accent)
+                .border(2.0, white(0.92))
+                .shadow(2.0, 6.0, black(0.28)),
+        )
+        .child(
+            el().grow((1.0 - frac).max(0.001))
+                .min_w(0.0)
+                .h(6.0)
+                .radius(3.0)
+                .fill(overlay(0.14)),
+        );
+
+    col().w_full()
+        .gap(9.0)
+        .padding(12.0)
+        .radius(12.0)
+        .fill(panel_muted_bg())
+        .border(1.0, card_border())
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(10.0)
+                .child(
+                    col().grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text("界面不透明度")
+                                .font(T_SMALL)
+                                .color(foreground()),
+                        )
+                        .child(
+                            text("顶栏、面板与小组件背景越透越能看见壁纸；100% 为不透明")
+                                .font(T_MICRO)
+                                .color(muted())
+                                .wrap()
+                                .max_lines(2),
+                        ),
+                )
+                .child(
+                    text(format!("{pct}%"))
+                        .font(T_SMALL)
+                        .color(accent),
+                ),
+        )
+        .child(track)
 }
 
 fn surface_button(key: &'static str, label: &'static str, enabled: bool) -> El {
@@ -280,7 +368,9 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
     let dir_label = crate::plugins::PluginState::plugins_dir().display().to_string();
     let discover_btn = small_chip_button("settings-plugins-market", "发现插件", true, false)
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Discover));
-    let github_btn = small_chip_button("settings-plugins-github", "GitHub 安装", false, false)
+    let explore_btn = small_chip_button("settings-plugins-explore", "GitHub 探索", false, false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Explore));
+    let github_btn = small_chip_button("settings-plugins-github", "GitHub 仓库", false, false)
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::GitHub));
     let open_btn = small_chip_button("settings-plugins-open", "打开插件目录", false, false)
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_open_dir());
@@ -613,7 +703,13 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                 .items_center()
                 .justify_between()
                 .child(section_label("插件"))
-                .child(row().gap(6.0).child(discover_btn).child(github_btn)),
+                .child(
+                    row()
+                        .gap(6.0)
+                        .child(discover_btn)
+                        .child(explore_btn)
+                        .child(github_btn),
+                ),
         )
         .child(row().gap(6.0).child(open_btn).child(reload_btn))
         .child(list)
@@ -628,7 +724,8 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
         )
 }
 
-pub fn settings_panel(s: &AppState) -> El {
+pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
+    let (dialog_w, dialog_h) = viewport.fit_dialog(SETTINGS_W, SETTINGS_H);
     let dock = &s.dock;
     let accent = crate::theme::accent();
     let accent_fg = accent_ink(accent);
@@ -832,7 +929,52 @@ pub fn settings_panel(s: &AppState) -> El {
                 .font(T_MICRO)
                 .color(muted())
                 .px(2.0),
-        );
+        )
+        .child(section_label("界面透明度"))
+        .child(ui_opacity_control(s, accent))
+        .child(section_label("动效"))
+        .child({
+            let current_motion = s.prefs.motion;
+            let mut motion_buttons = row()
+                .w_full()
+                .gap(3.0)
+                .padding(3.0)
+                .radius(11.0)
+                .fill(overlay(0.05))
+                .border(1.0, overlay(0.06));
+            for pref in [MotionPref::System, MotionPref::Reduce, MotionPref::Full] {
+                let selected = current_motion == pref;
+                motion_buttons = motion_buttons.child(
+                    el().key(format!("motion-option-{}", pref.key()))
+                        .role("button")
+                        .label(format!("减少动效：{}", pref.label()))
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .grow(1.0)
+                        .h(34.0)
+                        .radius(8.0)
+                        .center()
+                        .fill(if selected { panel_bg() } else { Color::TRANSPARENT })
+                        .border(1.0, if selected { overlay(0.08) } else { Color::TRANSPARENT })
+                        .hover_fill(if selected { panel_bg() } else { overlay(0.04) })
+                        .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_motion_pref(pref))
+                        .child(
+                            text(pref.label())
+                                .font(T_SMALL)
+                                .color(if selected { foreground() } else { text2() }),
+                        ),
+                );
+            }
+            col().w_full().gap(5.0)
+                .child(motion_buttons)
+                .child(
+                    text("默认跟随系统「减少动画」；开启减少动效后移除位移、缩放与弹性。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .px(2.0),
+                )
+        });
 
     /* ---------- 扫描与更新 ---------- */
     let auto_check = s.prefs.auto_check_updates;
@@ -908,11 +1050,113 @@ pub fn settings_panel(s: &AppState) -> El {
     } else {
         check_btn.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.check_updates())
     };
+    let big_picture_btn = surface_button(
+        "settings-big-picture",
+        if s.big_picture {
+            "退出全屏"
+        } else {
+            "全屏模式"
+        },
+        true,
+    )
+    .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx));
     let actions = col()
         .w_full()
         .gap(8.0)
         .child(section_label("立即操作"))
-        .child(row().w_full().gap(8.0).child(scan_btn).child(check_btn));
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .child(scan_btn)
+                .child(check_btn)
+                .child(big_picture_btn),
+        );
+
+    /* ---------- AI 接入（OpenCode） ---------- */
+    let ai_enabled = s.prefs.ai_enabled;
+    let ai_running = s.ai.port.is_some();
+    let ai_linked = s.ai.linked_opencode();
+    let ai_service_label = match s.ai.port {
+        Some(port) => format!("本地 MCP 服务：运行中 · 127.0.0.1:{port}/mcp"),
+        None => "本地 MCP 服务：未启动（仅真实窗口模式启动）".to_string(),
+    };
+    let ai_link_btn = {
+        let btn = surface_button("settings-ai-link", "接入 OpenCode", ai_running);
+        if ai_running {
+            btn.on_press(|s: &mut AppState, _tx: &mut Tx| s.ai_link_opencode())
+        } else {
+            btn
+        }
+    };
+    let ai_unlink_btn = surface_button("settings-ai-unlink", "断开 OpenCode", true)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.ai_unlink_opencode());
+    let ai_refresh_btn = surface_button("settings-ai-refresh", "重新检测", true)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.ai_refresh_opencode_status());
+    let mut ai_section = col()
+        .w_full()
+        .gap(8.0)
+        .child(section_label("AI 接入（OpenCode）"))
+        .child(
+            col()
+                .w_full()
+                .py(2.0)
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
+                .child(toggle_row(
+                    "pref-ai-enabled",
+                    "允许本地 MCP 服务",
+                    "关闭后外部 OpenCode 的查询与动作一律拒绝；服务只监听本机回环地址并需要随机令牌",
+                    ai_enabled,
+                    accent,
+                    |s| s.set_ai_enabled(!s.prefs.ai_enabled),
+                ))
+                .child(el().w_full().h(1.0).fill(overlay(0.055)))
+                .child(
+                    col().w_full().padding(14.0).gap(6.0)
+                        .child(text(ai_service_label).font(T_SMALL).color(foreground()))
+                        .child(
+                            text(format!(
+                                "OpenCode 配置：{}（mcp.servers.appdock）",
+                                if ai_linked { "已接入" } else { "未接入" }
+                            ))
+                            .font(T_SMALL)
+                            .color(if ai_linked { ok_soft() } else { muted() }),
+                        )
+                        .child(
+                            text("接入后在现有 OpenCode 中即可查询软件、启动软件、查看错误与进行可撤销的桌面整理；更新/卸载等高影响动作由 AppDock 原生确认弹窗二次确认。")
+                                .font(T_MICRO)
+                                .color(muted())
+                                .wrap(),
+                        )
+                        .child(
+                            text(format!(
+                                "小坞（右下角形象入口）：{}",
+                                crate::assistant::binary_status_label()
+                            ))
+                            .font(T_MICRO)
+                            .color(muted())
+                            .wrap(),
+                        )
+                        .child(
+                            row().w_full().flex_wrap().gap(8.0)
+                                .child(ai_link_btn)
+                                .child(ai_unlink_btn)
+                                .child(ai_refresh_btn),
+                        ),
+                ),
+        );
+    if let Some(msg) = &s.ai.status_message {
+        ai_section = ai_section.child(
+            text(msg.clone())
+                .font(T_MICRO)
+                .color(text2())
+                .wrap()
+                .px(2.0),
+        );
+    }
 
     /* ---------- AppDock 自身更新 ---------- */
     /* ---------- 插件 ---------- */
@@ -928,7 +1172,6 @@ pub fn settings_panel(s: &AppState) -> El {
 
     let config_dir = crate::config_dir();
     let config_dir_label = config_dir.display().to_string();
-    let config_dir_for_btn = config_dir_label.clone();
     let brand_pixels = crate::brand_pixels();
     let brand_mark = el()
         .key("settings-brand-avatar")
@@ -966,16 +1209,7 @@ pub fn settings_panel(s: &AppState) -> El {
         .fill(overlay(0.045))
         .border(1.0, overlay(0.075))
         .hover_fill(overlay(0.08))
-        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            let dir = config_dir_for_btn.clone();
-            if let Err(e) = appdock_core::actions::open_folder(&dir) {
-                s.dock.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Folder,
-                    format!("无法打开配置目录：{e}"),
-                );
-            }
-        })
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.open_config_dir())
         .child(text("打开配置目录").font(T_BTN).color(foreground()));
 
     let about = col()
@@ -1058,6 +1292,7 @@ pub fn settings_panel(s: &AppState) -> El {
         .child(appearance)
         .child(behavior)
         .child(actions)
+        .child(ai_section)
         .child(plugins)
         .child(app_update)
         .child(about);
@@ -1076,8 +1311,8 @@ pub fn settings_panel(s: &AppState) -> El {
         .key("settings-panel")
         .role("dialog")
         .label("设置")
-        .w(SETTINGS_W)
-        .h(SETTINGS_H)
+        .w(dialog_w)
+        .h(dialog_h)
         .min_h(0.0)
         .fill(modal_bg())
         .border(1.0, overlay(0.12))

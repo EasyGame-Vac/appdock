@@ -9,7 +9,6 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use appdock_core::{ToastIcon, ToastKind};
 use rune::Waker;
 use serde_json::Value;
 
@@ -100,6 +99,8 @@ pub struct DevctlState {
     pub loaded: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// 最近一次启动/停止/重启失败原因（在本地项目组件内联展示）。
+    pub action_error: Option<String>,
     /// 项目名 -> 正在进行的操作（启动/停止/重启）。
     pub pending: HashMap<String, DevctlOp>,
     pub logs: Option<DevLogsView>,
@@ -124,6 +125,7 @@ impl DevctlState {
             loaded: false,
             loading: false,
             error: None,
+            action_error: None,
             pending: HashMap::new(),
             logs: None,
             force_refresh: false,
@@ -167,6 +169,7 @@ impl DevctlState {
         if name.trim().is_empty() || self.pending.contains_key(&name) {
             return;
         }
+        self.action_error = None;
         self.pending.insert(name.clone(), op);
         let _ = now;
         let tx = self.tx.clone();
@@ -207,15 +210,9 @@ impl DevctlState {
         self.force_refresh = true;
     }
 
-    /// 处理后台消息并视需要触发自动刷新。
-    /// 返回 `(界面是否需要重绘, 需要弹出的 Toast 列表)`。
-    pub fn poll(
-        &mut self,
-        now: f64,
-        visible: bool,
-    ) -> (bool, Vec<(ToastKind, ToastIcon, String)>) {
+    /// 处理后台消息并视需要触发自动刷新；操作成功由状态刷新体现，失败原因写 `action_error` 内联展示。
+    pub fn poll(&mut self, now: f64, visible: bool) -> bool {
         let mut changed = false;
-        let mut toasts = Vec::new();
 
         loop {
             match self.rx.try_recv() {
@@ -239,12 +236,10 @@ impl DevctlState {
                     self.pending.remove(&name);
                     self.force_refresh = true;
                     match result {
-                        Ok(message) => toasts.push((ToastKind::Ok, ToastIcon::Check, message)),
-                        Err(e) => toasts.push((
-                            ToastKind::Warn,
-                            ToastIcon::Info,
-                            format!("{} {name} 失败：{e}", op.label()),
-                        )),
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.action_error = Some(format!("{} {name} 失败：{e}", op.label()));
+                        }
                     }
                 }
                 Ok(WorkerMsg::Logs { name, result }) => {
@@ -280,7 +275,7 @@ impl DevctlState {
             }
         }
 
-        (changed, toasts)
+        changed
     }
 
     /// 下一次需要自动刷新列表的时间（秒后）；不可见或正在读取时返回 `None`（后台完成会唤醒）。

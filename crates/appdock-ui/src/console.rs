@@ -28,16 +28,18 @@ pub enum WidgetKind {
     DevProjects,
     Notes,
     Music,
+    MediaSession,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 3] = [
+    pub const ALL: [WidgetKind; 4] = [
         WidgetKind::DevProjects,
         WidgetKind::Notes,
         WidgetKind::Music,
+        WidgetKind::MediaSession,
     ];
 
-    pub const PLUGINS: [BuiltinWidgetPlugin; 3] = [
+    pub const PLUGINS: [BuiltinWidgetPlugin; 4] = [
         BuiltinWidgetPlugin {
             kind: WidgetKind::DevProjects,
             plugin_id: "core.dev-projects",
@@ -72,6 +74,19 @@ impl WidgetKind {
             title: "音乐",
             description: "本地音频播放器：播放列表、进度、音量与切歌",
             icon: "music",
+            min_w: 3,
+            min_h: 2,
+            default_w: 4,
+            default_h: 2,
+        },
+        BuiltinWidgetPlugin {
+            kind: WidgetKind::MediaSession,
+            plugin_id: "core.media-session",
+            plugin_name: "系统媒体",
+            widget_id: "media",
+            title: "系统媒体",
+            description: "系统媒体控制桥接（SMTC）：显示 QQ 音乐 / 汽水音乐等的播放信息与封面，支持播放 / 暂停 / 切歌",
+            icon: "media",
             min_w: 3,
             min_h: 2,
             default_w: 4,
@@ -114,6 +129,7 @@ impl WidgetKind {
             WidgetKind::DevProjects => "dev_projects",
             WidgetKind::Notes => "notes",
             WidgetKind::Music => "music",
+            WidgetKind::MediaSession => "media_session",
         }
     }
 
@@ -164,7 +180,7 @@ pub enum DeskItemKind {
     Plugin { plugin_id: String, widget_id: String },
     /// 本机软件图标：1×1 / 2×2 / 3×3。
     App { app_id: String },
-    /// 多个 AppIcon 合并成的文件夹：1×1 / 2×2 / 3×3，可自定义名称。
+    /// 多个 AppIcon 合并成的文件夹：任意 n×m 网格尺寸（1~8 宽 × 1~6 高），可自定义名称。
     Folder { name: String, apps: Vec<String> },
 }
 
@@ -204,7 +220,7 @@ impl DeskItem {
     }
 
     pub fn is_square(&self) -> bool {
-        self.is_app() || self.is_folder()
+        (self.is_app() || self.is_folder()) && self.w == self.h
     }
 
     pub fn size_level(&self) -> u8 {
@@ -234,10 +250,14 @@ impl DeskItem {
     /// 按元素类型修正尺寸：App/文件夹保持 1~3 的方形档位；小组件/系统功能保持 n×m 范围。
     pub fn clamp_size(&mut self) {
         match &self.kind {
-            DeskItemKind::App { .. } | DeskItemKind::Folder { .. } => {
+            DeskItemKind::App { .. } => {
                 let s = self.w.clamp(1, MAX_ICON_LEVEL);
                 self.w = s;
                 self.h = s;
+            }
+            DeskItemKind::Folder { .. } => {
+                self.w = self.w.clamp(1, MAX_WIDGET_W);
+                self.h = self.h.clamp(1, MAX_WIDGET_H);
             }
             DeskItemKind::System => {
                 self.w = self.w.clamp(SYSTEM_MIN_SIZE.0, MAX_WIDGET_W);
@@ -268,11 +288,20 @@ pub struct DeskMetrics {
     pub grid_h: f32,
 }
 
+/// 桌面项的网格槽位（手机桌面式吸附：只能落在整数行 / 列，不做自动整理）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridSlot {
+    pub page: usize,
+    pub col: usize,
+    pub row: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlacedItem {
     pub item_index: usize,
     pub item_id: u64,
     pub page: usize,
+    /// 网格单元格坐标（手机桌面式吸附：项只能落在整数网格槽位）。
     pub x: usize,
     pub y: usize,
     pub w: usize,
@@ -319,11 +348,20 @@ impl DeskLayout {
     }
 }
 
-/// 长按 App 弹出的操作小窗口状态。
+/// 桌面项操作菜单的目标类型（App / 文件夹 / 小组件共用一套菜单状态）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeskMenuTarget {
+    App { app_id: String },
+    Folder,
+    Widget,
+}
+
+/// 桌面项操作菜单状态：锚定到对象矩形或指针位置（Dock / 指针右键）。
 #[derive(Clone, Debug)]
 pub struct AppMenuState {
-    pub app_id: String,
-    pub item_id: u64,
+    pub target: DeskMenuTarget,
+    pub item_id: Option<u64>,
+    pub anchor: [f32; 4],
 }
 
 /// 桌面拖拽状态（排序 / 合并文件夹）。
@@ -334,12 +372,21 @@ pub struct DeskDrag {
     pub snapshot: Vec<DeskItem>,
     pub pointer: [f32; 2],
     pub merge_target: Option<u64>,
-    pub drop_target: Option<u64>,
-    pub drop_after: bool,
+    /// 松手时吸附到的最近空闲网格槽位；叠到可合并 App / 文件夹上时为 `None`。
+    pub snap_slot: Option<GridSlot>,
     /// 跟随指针的拖拽预览尺寸（起点处桌面项占用的像素框）。
     pub ghost_size: [f32; 2],
     /// 指针在预览框内的抓取偏移，避免拖动时图标跳到指针正上方。
     pub grab_offset: [f32; 2],
+}
+
+/// 从文件夹面板直接拖出 App 到桌面的拖拽状态。
+#[derive(Clone, Debug)]
+pub struct FolderDrag {
+    pub folder_id: u64,
+    pub app_id: String,
+    pub pointer: [f32; 2],
+    pub snap_slot: Option<GridSlot>,
 }
 
 /// 桌面项调整大小状态。
@@ -350,21 +397,24 @@ pub struct DeskResize {
     pub start_w: u8,
     pub start_h: u8,
     pub snapshot_item: DeskItem,
+    /// 调整大小开始时的完整布局快照：拖动中其他项保持原位，松手后再统一补位。
+    pub snapshot_items: Vec<DeskItem>,
     pub changed: bool,
+}
+
+/// 最近一次可撤销操作（移除 App / 小组件、解散文件夹等）的快照。
+#[derive(Clone, Debug)]
+pub struct ConsoleUndo {
+    pub label: String,
+    pub items: Vec<DeskItem>,
+    pub slots: HashMap<u64, GridSlot>,
+    pub expires_at: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerTab {
-    Recommended,
-    Quick,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PickerCategory {
-    All,
-    Tools,
-    Life,
-    AddApps,
+    Widgets,
+    Apps,
 }
 
 #[derive(Clone, Debug)]
@@ -400,29 +450,38 @@ pub struct ActiveMusic {
 
 pub struct ConsoleState {
     pub items: Vec<DeskItem>,
+    /// 显式网格槽位（按桌面项 id 存储）。未记录槽位的新项只做一次性兜底摆放；
+    /// 已有槽位的项不会被自动整理 / 补位移动。
+    pub slots: HashMap<u64, GridSlot>,
     pub next_item_id: u64,
     pub picker_open: bool,
     pub picker_tab: PickerTab,
-    pub picker_category: PickerCategory,
+    /// 统一「添加」面板「应用」页的搜索框（输入即过滤，不丢焦点）。
+    pub picker_search: TextEdit,
     pub page: usize,
     pub edit_mode: bool,
     pub wallpaper_variant: u8,
     pub wallpaper_soft: bool,
+    /// 背景设置面板是否打开（普通态空白右键菜单 / 编辑工具栏「背景」）。
+    pub background_open: bool,
+    /// 最近一次可撤销操作；`None` 表示没有可撤销项。
+    pub undo: Option<ConsoleUndo>,
     /// 控制台内容区域在窗口中的实际矩形（由 console-root 的 on_layout 写入）。
     pub root_rect: [f32; 4],
     pub pinned_apps: Vec<String>,
     pub drag: Option<DeskDrag>,
+    pub folder_drag: Option<FolderDrag>,
     pub resize: Option<DeskResize>,
     pub app_menu: Option<AppMenuState>,
-    /// 桌面空白处右键菜单的窗口坐标；`None` 表示未打开。
+    /// 桌面空白处右键功能菜单的窗口坐标；`None` 表示未打开。
     pub desktop_menu: Option<[f32; 2]>,
-    /// 右键菜单里“添加已安装软件”的搜索框。
-    pub desktop_menu_search: TextEdit,
-    /// 弹窗打开时点到桌面 App 的意图：该次按压用于关闭弹窗并拖拽 / 抑制启动。
+    /// 弹窗打开时点到桌面项的意图：该次按压用于关闭弹窗并抑制主操作。
     pub menu_dismiss_item: Option<u64>,
     pub folder_panel: Option<u64>,
     pub rename_folder: Option<u64>,
     pub rename_input: TextEdit,
+    /// 文件夹重命名弹窗内的校验错误（例如名称为空）。
+    pub rename_error: Option<String>,
     /// 每个笔记小组件实例各自一个多行输入状态（按桌面项 id 区分）。
     pub notes: HashMap<u64, TextEdit>,
     pub note_error: Option<String>,
@@ -457,18 +516,22 @@ fn default_widget_id(kind: WidgetKind) -> u64 {
         WidgetKind::DevProjects => 2,
         WidgetKind::Notes => 3,
         WidgetKind::Music => 4,
+        WidgetKind::MediaSession => 5,
     }
+}
+
+/// 已下线的内置组件（「常用软件」等）：加载旧配置时静默清理。
+fn is_retired_widget(plugin_id: &str, widget_id: &str) -> bool {
+    let plugin = plugin_id.to_lowercase();
+    let widget = widget_id.to_lowercase();
+    widget == "quick_apps"
+        || plugin.contains("quick-apps")
+        || plugin.contains("quick_apps")
 }
 
 fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
     let note_id = note_id.unwrap_or_else(|| default_widget_id(WidgetKind::Notes));
     vec![
-        DeskItem {
-            id: 1,
-            kind: DeskItemKind::System,
-            w: SYSTEM_DEFAULT_SIZE.0,
-            h: SYSTEM_DEFAULT_SIZE.1,
-        },
         DeskItem {
             id: default_widget_id(WidgetKind::DevProjects),
             kind: WidgetKind::DevProjects.item_kind(),
@@ -516,7 +579,10 @@ fn sanitize_items(raw: Vec<DeskItem>) -> Vec<DeskItem> {
             } => {
                 let plugin_id = plugin_id.trim().to_string();
                 let widget_id = widget_id.trim().to_string();
-                if plugin_id.is_empty() || widget_id.is_empty() {
+                if plugin_id.is_empty()
+                    || widget_id.is_empty()
+                    || is_retired_widget(&plugin_id, &widget_id)
+                {
                     continue;
                 }
                 item.kind = DeskItemKind::Plugin {
@@ -573,18 +639,6 @@ fn sanitize_items(raw: Vec<DeskItem>) -> Vec<DeskItem> {
             }
         }
     }
-    if !has_system {
-        let id = used_ids.iter().copied().max().unwrap_or(0).saturating_add(1);
-        out.insert(
-            0,
-            DeskItem {
-                id,
-                kind: DeskItemKind::System,
-                w: SYSTEM_DEFAULT_SIZE.0,
-                h: SYSTEM_DEFAULT_SIZE.1,
-            },
-        );
-    }
     out
 }
 
@@ -592,25 +646,29 @@ impl ConsoleState {
     pub fn load() -> Self {
         let mut state = Self {
             items: Vec::new(),
+            slots: HashMap::new(),
             next_item_id: 1,
             picker_open: false,
-            picker_tab: PickerTab::Recommended,
-            picker_category: PickerCategory::All,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
             wallpaper_variant: 0,
             wallpaper_soft: false,
+            background_open: false,
+            undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
             pinned_apps: Vec::new(),
             drag: None,
+            folder_drag: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
-            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
             rename_input: TextEdit::default(),
+            rename_error: None,
             notes: HashMap::new(),
             note_error: None,
             music_tracks: Self::load_playlist(),
@@ -626,6 +684,9 @@ impl ConsoleState {
             && let Some(parsed) = Self::parse_config(&text)
         {
             state.items = sanitize_items(parsed.items);
+            let ids: HashSet<u64> = state.items.iter().map(|i| i.id).collect();
+            state.slots = parsed.slots;
+            state.slots.retain(|id, _| ids.contains(id));
             state.pinned_apps = parsed.pinned_apps;
             state.music_volume = parsed.music_volume.clamp(0.0, 1.0);
             state.music_muted = parsed.music_muted;
@@ -728,6 +789,7 @@ impl ConsoleState {
         }
         Some(ParsedConfig {
             items: default_items(note_id),
+            slots: HashMap::new(),
             pinned_apps: pinned,
             music_volume,
             music_muted,
@@ -736,6 +798,7 @@ impl ConsoleState {
 
     fn parse_v2_config(text: &str) -> Option<ParsedConfig> {
         let mut items: Vec<DeskItem> = Vec::new();
+        let mut slots: HashMap<u64, GridSlot> = HashMap::new();
         let mut pinned_apps: Vec<String> = Vec::new();
         let mut music_volume = 0.8f32;
         let mut music_muted = false;
@@ -876,6 +939,32 @@ impl ConsoleState {
                         }
                     }
                 }
+                "place" => {
+                    // 旧版自由坐标 / 连续坐标配置：手机桌面式只认整数网格槽位，忽略历史连续坐标。
+                }
+                "slot" => {
+                    let mut it = value.splitn(5, ':');
+                    let (Some(id), Some(page), Some(col), Some(row)) =
+                        (it.next(), it.next(), it.next(), it.next())
+                    else {
+                        continue;
+                    };
+                    if let (Ok(id), Ok(page), Ok(col), Ok(row)) = (
+                        id.trim().parse::<u64>(),
+                        page.trim().parse::<usize>(),
+                        col.trim().parse::<usize>(),
+                        row.trim().parse::<usize>(),
+                    ) {
+                        slots.insert(
+                            id,
+                            GridSlot {
+                                page: page.min(64),
+                                col: col.min(256),
+                                row: row.min(256),
+                            },
+                        );
+                    }
+                }
                 "hidden" => {
                     // 旧版 v2 配置的已隐藏列表：桌面 App 改为用户手动添加后不再使用该字段。
                 }
@@ -897,8 +986,11 @@ impl ConsoleState {
             }
         }
         let items = sanitize_items(items);
+        let ids: HashSet<u64> = items.iter().map(|i| i.id).collect();
+        slots.retain(|id, _| ids.contains(id));
         Some(ParsedConfig {
             items,
+            slots,
             pinned_apps,
             music_volume,
             music_muted,
@@ -909,6 +1001,12 @@ impl ConsoleState {
         let dir = crate::config_dir();
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+        let path = config_path();
+        std::fs::write(&path, self.config_text())
+            .map_err(|e| format!("无法写入 {}：{e}", path.display()))
+    }
+
+    pub(crate) fn config_text(&self) -> String {
         let mut out = String::from("version=2\n");
         for item in &self.items {
             match &item.kind {
@@ -948,13 +1046,20 @@ impl ConsoleState {
                 }
             }
         }
+        for item in &self.items {
+            if let Some(slot) = self.slots.get(&item.id) {
+                out.push_str(&format!(
+                    "slot={}:{}:{}:{}\n",
+                    item.id, slot.page, slot.col, slot.row
+                ));
+            }
+        }
         for app in &self.pinned_apps {
             out.push_str(&format!("pin={app}\n"));
         }
         out.push_str(&format!("music_volume={:.2}\n", self.music_volume));
         out.push_str(&format!("music_muted={}\n", u8::from(self.music_muted)));
-        let path = config_path();
-        std::fs::write(&path, out).map_err(|e| format!("无法写入 {}：{e}", path.display()))
+        out
     }
 
     pub fn save_playlist(&self) -> Result<(), String> {
@@ -972,21 +1077,30 @@ impl ConsoleState {
 
     /* ---------------- 网格布局 ---------------- */
 
+    /// 底部 Dock / 编辑工具栏是否占用 88px：普通态且没有任何 Dock 固定项时不占位。
+    pub fn bottom_bar_reserved(&self) -> bool {
+        self.edit_mode || !self.pinned_apps.is_empty()
+    }
+
     pub fn metrics(&self) -> DeskMetrics {
-        const ROOT_TOP: f32 = 12.0;
-        const ROOT_BOTTOM: f32 = 12.0;
-        const HEADER_H: f32 = 62.0;
-        const DOTS_H: f32 = 24.0;
-        const DOCK_H: f32 = 88.0;
+        // 与 console_view 实际结构一致：窗口根区域只扣底部 22px 分页圆点和
+        // Dock / 编辑工具栏（84px）；控制台没有额外顶栏或 12px 上下留白。
+        const DOTS_H: f32 = 22.0;
+        const BOTTOM_BAR_H: f32 = 84.0;
         const PAGE_PAD_V: f32 = 8.0;
+        let dock_h = if self.bottom_bar_reserved() {
+            BOTTOM_BAR_H
+        } else {
+            0.0
+        };
         let root_w = self.root_rect[2].max(360.0);
-        let root_h = self.root_rect[3].max(320.0);
-        let pager_h = (root_h - ROOT_TOP - ROOT_BOTTOM - HEADER_H - DOTS_H - DOCK_H).max(220.0);
+        let root_h = self.root_rect[3].max(204.0);
+        let pager_h = (root_h - DOTS_H - dock_h).max(160.0);
         let avail_w = (root_w - 56.0).max(320.0);
         let gap = if avail_w < 900.0 { 12.0 } else { 16.0 };
         let cols = (((avail_w + gap) / (98.0 + gap)).floor() as usize).clamp(4, 14);
         let cell = (avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32;
-        let inner_h = (pager_h - PAGE_PAD_V).max(160.0);
+        let inner_h = (pager_h - PAGE_PAD_V).max(120.0);
         let rows = (((inner_h + gap) / (cell + gap)).floor() as usize).clamp(2, 12);
         let grid_w = cols as f32 * cell + (cols - 1) as f32 * gap;
         let grid_h = rows as f32 * cell + (rows - 1) as f32 * gap;
@@ -1001,13 +1115,66 @@ impl ConsoleState {
     }
 
     pub fn layout(&self) -> DeskLayout {
+        self.layout_for_items(&self.items)
+    }
+
+    /// 按给定 items 计算网格布局：记录在 `slots` 的项严格落在指定整数格位；
+    /// 未记录槽位的新项 / 旧配置只做一次性兜底排布，绝不移动已有槽位的项。
+    pub fn layout_for_items(&self, items: &[DeskItem]) -> DeskLayout {
         let metrics = self.metrics();
         let root = self.root_rect;
         let cols = metrics.cols;
         let rows = metrics.rows;
+        let bottom_h = if self.bottom_bar_reserved() { 84.0 } else { 0.0 };
+        let pager_h = (root[3] - 22.0 - bottom_h).max(220.0);
+        let grid_x = root[0] + (root[2] - metrics.grid_w) / 2.0;
+        let grid_y = root[1] + (pager_h - metrics.grid_h) / 2.0;
         let mut pages: Vec<Vec<PlacedItem>> = vec![Vec::new()];
         let mut occ: Vec<HashSet<(usize, usize)>> = vec![HashSet::new()];
-        for (index, item) in self.items.iter().enumerate() {
+        let mut fixed_ids: HashSet<u64> = HashSet::new();
+
+        // 第一遍：显式网格槽位（夹回当前窗口可用范围；冲突时退回兜底）。
+        for (index, item) in items.iter().enumerate() {
+            let Some(slot) = self.slots.get(&item.id).copied() else {
+                continue;
+            };
+            let w = (item.w as usize).clamp(1, cols);
+            let h = (item.h as usize).clamp(1, rows);
+            let page = slot.page.min(64);
+            let col = slot.col.min(cols.saturating_sub(w));
+            let row = slot.row.min(rows.saturating_sub(h));
+            while pages.len() <= page {
+                pages.push(Vec::new());
+                occ.push(HashSet::new());
+            }
+            let fits = (0..h).all(|dy| {
+                (0..w).all(|dx| !occ[page].contains(&(col + dx, row + dy)))
+            });
+            if !fits {
+                continue;
+            }
+            for dy in 0..h {
+                for dx in 0..w {
+                    occ[page].insert((col + dx, row + dy));
+                }
+            }
+            pages[page].push(PlacedItem {
+                item_index: index,
+                item_id: item.id,
+                page,
+                x: col,
+                y: row,
+                w,
+                h,
+            });
+            fixed_ids.insert(item.id);
+        }
+
+        // 第二遍：没有槽位的项用首次适配兜底，已有槽位的项保持不动。
+        for (index, item) in items.iter().enumerate() {
+            if fixed_ids.contains(&item.id) {
+                continue;
+            }
             let (mut w, mut h) = (
                 (item.w as usize).clamp(1, cols),
                 (item.h as usize).clamp(1, rows),
@@ -1065,10 +1232,6 @@ impl ConsoleState {
                 }
             }
         }
-        let page_h = (root[3] - 24.0 - 62.0 - 24.0 - 88.0).max(220.0);
-        let pager_y = root[1] + 12.0 + 62.0;
-        let grid_x = root[0] + (root[2] - metrics.grid_w) / 2.0;
-        let grid_y = pager_y + (page_h - metrics.grid_h) / 2.0;
         DeskLayout {
             root,
             metrics,
@@ -1077,6 +1240,130 @@ impl ConsoleState {
             page_w: root[2].max(360.0),
             pages,
         }
+    }
+
+    /// 把当前布局的槽位固化到 `slots`（只补缺失项）：之后增删、拖动只改目标项，
+    /// 不会自动整理或移动其他桌面项。
+    pub fn freeze_slots(&mut self) {
+        let layout = self.layout();
+        let mut add: Vec<(u64, GridSlot)> = Vec::new();
+        for placed in layout.pages.iter().flatten() {
+            if !self.slots.contains_key(&placed.item_id) {
+                add.push((
+                    placed.item_id,
+                    GridSlot {
+                        page: placed.page,
+                        col: placed.x,
+                        row: placed.y,
+                    },
+                ));
+            }
+        }
+        for (id, slot) in add {
+            self.slots.insert(id, slot);
+        }
+    }
+
+    pub fn retain_slots(&mut self) {
+        let ids: HashSet<u64> = self.items.iter().map(|i| i.id).collect();
+        self.slots.retain(|id, _| ids.contains(id));
+    }
+
+    pub fn clear_slots(&mut self) {
+        self.slots.clear();
+    }
+
+    /// 把桌面项放到指定整数网格槽位（越界自动夹回），返回槽位是否变化。
+    pub fn place_item_at_slot(
+        &mut self,
+        layout: &DeskLayout,
+        item_id: u64,
+        slot: GridSlot,
+    ) -> bool {
+        let Some(item) = self.item(item_id).cloned() else {
+            return false;
+        };
+        let m = &layout.metrics;
+        let w = (item.w as usize).clamp(1, m.cols);
+        let h = (item.h as usize).clamp(1, m.rows);
+        let normalized = GridSlot {
+            page: slot.page.min(64),
+            col: slot.col.min(m.cols.saturating_sub(w)),
+            row: slot.row.min(m.rows.saturating_sub(h)),
+        };
+        let changed = self.slots.get(&item_id).copied() != Some(normalized);
+        if changed {
+            self.slots.insert(item_id, normalized);
+        }
+        changed
+    }
+
+    /// 在指定页为给定尺寸找到离期望格最近的空闲整数槽位（不移动任何其他项）。
+    pub fn nearest_free_slot_for(
+        &self,
+        layout: &DeskLayout,
+        page: usize,
+        w: u8,
+        h: u8,
+        desired_col: usize,
+        desired_row: usize,
+        exclude: Option<u64>,
+    ) -> Option<GridSlot> {
+        let m = &layout.metrics;
+        let w = (w as usize).clamp(1, m.cols);
+        let h = (h as usize).clamp(1, m.rows);
+        let max_col = m.cols.saturating_sub(w);
+        let max_row = m.rows.saturating_sub(h);
+        let entries = layout.pages.get(page)?;
+        let mut occ: HashSet<(usize, usize)> = HashSet::new();
+        for p in entries {
+            if Some(p.item_id) == exclude {
+                continue;
+            }
+            for dy in 0..p.h {
+                for dx in 0..p.w {
+                    occ.insert((p.x + dx, p.y + dy));
+                }
+            }
+        }
+        let dc = desired_col.min(max_col);
+        let dr = desired_row.min(max_row);
+        let mut best: Option<((usize, usize, usize), usize, usize)> = None;
+        for row in 0..=max_row {
+            for col in 0..=max_col {
+                let fits = (0..h)
+                    .all(|dy| (0..w).all(|dx| !occ.contains(&(col + dx, row + dy))));
+                if !fits {
+                    continue;
+                }
+                let key = (col.abs_diff(dc).pow(2) + row.abs_diff(dr).pow(2), row, col);
+                if best.is_none_or(|(best_key, _, _)| key < best_key) {
+                    best = Some((key, col, row));
+                }
+            }
+        }
+        best.map(|(_, col, row)| GridSlot { page, col, row })
+    }
+
+    /// 在指定页找到离期望格最近的空闲整数槽位（不移动任何其他项）。
+    pub fn nearest_free_slot(
+        &self,
+        layout: &DeskLayout,
+        item_id: u64,
+        page: usize,
+        desired_col: usize,
+        desired_row: usize,
+    ) -> Option<GridSlot> {
+        let item = self.item(item_id)?;
+        self.nearest_free_slot_for(
+            layout,
+            page,
+            item.w,
+            item.h,
+            desired_col,
+            desired_row,
+            Some(item_id),
+        )
     }
 
     pub fn set_window_rect(&mut self, rect: [f32; 4]) -> bool {
@@ -1124,7 +1411,35 @@ impl ConsoleState {
             .any(|i| i.kind.widget_plugin() == Some(kind))
     }
 
+    pub fn has_system(&self) -> bool {
+        self.items.iter().any(|i| i.is_system())
+    }
+
+    /// 「系统功能」作为可选小组件手动添加（最多一个）。
+    pub fn add_system(&mut self) -> Option<u64> {
+        if self.has_system() {
+            return None;
+        }
+        self.freeze_slots();
+        let id = self.alloc_id();
+        self.items.push(DeskItem {
+            id,
+            kind: DeskItemKind::System,
+            w: SYSTEM_DEFAULT_SIZE.0,
+            h: SYSTEM_DEFAULT_SIZE.1,
+        });
+        Some(id)
+    }
+
+    pub fn pinned_active_count(&self, present: impl Fn(&str) -> bool) -> usize {
+        self.pinned_apps
+            .iter()
+            .filter(|id| present(id))
+            .count()
+    }
+
     pub fn add_widget(&mut self, kind: WidgetKind) -> u64 {
+        self.freeze_slots();
         let id = self.alloc_id();
         let (w, h) = kind.default_size();
         self.items.push(DeskItem {
@@ -1148,6 +1463,7 @@ impl ConsoleState {
         min_w: u8,
         min_h: u8,
     ) -> u64 {
+        self.freeze_slots();
         let id = self.alloc_id();
         let min_w = min_w.max(PLUGIN_MIN_SIZE.0);
         let min_h = min_h.max(PLUGIN_MIN_SIZE.1);
@@ -1174,11 +1490,13 @@ impl ConsoleState {
 
     pub fn remove_item(&mut self, id: u64) -> Option<DeskItemKind> {
         let idx = self.items.iter().position(|i| i.id == id)?;
+        self.freeze_slots();
         let item = self.items.remove(idx);
+        self.slots.remove(&id);
         if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
             self.notes.remove(&id);
         }
-        if self.app_menu.as_ref().is_some_and(|m| m.item_id == id) {
+        if self.app_menu.as_ref().is_some_and(|m| m.item_id == Some(id)) {
             self.app_menu = None;
         }
         if self.folder_panel == Some(id) {
@@ -1211,13 +1529,14 @@ impl ConsoleState {
     /// 从桌面移除 App（可随时从软件库详情或「添加小部件 → 添加应用」重新添加）。
     /// 不删除 App 本身，也允许之后再次手动添加到桌面。
     pub fn hide_app(&mut self, app_id: &str) -> bool {
+        self.freeze_slots();
         let mut changed = false;
         let mut out: Vec<DeskItem> = Vec::new();
         for mut item in self.items.drain(..) {
             match item.kind.clone() {
                 DeskItemKind::App { app_id: id } if id == app_id => {
                     changed = true;
-                    if self.app_menu.as_ref().is_some_and(|m| m.item_id == item.id) {
+                    if self.app_menu.as_ref().is_some_and(|m| m.item_id == Some(item.id)) {
                         self.app_menu = None;
                     }
                 }
@@ -1234,6 +1553,7 @@ impl ConsoleState {
                         item.kind = DeskItemKind::App {
                             app_id: rest.into_iter().next().unwrap(),
                         };
+                        item.clamp_size();
                         out.push(item);
                     }
                 }
@@ -1241,6 +1561,7 @@ impl ConsoleState {
             }
         }
         self.items = out;
+        self.retain_slots();
         changed
     }
 
@@ -1248,6 +1569,7 @@ impl ConsoleState {
         if self.app_on_desktop(app_id) {
             return false;
         }
+        self.freeze_slots();
         let id = self.alloc_id();
         self.items.push(DeskItem {
             id,
@@ -1267,6 +1589,7 @@ impl ConsoleState {
     /// 与 Dock 扫描结果同步：只移除已经卸载、不再存在的 App，不会自动添加新软件。
     /// 桌面 AppIcon 由用户从软件库详情或「添加小部件 → 添加应用」手动添加。
     pub fn sync_apps(&mut self, present: &[String]) -> bool {
+        self.freeze_slots();
         let present_set: HashSet<&str> = present.iter().map(|s| s.as_str()).collect();
         let mut changed = false;
         let mut out: Vec<DeskItem> = Vec::new();
@@ -1295,6 +1618,7 @@ impl ConsoleState {
                         item.kind = DeskItemKind::App {
                             app_id: rest.into_iter().next().unwrap(),
                         };
+                        item.clamp_size();
                         out.push(item);
                     }
                 }
@@ -1302,17 +1626,11 @@ impl ConsoleState {
             }
         }
         self.items = out;
-        if !self.items.iter().any(|i| i.is_system()) {
-            let id = self.alloc_id();
-            self.items.insert(
-                0,
-                DeskItem {
-                    id,
-                    kind: DeskItemKind::System,
-                    w: SYSTEM_DEFAULT_SIZE.0,
-                    h: SYSTEM_DEFAULT_SIZE.1,
-                },
-            );
+        self.retain_slots();
+        let before_pins = self.pinned_apps.len();
+        self.pinned_apps
+            .retain(|id| present_set.contains(id.as_str()));
+        if self.pinned_apps.len() != before_pins {
             changed = true;
         }
         changed
@@ -1321,7 +1639,7 @@ impl ConsoleState {
     /// 软件被卸载后，从桌面与文件夹中彻底移除。
     pub fn remove_app_everywhere(&mut self, app_id: &str) {
         let _ = self.hide_app(app_id);
-        if self.app_menu.as_ref().is_some_and(|m| m.app_id == app_id) {
+        if self.app_menu.as_ref().is_some_and(|m| matches!(&m.target, DeskMenuTarget::App { app_id: id } if id == app_id)) {
             self.app_menu = None;
         }
     }
@@ -1340,7 +1658,13 @@ impl ConsoleState {
             DeskItemKind::App { app_id } => app_id.clone(),
             _ => return None,
         };
+        self.freeze_slots();
         let folder_id = self.alloc_id();
+        let inherited = self.slots.remove(&target_id);
+        self.slots.remove(&dragged_id);
+        if let Some(slot) = inherited {
+            self.slots.insert(folder_id, slot);
+        }
         let folder = DeskItem {
             id: folder_id,
             kind: DeskItemKind::Folder {
@@ -1368,11 +1692,13 @@ impl ConsoleState {
         let DeskItemKind::App { app_id } = self.items[app_idx].kind.clone() else {
             return false;
         };
+        self.freeze_slots();
         if let DeskItemKind::Folder { apps, .. } = &mut self.items[folder_idx].kind
             && !apps.iter().any(|id| id == &app_id)
         {
             apps.push(app_id);
         }
+        self.slots.remove(&app_item_id);
         self.items.remove(app_idx);
         true
     }
@@ -1381,14 +1707,19 @@ impl ConsoleState {
         let Some(idx) = self.items.iter().position(|i| i.id == folder_id) else {
             return false;
         };
+        self.freeze_slots();
         let item = self.items.remove(idx);
         let DeskItemKind::Folder { apps, .. } = item.kind else {
             self.items.insert(idx, item);
             return false;
         };
+        let mut folder_slot = self.slots.remove(&folder_id);
         let mut insert_at = idx;
         for app_id in apps {
             let id = self.alloc_id();
+            if let Some(slot) = folder_slot.take() {
+                self.slots.insert(id, slot);
+            }
             self.items.insert(
                 insert_at,
                 DeskItem {
@@ -1414,6 +1745,7 @@ impl ConsoleState {
         let Some(idx) = self.items.iter().position(|i| i.id == folder_id) else {
             return false;
         };
+        self.freeze_slots();
         let folder_level;
         if let DeskItemKind::Folder { apps, .. } = &mut self.items[idx].kind {
             if !apps.iter().any(|id| id == app_id) {
@@ -1463,6 +1795,7 @@ impl ConsoleState {
                 self.folder_panel = None;
             }
         }
+        self.retain_slots();
         true
     }
 
@@ -1728,6 +2061,7 @@ impl ConsoleState {
 #[derive(Debug, PartialEq)]
 struct ParsedConfig {
     items: Vec<DeskItem>,
+    slots: HashMap<u64, GridSlot>,
     pinned_apps: Vec<String>,
     music_volume: f32,
     music_muted: bool,
@@ -1759,11 +2093,12 @@ mod tests {
             "version=1\nwidget=3:notes\npin=reg-a\nmusic_volume=0.5\nmusic_muted=1\n",
         )
         .unwrap();
-        assert_eq!(parsed.items.len(), 4);
+        assert_eq!(parsed.items.len(), 3);
         assert!(parsed
             .items
             .iter()
             .any(|i| i.kind.widget_plugin() == Some(WidgetKind::Notes) && i.id == 3));
+        assert!(!parsed.items.iter().any(|i| i.is_system()), "系统功能卡不再默认预置");
         assert!(parsed.pinned_apps.contains(&"reg-a".to_string()));
         assert!(parsed.music_muted);
         assert_eq!(ConsoleState::parse_config("garbage"), None);
@@ -1805,7 +2140,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_converts_small_folders_and_ensures_system() {
+    fn sanitize_converts_small_folders_without_forcing_system() {
         let items = sanitize_items(vec![
             DeskItem {
                 id: 5,
@@ -1825,41 +2160,84 @@ mod tests {
                 h: 1,
             },
         ]);
-        assert!(items[0].is_system(), "missing system inserted first");
+        assert!(!items.iter().any(|i| i.is_system()), "系统功能卡不再强制补入");
         assert_eq!(
-            items[1].kind,
+            items[0].kind,
             DeskItemKind::App {
                 app_id: "wechat".into()
             }
         );
-        assert_eq!((items[1].w, items[1].h), (2, 2));
+        assert_eq!((items[0].w, items[0].h), (2, 2));
         // 重复的 App 项会被丢弃
-        assert_eq!(items.len(), 2);
-    }
+        assert_eq!(items.len(), 1);
 
-    #[test]
-    fn layout_packs_default_desktop_with_12_cols_and_5_rows() {
+        // 系统功能卡可作为可选小组件手动添加，最多一个。
         let mut state = ConsoleState {
             items: default_items(Some(3)),
-            next_item_id: 5,
+            slots: HashMap::new(),
+            next_item_id: 9,
             picker_open: false,
-            picker_tab: PickerTab::Recommended,
-            picker_category: PickerCategory::All,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
             wallpaper_variant: 0,
             wallpaper_soft: false,
+            background_open: false,
+            undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
             pinned_apps: Vec::new(),
             drag: None,
+            folder_drag: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
-            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
             rename_input: TextEdit::default(),
+            rename_error: None,
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        };
+        assert!(state.add_system().is_some());
+        assert!(state.has_system());
+        assert!(state.add_system().is_none());
+    }
+
+    #[test]
+    fn layout_packs_default_desktop_with_12_cols_and_full_height_rows() {
+        let mut state = ConsoleState {
+            items: default_items(Some(3)),
+            slots: HashMap::new(),
+            next_item_id: 5,
+            picker_open: false,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            background_open: false,
+            undo: None,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            folder_drag: None,
+            resize: None,
+            app_menu: None,
+            desktop_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            rename_error: None,
             notes: HashMap::new(),
             note_error: None,
             music_tracks: Vec::new(),
@@ -1871,14 +2249,19 @@ mod tests {
         };
         let layout = state.layout();
         assert_eq!(layout.metrics.cols, 12);
-        assert_eq!(layout.metrics.rows, 5);
+        // 无 Dock 固定项时不再为底部 Dock 预留高度：实际可用区可排满 7 行，
+        // 上下仅剩不足一格宽的空隙（不再被旧顶栏 / 留白常量扣出大块死区）。
+        assert_eq!(layout.metrics.rows, 7);
+        let pager_h = state.root_rect[3] - 22.0;
+        assert!((pager_h - layout.metrics.grid_h) < (layout.metrics.cell + layout.metrics.gap));
         assert_eq!(layout.pages.len(), 1);
-        let sys = layout.pages[0].iter().find(|p| p.item_id == 1).unwrap();
-        assert_eq!((sys.x, sys.y, sys.w, sys.h), (0, 0, 3, 2));
+        assert!(!state.has_system());
         let projects = layout.pages[0].iter().find(|p| p.item_id == 2).unwrap();
-        assert_eq!((projects.x, projects.y, projects.w, projects.h), (3, 0, 4, 2));
+        assert_eq!((projects.x, projects.y, projects.w, projects.h), (0, 0, 4, 2));
+        let notes = layout.pages[0].iter().find(|p| p.item_id == 3).unwrap();
+        assert_eq!((notes.x, notes.y, notes.w, notes.h), (4, 0, 3, 2));
         let music = layout.pages[0].iter().find(|p| p.item_id == 4).unwrap();
-        assert_eq!((music.x, music.y), (0, 2));
+        assert_eq!((music.x, music.y), (7, 0));
         // 默认桌面不自动展示所有软件，sync_apps 只清理已不存在的 App。
         let present: Vec<String> = ["wechat", "vscode", "chrome"].map(String::from).to_vec();
         assert!(!state.sync_apps(&present));
@@ -1896,25 +2279,29 @@ mod tests {
     fn merge_and_dissolve_folder_and_sizes() {
         let mut state = ConsoleState {
             items: default_items(Some(3)),
+            slots: HashMap::new(),
             next_item_id: 5,
             picker_open: false,
-            picker_tab: PickerTab::Recommended,
-            picker_category: PickerCategory::All,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
             wallpaper_variant: 0,
             wallpaper_soft: false,
+            background_open: false,
+            undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
             pinned_apps: Vec::new(),
             drag: None,
+            folder_drag: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
-            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
             rename_input: TextEdit::default(),
+            rename_error: None,
             notes: HashMap::new(),
             note_error: None,
             music_tracks: Vec::new(),
@@ -1949,6 +2336,134 @@ mod tests {
     }
 
     #[test]
+    fn layout_snaps_every_item_to_grid_cells_and_ignores_legacy_place_lines() {
+        let mut state = ConsoleState {
+            items: default_items(Some(3)),
+            slots: HashMap::new(),
+            next_item_id: 5,
+            picker_open: false,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
+            page: 0,
+            edit_mode: false,
+            wallpaper_variant: 0,
+            wallpaper_soft: false,
+            background_open: false,
+            undo: None,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: Vec::new(),
+            drag: None,
+            folder_drag: None,
+            resize: None,
+            app_menu: None,
+            desktop_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            rename_error: None,
+            notes: HashMap::new(),
+            note_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+        };
+        let layout = state.layout();
+        let pitch = layout.metrics.cell + layout.metrics.gap;
+        for placed in layout.pages.iter().flatten() {
+            let rect = layout.item_rect(placed);
+            assert!((rect[0] - (layout.grid_x + placed.x as f32 * pitch)).abs() < 0.01);
+            assert!((rect[1] - (layout.grid_y + placed.y as f32 * pitch)).abs() < 0.01);
+        }
+
+        // 拖放只移动目标项并吸附到整数网格槽位，其他项不自动整理。
+        state.freeze_slots();
+        let before = state.layout();
+        let notes_before = before.placed(3).unwrap().clone();
+        let music_before = before.placed(4).unwrap().clone();
+        assert!(state.place_item_at_slot(
+            &before,
+            2,
+            GridSlot {
+                page: 0,
+                col: 8,
+                row: 4,
+            }
+        ));
+        let moved = state.layout();
+        let projects = moved.placed(2).unwrap();
+        assert_eq!((projects.x, projects.y), (8, 4));
+        let notes_after = moved.placed(3).unwrap();
+        let music_after = moved.placed(4).unwrap();
+        assert_eq!((notes_after.x, notes_after.y), (notes_before.x, notes_before.y));
+        assert_eq!((music_after.x, music_after.y), (music_before.x, music_before.y));
+
+        // 最近空闲格吸附不会覆盖其他项。
+        let snap = state.nearest_free_slot(&moved, 2, 0, 3, 0).unwrap();
+        assert_eq!(snap.page, 0);
+        assert!((snap.col, snap.row) != (3, 0));
+
+        let text = state.config_text();
+        assert!(text.contains("slot=2:0:8:4"));
+        let parsed = ConsoleState::parse_config(&text).expect("slot config parses");
+        assert_eq!(
+            parsed.slots.get(&2),
+            Some(&GridSlot {
+                page: 0,
+                col: 8,
+                row: 4
+            })
+        );
+
+        // 模拟旧版自由坐标配置：忽略 place 行，仅恢复整数 slot 行。
+        let legacy = format!("{}place=2:0:0.12345:0.54321\n", state.config_text());
+        let parsed = ConsoleState::parse_config(&legacy).expect("legacy config parses");
+        assert!(parsed.slots.contains_key(&2));
+        state.slots = parsed.slots;
+        state.items = sanitize_items(parsed.items);
+        let legacy_text = state.config_text();
+        assert!(!legacy_text.contains("place="));
+        let resized = state.layout();
+        let projects = resized.pages[0].iter().find(|p| p.item_id == 2).unwrap();
+        assert_eq!((projects.x, projects.y), (8, 4));
+    }
+
+    #[test]
+    fn folders_support_rectangular_sizes() {
+        let mut folder = DeskItem {
+            id: 1,
+            kind: DeskItemKind::Folder {
+                name: "宽文件夹".into(),
+                apps: vec!["a".into(), "b".into()],
+            },
+            w: 4,
+            h: 2,
+        };
+        folder.clamp_size();
+        assert_eq!((folder.w, folder.h), (4, 2));
+        assert!(!folder.is_square());
+
+        let mut too_big = folder.clone();
+        too_big.w = 99;
+        too_big.h = 99;
+        too_big.clamp_size();
+        assert_eq!((too_big.w, too_big.h), (MAX_WIDGET_W, MAX_WIDGET_H));
+
+        let mut app = DeskItem {
+            id: 2,
+            kind: DeskItemKind::App { app_id: "a".into() },
+            w: 2,
+            h: 1,
+        };
+        app.clamp_size();
+        assert_eq!((app.w, app.h), (2, 2));
+        assert!(app.is_square());
+    }
+
+    #[test]
     fn music_track_title_uses_file_stem() {
         let track = MusicTrack::from_path(r"C:\Music\夜的第七章.mp3");
         assert_eq!(track.title, "夜的第七章");
@@ -1962,25 +2477,29 @@ mod plugin_size_tests {
     fn test_console_state() -> ConsoleState {
         ConsoleState {
             items: default_items(Some(3)),
+            slots: HashMap::new(),
             next_item_id: 5,
             picker_open: false,
-            picker_tab: PickerTab::Recommended,
-            picker_category: PickerCategory::All,
+            picker_tab: PickerTab::Widgets,
+            picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
             wallpaper_variant: 0,
             wallpaper_soft: false,
+            background_open: false,
+            undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
             pinned_apps: Vec::new(),
             drag: None,
+            folder_drag: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
-            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
             rename_input: TextEdit::default(),
+            rename_error: None,
             notes: HashMap::new(),
             note_error: None,
             music_tracks: Vec::new(),

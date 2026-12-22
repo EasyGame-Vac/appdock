@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 appdock-core.workspace = true
+appdock-media.workspace = true
 rune.workspace = true
 rune-update.workspace = true
 serde = { version = "1", features = ["derive"] }

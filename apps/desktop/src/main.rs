@@ -11,11 +11,23 @@ use rune::{App, AppSpec, Key, KeyEvent, Tx};
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
+    if !rune::is_headless() {
+        changed |= s.sync_scan_cache();
+    }
     changed |= s.sync_console_desktop();
     changed |= s.poll_updater(tx);
     changed |= s.poll_host_activity();
     changed |= s.prune_navigation();
     changed |= s.poll_console();
+    changed |= s.poll_ai();
+    changed |= s.poll_assistant();
+    if s.assistant.busy {
+        tx.wake_after(std::time::Duration::from_millis(120));
+    }
+    if s.console.undo.is_some() {
+        tx.wake_after(std::time::Duration::from_millis(200));
+    }
+    changed |= s.poll_media_session();
     changed |= s.poll_devctl(now);
     changed |= s.poll_plugins(now);
     changed |= s.poll_market();
@@ -28,6 +40,9 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(wait) = s.devctl_next_wake(now) {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
+    }
+    if let Some(wait) = s.media_session_next_wake() {
+        tx.wake_after(wait);
     }
     if let Some(wait) = s.plugins_next_wake(now) {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
@@ -91,10 +106,19 @@ fn windows_update_hooks() {
 fn windows_update_hooks() {}
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(ev.key, Key::Function(11)) || (ev.is_command('b') && ev.mods.shift) {
+        s.toggle_big_picture(tx);
+        return true;
+    }
+    if s.assistant.open && !matches!(ev.key, Key::Escape) {
+        return false;
+    }
     if ev.is_command('k') {
         s.settings_open = false;
         s.nav_menu_open = false;
         s.console.desktop_menu = None;
+        s.console.background_open = false;
+        s.console.picker_open = false;
         s.dock.close_drawer();
         s.close_detail();
         s.go_page(Page::Library);
@@ -102,6 +126,14 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if matches!(ev.key, Key::Escape) {
+        if s.ai_confirm.is_some() {
+            s.ai_cancel_confirm();
+            return true;
+        }
+        if s.assistant.open {
+            s.assistant_close();
+            return true;
+        }
         if s.nav_menu_open {
             s.nav_menu_open = false;
             return true;
@@ -141,6 +173,13 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.close_detail();
             return true;
         }
+        if s.big_picture {
+            s.exit_big_picture(tx);
+            return true;
+        }
+    }
+    if s.ai_confirm.is_some() {
+        return false;
     }
     if matches!(ev.key, Key::Left | Key::Right)
         && s.page == Page::Console
@@ -149,6 +188,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !s.settings_open
         && !s.dock.drawer_open
         && !s.console.picker_open
+        && !s.console.background_open
         && s.console.folder_panel.is_none()
         && s.console.rename_folder.is_none()
         && s.console.app_menu.is_none()
@@ -205,6 +245,27 @@ fn scene_plugin_market(s: &mut AppState) {
 fn scene_plugin_github(s: &mut AppState) {
     prime_console(s);
     s.plugin_market_open(appdock_ui::plugin_market::MarketTab::GitHub);
+}
+
+fn scene_plugin_explore(s: &mut AppState) {
+    prime_console(s);
+    s.plugin_market_open(appdock_ui::plugin_market::MarketTab::Explore);
+    s.market.prime_explore_blocking();
+}
+
+fn scene_plugin_multi(s: &mut AppState) {
+    prime_console(s);
+    s.plugin_market_open(appdock_ui::plugin_market::MarketTab::GitHub);
+    if let Ok(source) =
+        appdock_core::github::GitHubSource::parse("EasyGame-Vac/appdock-plugins")
+    {
+        s.market.prime_repo_blocking(source);
+    }
+}
+
+fn scene_big_picture(s: &mut AppState) {
+    prime_console(s);
+    s.big_picture = true;
 }
 
 fn add_demo_apps(s: &mut AppState, count: usize) {
@@ -564,6 +625,9 @@ fn main() {
             ("plugin-page", scene_plugin_page),
             ("plugin-market", scene_plugin_market),
             ("plugin-github", scene_plugin_github),
+            ("plugin-explore", scene_plugin_explore),
+            ("plugin-multi", scene_plugin_multi),
+            ("big-picture", scene_big_picture),
             ("devlogs", scene_devlogs),
             ("update", scene_update),
             ("drawer", scene_drawer),

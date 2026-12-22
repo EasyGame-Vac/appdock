@@ -1,0 +1,789 @@
+//! AppDock AI 接入（P0）：本地 MCP Server（Streamable HTTP）+ OpenCode 一键接入/断开。
+//!
+//! - 服务器线程只负责 HTTP / JSON-RPC 协议；工具执行统一投递到 Rune 主线程（`poll_ai`），
+//!   与 UI 共用同一份 AppState 与动作语义，不产生影子写入实例。
+//! - 仅暴露只读与可撤销动作（P0）；高影响动作（更新 / 卸载 / 结束运行 / 插件安装）不在 P0 暴露。
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rune::Waker;
+use serde_json::{Value, json};
+
+pub const SERVER_NAME: &str = "appdock";
+pub const DEFAULT_PORT: u16 = 47321;
+const MAX_BODY: usize = 1024 * 1024;
+
+pub struct AiRequest {
+    pub name: String,
+    pub arguments: Value,
+    pub reply: SyncSender<Result<Value, String>>,
+}
+
+/// C 类高影响动作的计划：必须先由 `confirm_plan` 在 AppDock 原生弹窗确认，用户点击后才执行。
+#[derive(Clone, Debug)]
+pub enum AiPlanKind {
+    Update { winget_ids: Vec<String> },
+    Uninstall { app_id: String },
+    StopApp { app_id: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct AiPlan {
+    pub id: String,
+    pub kind: AiPlanKind,
+    pub title: String,
+    pub summary: String,
+    pub lines: Vec<String>,
+    pub risks: Vec<String>,
+    pub created_at: f64,
+    pub expires_at: f64,
+}
+
+pub struct AiState {
+    tx: Option<Sender<AiRequest>>,
+    rx: Option<Receiver<AiRequest>>,
+    enabled_flag: Arc<AtomicBool>,
+    waker: Option<Waker>,
+    pub enabled: bool,
+    pub started: bool,
+    pub port: Option<u16>,
+    pub url: Option<String>,
+    pub token: String,
+    pub config_note: String,
+    pub status_message: Option<String>,
+}
+
+impl Default for AiState {
+    fn default() -> Self {
+        Self {
+            tx: None,
+            rx: None,
+            enabled_flag: Arc::new(AtomicBool::new(true)),
+            waker: None,
+            enabled: true,
+            started: false,
+            port: None,
+            url: None,
+            token: String::new(),
+            config_note: String::new(),
+            status_message: None,
+        }
+    }
+}
+
+impl AiState {
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    pub fn set_enabled(&mut self, on: bool) {
+        self.enabled = on;
+        self.enabled_flag.store(on, Ordering::Relaxed);
+    }
+
+    pub fn drain_requests(&mut self) -> Vec<AiRequest> {
+        let Some(rx) = &self.rx else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(req) => out.push(req),
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        out
+    }
+
+    /// 启动本地 MCP HTTP 服务（只应在真实窗口模式调用；无头场景 / 测试不启动）。
+    /// 端口优先使用固定 `DEFAULT_PORT`，被占用时退回临时端口；token 持久化在
+    /// `%APPDATA%\AppDock\ai-bridge.ini`，保证 OpenCode 配置跨重启有效。
+    pub fn start(&mut self, dir: &Path) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let (token, saved_port) = load_or_create_bridge(dir);
+        self.token = token.clone();
+        let listener = match TcpListener::bind(("127.0.0.1", DEFAULT_PORT)) {
+            Ok(l) => l,
+            Err(_) => match TcpListener::bind(("127.0.0.1", 0)) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.config_note = format!("本地 MCP 服务启动失败：{e}");
+                    return;
+                }
+            },
+        };
+        let _ = saved_port;
+        let port = match listener.local_addr() {
+            Ok(addr) => addr.port(),
+            Err(e) => {
+                self.config_note = format!("无法获取本地 MCP 端口：{e}");
+                return;
+            }
+        };
+        self.port = Some(port);
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        self.url = Some(url.clone());
+        save_bridge(dir, port, &token);
+
+        let (tx, rx) = channel::<AiRequest>();
+        self.tx = Some(tx.clone());
+        self.rx = Some(rx);
+        let enabled = self.enabled_flag.clone();
+        let waker = self.waker.clone();
+        let token_thread = token.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let tx = tx.clone();
+                let token = token_thread.clone();
+                let enabled = enabled.clone();
+                let waker = waker.clone();
+                thread::spawn(move || {
+                    handle_connection(stream, &token, &enabled, &tx, &waker);
+                });
+            }
+        });
+        self.config_note = "本地 MCP 服务运行中（仅本机回环 127.0.0.1，需要本地随机令牌）".into();
+    }
+
+    pub fn linked_opencode(&self) -> bool {
+        opencode_linked()
+    }
+}
+
+/* ---------------- 持久化 bridge 信息 ---------------- */
+
+fn bridge_path(dir: &Path) -> PathBuf {
+    dir.join("ai-bridge.ini")
+}
+
+fn random_token() -> String {
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+        ^ (std::process::id() as u64).rotate_left(17);
+    let mut out = String::new();
+    for _ in 0..32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        out.push(char::from_digit(((seed & 0xf) as u32) % 16, 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn load_or_create_bridge(dir: &Path) -> (String, Option<u16>) {
+    let mut token = String::new();
+    let mut port = None;
+    if let Ok(text) = std::fs::read_to_string(bridge_path(dir)) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k.trim() {
+                    "token" if v.trim().len() >= 16 => token = v.trim().to_string(),
+                    "port" => port = v.trim().parse::<u16>().ok(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if token.is_empty() {
+        token = random_token();
+    }
+    (token, port)
+}
+
+fn save_bridge(dir: &Path, port: u16, token: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let text = format!("port={port}\ntoken={token}\n");
+    let _ = std::fs::write(bridge_path(dir), text);
+}
+
+/* ---------------- HTTP / MCP 协议处理 ---------------- */
+
+fn read_http(stream: &mut TcpStream) -> Result<(String, String, HashMap<String, String>, Vec<u8>), String> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("连接提前关闭".into());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_bytes(&buf, b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > 64 * 1024 {
+            return Err("请求头过大".into());
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..header_end - 4]).to_string();
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("").to_string();
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+    }
+    let len = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if len > MAX_BODY {
+        return Err("请求体过大".into());
+    }
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < len {
+        let n = stream.read(&mut tmp).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(len);
+    Ok((method, path, headers, body))
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn write_http(stream: &mut TcpStream, status: &str, extra_headers: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+        body.as_bytes().len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    token: &str,
+    enabled: &Arc<AtomicBool>,
+    tx: &Sender<AiRequest>,
+    waker: &Option<Waker>,
+) {
+    let Ok((method, path, headers, body)) = read_http(&mut stream) else {
+        write_http(&mut stream, "400 Bad Request", "", &json!({"error":"bad request"}).to_string());
+        return;
+    };
+    if path != "/mcp" {
+        write_http(&mut stream, "404 Not Found", "", &json!({"error":"not found"}).to_string());
+        return;
+    }
+    if method == "GET" || method == "DELETE" {
+        write_http(&mut stream, "405 Method Not Allowed", "Allow: POST\r\n", "");
+        return;
+    }
+    if method != "POST" {
+        write_http(&mut stream, "405 Method Not Allowed", "Allow: POST\r\n", "");
+        return;
+    }
+    let auth_ok = headers
+        .get("authorization")
+        .is_some_and(|h| h == &format!("Bearer {token}"));
+    if !auth_ok {
+        write_http(
+            &mut stream,
+            "401 Unauthorized",
+            "WWW-Authenticate: Bearer realm=\"appdock\"\r\n",
+            &json!({"error":"unauthorized"}).to_string(),
+        );
+        return;
+    }
+    let Ok(req) = serde_json::from_slice::<Value>(&body) else {
+        write_http(
+            &mut stream,
+            "400 Bad Request",
+            "",
+            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}).to_string(),
+        );
+        return;
+    };
+    let id = req.get("id").cloned();
+    let rpc_method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+    // JSON-RPC notification（无 id）：按 Streamable HTTP 规范返回 202 无内容。
+    if id.is_none() || rpc_method.starts_with("notifications/") {
+        write_http(
+            &mut stream,
+            "202 Accepted",
+            "Mcp-Session-Id: appdock-local\r\n",
+            "",
+        );
+        return;
+    }
+    let id = id.unwrap_or(Value::Null);
+    let extra = "Mcp-Session-Id: appdock-local\r\n";
+    let response = match rpc_method {
+        "initialize" => {
+            let requested = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-03-26");
+            json!({
+                "jsonrpc":"2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": requested,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": "AppDock 本地控制台工具：只读查询与可撤销动作可直接使用；优先使用稳定 App ID，名称重名/模糊时先向用户确认；不要直接编辑 AppDock 配置文件。更新/卸载/结束运行必须先用 plan_* 生成计划，再调用 confirm_plan 由用户在 AppDock 原生确认框中确认，未确认前不会执行。"
+                }
+            })
+        }
+        "ping" => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+        "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools": mcp_tools()}}),
+        "tools/call" => {
+            if !enabled.load(Ordering::Relaxed) {
+                json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"AppDock AI 接入已在设置中关闭"}],"isError":true}})
+            } else {
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+                let (reply_tx, reply_rx) = sync_channel::<Result<Value, String>>(1);
+                if tx.send(AiRequest { name: name.clone(), arguments, reply: reply_tx }).is_err() {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"AppDock 主线程不可用"}})
+                } else {
+                    if let Some(wake) = waker {
+                        wake();
+                    }
+                    match reply_rx.recv_timeout(Duration::from_secs(30)) {
+                        Ok(Ok(value)) => {
+                            let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+                            json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}],"isError":false}})
+                        }
+                        Ok(Err(err)) => {
+                            json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":err}],"isError":true}})
+                        }
+                        Err(_) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"AppDock 工具执行超时"}}),
+                    }
+                }
+            }
+        }
+        other => json!({
+            "jsonrpc":"2.0",
+            "id": id,
+            "error": {"code": -32601, "message": format!("Method not found: {other}")}
+        }),
+    };
+    write_http(&mut stream, "200 OK", extra, &response.to_string());
+}
+
+fn tool(name: &str, description: &str, read_only: bool, destructive: bool, schema: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": schema,
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "openWorldHint": false
+        }
+    })
+}
+
+pub fn mcp_tools() -> Vec<Value> {
+    let app_id = json!({"type":"string","description":"AppDock 的稳定软件 ID（来自 list_apps）"});
+    let no_args = json!({"type":"object","properties":{},"additionalProperties":false});
+    vec![
+        tool(
+            "overview",
+            "获取 AppDock 整体概况：扫描状态、软件总数、运行中/可更新数量、当前页面、最近错误摘要。",
+            true,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "list_apps",
+            "按名称/发布者/分类/ID 查询已安装软件，可按运行中、可更新、最近启动筛选，分页返回。",
+            true,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "query":{"type":"string","description":"可选：按名称、发布者、分类或 ID 模糊筛选"},
+                    "filter":{"type":"string","enum":["all","running","updatable","recent"],"description":"可选筛选，默认 all"},
+                    "limit":{"type":"integer","minimum":1,"maximum":100,"description":"返回数量上限，默认 30"},
+                    "offset":{"type":"integer","minimum":0,"description":"分页偏移，默认 0"}
+                },
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "get_app",
+            "获取单个软件的详细信息（版本、大小、状态、安装目录、启动/卸载能力、是否在桌面/固定到 Dock）。",
+            true,
+            false,
+            json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "list_updates",
+            "列出当前可更新软件（winget 条目）及更新进行中/排队状态。",
+            true,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "list_recent_errors",
+            "列出活动中心最近的警告/错误消息，用于解释扫描、更新、启动等问题。",
+            true,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "get_console_layout",
+            "读取控制台桌面布局摘要：各页对象类型/位置/尺寸、Dock 固定项、壁纸与遮罩。",
+            true,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "launch_app",
+            "启动指定 App（已在运行或正在启动/更新/卸载时不会重复启动，返回当前状态）。",
+            false,
+            false,
+            json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "open_app_detail",
+            "在 AppDock 中打开指定软件的详情弹窗。",
+            false,
+            false,
+            json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "open_app_folder",
+            "打开指定软件的安装目录。",
+            false,
+            false,
+            json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "scan_apps",
+            "触发重新扫描本机已安装软件（结果进入活动中心任务）。",
+            false,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "check_updates",
+            "触发检查软件更新（结果进入更新中心与活动中心任务）。",
+            false,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "set_dock_pin",
+            "固定或取消固定软件到控制台底部 Dock（上限 4 个，满额返回明确错误）。",
+            false,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "app_id": app_id,
+                    "pinned":{"type":"boolean","description":"true 固定，false 取消固定"}
+                },
+                "required":["app_id","pinned"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "add_app_to_desktop",
+            "把指定 App 添加到控制台桌面（不修改已固定的 Dock）。",
+            false,
+            false,
+            json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "remove_app_from_desktop",
+            "从控制台桌面移除指定 App（仅移出桌面，可在 AppDock 撤销条撤销；不卸载软件）。",
+            false,
+            false,
+            json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "rename_folder",
+            "重命名控制台桌面上的文件夹（1–24 个字符）。",
+            false,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "folder_id":{"type":"integer","description":"文件夹桌面项 ID（来自 get_console_layout）"},
+                    "name":{"type":"string","description":"新名称（1–24 个字符）"}
+                },
+                "required":["folder_id","name"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "dissolve_folder",
+            "解散控制台桌面上的文件夹，把成员还原为桌面 App（可在 AppDock 撤销条撤销）。",
+            false,
+            true,
+            json!({
+                "type":"object",
+                "properties":{"folder_id":{"type":"integer"}},
+                "required":["folder_id"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "remove_widget",
+            "从控制台桌面移除一个小组件 / 系统功能卡（可在 AppDock 撤销条撤销）。",
+            false,
+            true,
+            json!({
+                "type":"object",
+                "properties":{"item_id":{"type":"integer","description":"桌面项 ID（来自 get_console_layout）"}},
+                "required":["item_id"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "set_wallpaper",
+            "设置控制台壁纸（0 标准 / 1 通透 / 2 纯色）与遮罩柔和/清透；即时生效并保存。",
+            false,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "variant":{"type":"integer","minimum":0,"maximum":2},
+                    "soft":{"type":"boolean","description":"true=柔和，false=清透"}
+                },
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "apply_console_order",
+            "预览或应用控制台桌面对象顺序（排序）。默认 dry_run=true 仅返回预览；dry_run=false 应用后可通过 AppDock 撤销条撤销。",
+            false,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "order":{"type":"array","items":{"type":"integer"},"description":"全部桌面项 ID 的目标顺序（来自 get_console_layout 的 item_id）"},
+                    "dry_run":{"type":"boolean","description":"默认 true 仅预览；false 才真正应用"}
+                },
+                "required":["order"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "plan_updates",
+            "为软件更新生成计划（不执行）。返回 plan_id 与影响清单；必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会执行。",
+            true,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "winget_ids":{"type":"array","items":{"type":"string"},"description":"要更新的 winget_id 列表（来自 list_updates）"},
+                    "all":{"type":"boolean","description":"true 表示全部当前可更新且空闲的软件"}
+                },
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "plan_uninstall_app",
+            "为卸载软件生成计划（不执行）。必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会运行软件自带卸载程序。",
+            true,
+            false,
+            json!({"type":"object","properties":{"app_id":app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "plan_stop_app",
+            "为结束运行中的软件生成计划（不执行）。必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会结束运行。",
+            true,
+            false,
+            json!({"type":"object","properties":{"app_id":app_id},"required":["app_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "confirm_plan",
+            "提交已生成的高影响计划：在 AppDock 打开原生确认弹窗并等待用户确认/取消（返回 pending_confirmation，不立即执行）。同一计划只能确认一次；外部 OpenCode 的自动授权不能绕过 AppDock 确认。",
+            false,
+            true,
+            json!({"type":"object","properties":{"plan_id":{"type":"string"}},"required":["plan_id"],"additionalProperties":false}),
+        ),
+    ]
+}
+
+/* ---------------- OpenCode 全局配置接入（mcp.servers.appdock） ---------------- */
+
+pub fn opencode_config_path() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)?;
+    let dir = home.join(".config").join("opencode");
+    let jsonc = dir.join("opencode.jsonc");
+    if jsonc.exists() {
+        Some(jsonc)
+    } else {
+        Some(dir.join("opencode.json"))
+    }
+}
+
+fn load_opencode_config(path: &Path) -> Result<Value, String> {
+    if !path.exists() {
+        return Ok(json!({
+            "$schema": "https://opencode.ai/config.json"
+        }));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("读取 OpenCode 配置失败（{}）：{e}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(json!({"$schema": "https://opencode.ai/config.json"}));
+    }
+    serde_json::from_str::<Value>(&text).map_err(|e| {
+        format!(
+            "OpenCode 配置不是纯 JSON，无法安全自动修改（{}）：{e}。请手动在 mcp.servers.appdock 添加远程 MCP，或使用 opencode mcp add。",
+            path.display()
+        )
+    })
+}
+
+fn save_opencode_config(path: &Path, value: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建 OpenCode 配置目录（{}）：{e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("写入 OpenCode 配置失败（{}）：{e}", path.display()))
+}
+
+pub fn opencode_linked() -> bool {
+    let Some(path) = opencode_config_path() else {
+        return false;
+    };
+    let Ok(cfg) = load_opencode_config(&path) else {
+        return false;
+    };
+    cfg.pointer("/mcp/servers/appdock")
+        .and_then(|v| v.get("url"))
+        .and_then(|v| v.as_str())
+        .is_some()
+}
+
+pub fn link_opencode(url: &str, token: &str) -> Result<String, String> {
+    let Some(path) = opencode_config_path() else {
+        return Err("找不到用户主目录，无法定位 OpenCode 配置".into());
+    };
+    let mut cfg = load_opencode_config(&path)?;
+    let obj = cfg.as_object_mut().ok_or_else(|| "OpenCode 配置根节点不是对象".to_string())?;
+    obj.entry("$schema".to_string())
+        .or_insert_with(|| json!("https://opencode.ai/config.json"));
+    let mcp = obj
+        .entry("mcp".to_string())
+        .or_insert_with(|| json!({}));
+    let mcp_obj = mcp.as_object_mut().ok_or_else(|| "OpenCode 配置 mcp 字段不是对象".to_string())?;
+    let servers = mcp_obj
+        .entry("servers".to_string())
+        .or_insert_with(|| json!({}));
+    let servers_obj = servers
+        .as_object_mut()
+        .ok_or_else(|| "OpenCode 配置 mcp.servers 不是对象".to_string())?;
+    servers_obj.insert(
+        "appdock".to_string(),
+        json!({
+            "type": "remote",
+            "url": url,
+            "oauth": false,
+            "codemode": false,
+            "protocol": "legacy",
+            "headers": { "Authorization": format!("Bearer {token}") }
+        }),
+    );
+    save_opencode_config(&path, &cfg)?;
+    Ok(format!("已将 AppDock 接入 OpenCode 全局配置：{}", path.display()))
+}
+
+pub fn unlink_opencode() -> Result<String, String> {
+    let Some(path) = opencode_config_path() else {
+        return Err("找不到用户主目录，无法定位 OpenCode 配置".into());
+    };
+    if !path.exists() {
+        return Ok("OpenCode 配置尚不存在，无需断开".into());
+    }
+    let mut cfg = load_opencode_config(&path)?;
+    let removed = cfg
+        .pointer_mut("/mcp/servers")
+        .and_then(|v| v.as_object_mut())
+        .and_then(|servers| servers.remove("appdock"))
+        .is_some();
+    if removed {
+        save_opencode_config(&path, &cfg)?;
+        Ok(format!("已从 OpenCode 配置移除 AppDock：{}", path.display()))
+    } else {
+        Ok("OpenCode 配置中没有 AppDock 接入项".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(port: u16, token: &str, body: &str) -> String {
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    }
+
+    #[test]
+    fn mcp_http_initialize_tools_list_and_auth() {
+        let dir = std::env::temp_dir().join(format!("appdock-ai-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut state = AiState::default();
+        state.start(&dir);
+        let port = state.port.expect("bridge must bind");
+        let token = state.token.clone();
+
+        let init = post(
+            port,
+            &token,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        );
+        assert!(init.contains("200 OK"), "{init}");
+        assert!(init.contains("\"serverInfo\""), "{init}");
+        assert!(init.contains("Mcp-Session-Id"), "{init}");
+
+        let list = post(
+            port,
+            &token,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        );
+        assert!(list.contains("200 OK"), "{list}");
+        assert!(list.contains("list_apps") && list.contains("launch_app"), "{list}");
+        assert!(list.contains("remove_app_from_desktop"), "{list}");
+
+        let bad = post(port, "wrong-token", r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
+        assert!(bad.contains("401 Unauthorized"), "{bad}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
