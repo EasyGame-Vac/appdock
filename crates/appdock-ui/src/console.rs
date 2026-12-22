@@ -6,7 +6,23 @@ use std::path::{Path, PathBuf};
 
 use rune::{AudioClip, AudioClipPlayer, AudioOutputState, TextEdit};
 
-/// 桌面小组件类型。系统功能是独立的内置桌面项，不在此枚举中。
+/// 内置控制台小组件插件描述符（in-process：原生 Rust 渲染，不走外部插件进程）。
+#[derive(Clone, Copy, Debug)]
+pub struct BuiltinWidgetPlugin {
+    pub kind: WidgetKind,
+    pub plugin_id: &'static str,
+    pub plugin_name: &'static str,
+    pub widget_id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub icon: &'static str,
+    pub min_w: u8,
+    pub min_h: u8,
+    pub default_w: u8,
+    pub default_h: u8,
+}
+
+/// 桌面小组件类型（现作为内置小部件插件注册；持久化仍兼容旧 `widget=` 键）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetKind {
     DevProjects,
@@ -21,6 +37,78 @@ impl WidgetKind {
         WidgetKind::Music,
     ];
 
+    pub const PLUGINS: [BuiltinWidgetPlugin; 3] = [
+        BuiltinWidgetPlugin {
+            kind: WidgetKind::DevProjects,
+            plugin_id: "core.dev-projects",
+            plugin_name: "本地项目",
+            widget_id: "projects",
+            title: "本地项目",
+            description: "devctl 本地项目启停、重启、日志与端口总览",
+            icon: "terminal",
+            min_w: 3,
+            min_h: 2,
+            default_w: 4,
+            default_h: 2,
+        },
+        BuiltinWidgetPlugin {
+            kind: WidgetKind::Notes,
+            plugin_id: "core.notes",
+            plugin_name: "笔记",
+            widget_id: "notes",
+            title: "笔记",
+            description: "多行随手记，每个实例独立保存到本机",
+            icon: "note",
+            min_w: 2,
+            min_h: 2,
+            default_w: 3,
+            default_h: 2,
+        },
+        BuiltinWidgetPlugin {
+            kind: WidgetKind::Music,
+            plugin_id: "core.music",
+            plugin_name: "音乐",
+            widget_id: "music",
+            title: "音乐",
+            description: "本地音频播放器：播放列表、进度、音量与切歌",
+            icon: "music",
+            min_w: 3,
+            min_h: 2,
+            default_w: 4,
+            default_h: 2,
+        },
+    ];
+
+    pub fn plugin(self) -> BuiltinWidgetPlugin {
+        Self::PLUGINS
+            .into_iter()
+            .find(|plugin| plugin.kind == self)
+            .expect("every WidgetKind has a built-in plugin descriptor")
+    }
+
+    pub fn from_plugin(plugin_id: &str, widget_id: &str) -> Option<Self> {
+        Self::PLUGINS
+            .into_iter()
+            .find(|plugin| plugin.plugin_id == plugin_id && plugin.widget_id == widget_id)
+            .map(|plugin| plugin.kind)
+    }
+
+    pub fn plugin_id(self) -> &'static str {
+        self.plugin().plugin_id
+    }
+
+    pub fn plugin_name(self) -> &'static str {
+        self.plugin().plugin_name
+    }
+
+    pub fn widget_id(self) -> &'static str {
+        self.plugin().widget_id
+    }
+
+    pub fn icon(self) -> &'static str {
+        self.plugin().icon
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             WidgetKind::DevProjects => "dev_projects",
@@ -34,34 +122,27 @@ impl WidgetKind {
     }
 
     pub fn title(self) -> &'static str {
-        match self {
-            WidgetKind::DevProjects => "本地项目",
-            WidgetKind::Notes => "笔记",
-            WidgetKind::Music => "音乐",
-        }
+        self.plugin().title
     }
 
     pub fn description(self) -> &'static str {
-        match self {
-            WidgetKind::DevProjects => "devctl 本地项目启停、重启、日志与端口总览",
-            WidgetKind::Notes => "多行随手记，每个实例独立保存到本机",
-            WidgetKind::Music => "本地音频播放器：播放列表、进度、音量与切歌",
-        }
+        self.plugin().description
     }
 
     pub fn min_size(self) -> (u8, u8) {
-        match self {
-            WidgetKind::DevProjects => (3, 2),
-            WidgetKind::Notes => (2, 2),
-            WidgetKind::Music => (3, 2),
-        }
+        let plugin = self.plugin();
+        (plugin.min_w, plugin.min_h)
     }
 
     pub fn default_size(self) -> (u8, u8) {
-        match self {
-            WidgetKind::DevProjects => (4, 2),
-            WidgetKind::Notes => (3, 2),
-            WidgetKind::Music => (4, 2),
+        let plugin = self.plugin();
+        (plugin.default_w, plugin.default_h)
+    }
+
+    pub fn item_kind(self) -> DeskItemKind {
+        DeskItemKind::Plugin {
+            plugin_id: self.plugin_id().to_string(),
+            widget_id: self.widget_id().to_string(),
         }
     }
 }
@@ -74,19 +155,30 @@ pub const MAX_WIDGET_W: u8 = 8;
 pub const MAX_WIDGET_H: u8 = 6;
 pub const MAX_ICON_LEVEL: u8 = 3;
 
-/// 桌面元素种类（桌面上只允许：系统功能、小组件、AppIcon、文件夹）。
+/// 桌面元素种类（桌面上只允许：系统功能、插件小组件、AppIcon、文件夹）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeskItemKind {
     /// 系统功能：默认存在、不可移除，内部固定 6 个功能键。
     System,
-    /// 内置小组件：本地项目 / 笔记 / 音乐，尺寸为任意 n×m。
-    Widget(WidgetKind),
-    /// 插件提供的小组件：由 plugin_id + widget_id 定位。
+    /// 插件小组件：由 plugin_id + widget_id 定位；内置小组件插件（core.*）与外部插件共用该形态。
     Plugin { plugin_id: String, widget_id: String },
     /// 本机软件图标：1×1 / 2×2 / 3×3。
     App { app_id: String },
     /// 多个 AppIcon 合并成的文件夹：1×1 / 2×2 / 3×3，可自定义名称。
     Folder { name: String, apps: Vec<String> },
+}
+
+impl DeskItemKind {
+    /// 若该项属于某个内置小组件插件，返回对应的内置插件类型。
+    pub fn widget_plugin(&self) -> Option<WidgetKind> {
+        match self {
+            DeskItemKind::Plugin {
+                plugin_id,
+                widget_id,
+            } => WidgetKind::from_plugin(plugin_id, widget_id),
+            _ => None,
+        }
+    }
 }
 
 /// 桌面上一个占格元素。
@@ -122,8 +214,12 @@ impl DeskItem {
     pub fn title(&self) -> String {
         match &self.kind {
             DeskItemKind::System => "系统功能".into(),
-            DeskItemKind::Widget(kind) => kind.title().into(),
-            DeskItemKind::Plugin { widget_id, .. } => widget_id.clone(),
+            DeskItemKind::Plugin {
+                plugin_id,
+                widget_id,
+            } => WidgetKind::from_plugin(plugin_id, widget_id)
+                .map(|kind| kind.title().to_string())
+                .unwrap_or_else(|| widget_id.clone()),
             DeskItemKind::App { .. } => "应用".into(),
             DeskItemKind::Folder { name, .. } => {
                 if name.trim().is_empty() {
@@ -137,7 +233,7 @@ impl DeskItem {
 
     /// 按元素类型修正尺寸：App/文件夹保持 1~3 的方形档位；小组件/系统功能保持 n×m 范围。
     pub fn clamp_size(&mut self) {
-        match self.kind {
+        match &self.kind {
             DeskItemKind::App { .. } | DeskItemKind::Folder { .. } => {
                 let s = self.w.clamp(1, MAX_ICON_LEVEL);
                 self.w = s;
@@ -147,14 +243,15 @@ impl DeskItem {
                 self.w = self.w.clamp(SYSTEM_MIN_SIZE.0, MAX_WIDGET_W);
                 self.h = self.h.clamp(SYSTEM_MIN_SIZE.1, MAX_WIDGET_H);
             }
-            DeskItemKind::Widget(kind) => {
-                let (min_w, min_h) = kind.min_size();
+            DeskItemKind::Plugin {
+                plugin_id,
+                widget_id,
+            } => {
+                let (min_w, min_h) = WidgetKind::from_plugin(plugin_id, widget_id)
+                    .map(WidgetKind::min_size)
+                    .unwrap_or(PLUGIN_MIN_SIZE);
                 self.w = self.w.clamp(min_w, MAX_WIDGET_W);
                 self.h = self.h.clamp(min_h, MAX_WIDGET_H);
-            }
-            DeskItemKind::Plugin { .. } => {
-                self.w = self.w.clamp(PLUGIN_MIN_SIZE.0, MAX_WIDGET_W);
-                self.h = self.h.clamp(PLUGIN_MIN_SIZE.1, MAX_WIDGET_H);
             }
         }
     }
@@ -239,6 +336,10 @@ pub struct DeskDrag {
     pub merge_target: Option<u64>,
     pub drop_target: Option<u64>,
     pub drop_after: bool,
+    /// 跟随指针的拖拽预览尺寸（起点处桌面项占用的像素框）。
+    pub ghost_size: [f32; 2],
+    /// 指针在预览框内的抓取偏移，避免拖动时图标跳到指针正上方。
+    pub grab_offset: [f32; 2],
 }
 
 /// 桌面项调整大小状态。
@@ -313,6 +414,10 @@ pub struct ConsoleState {
     pub drag: Option<DeskDrag>,
     pub resize: Option<DeskResize>,
     pub app_menu: Option<AppMenuState>,
+    /// 桌面空白处右键菜单的窗口坐标；`None` 表示未打开。
+    pub desktop_menu: Option<[f32; 2]>,
+    /// 右键菜单里“添加已安装软件”的搜索框。
+    pub desktop_menu_search: TextEdit,
     /// 弹窗打开时点到桌面 App 的意图：该次按压用于关闭弹窗并拖拽 / 抑制启动。
     pub menu_dismiss_item: Option<u64>,
     pub folder_panel: Option<u64>,
@@ -366,19 +471,19 @@ fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
         },
         DeskItem {
             id: default_widget_id(WidgetKind::DevProjects),
-            kind: DeskItemKind::Widget(WidgetKind::DevProjects),
+            kind: WidgetKind::DevProjects.item_kind(),
             w: WidgetKind::DevProjects.default_size().0,
             h: WidgetKind::DevProjects.default_size().1,
         },
         DeskItem {
             id: note_id,
-            kind: DeskItemKind::Widget(WidgetKind::Notes),
+            kind: WidgetKind::Notes.item_kind(),
             w: WidgetKind::Notes.default_size().0,
             h: WidgetKind::Notes.default_size().1,
         },
         DeskItem {
             id: default_widget_id(WidgetKind::Music),
-            kind: DeskItemKind::Widget(WidgetKind::Music),
+            kind: WidgetKind::Music.item_kind(),
             w: WidgetKind::Music.default_size().0,
             h: WidgetKind::Music.default_size().1,
         },
@@ -401,12 +506,6 @@ fn sanitize_items(raw: Vec<DeskItem>) -> Vec<DeskItem> {
                 }
                 has_system = true;
                 item.kind = DeskItemKind::System;
-                item.clamp_size();
-                used_ids.insert(item.id);
-                out.push(item);
-            }
-            DeskItemKind::Widget(kind) => {
-                item.kind = DeskItemKind::Widget(kind);
                 item.clamp_size();
                 used_ids.insert(item.id);
                 out.push(item);
@@ -506,6 +605,8 @@ impl ConsoleState {
             drag: None,
             resize: None,
             app_menu: None,
+            desktop_menu: None,
+            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
@@ -542,7 +643,7 @@ impl ConsoleState {
             .saturating_add(1)
             .max(1);
         for item in state.items.clone() {
-            if matches!(item.kind, DeskItemKind::Widget(WidgetKind::Notes)) {
+            if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
                 state.ensure_note(item.id);
             }
         }
@@ -682,7 +783,7 @@ impl ConsoleState {
                     ) {
                         items.push(DeskItem {
                             id,
-                            kind: DeskItemKind::Widget(kind),
+                            kind: kind.item_kind(),
                             w,
                             h,
                         });
@@ -814,23 +915,24 @@ impl ConsoleState {
                 DeskItemKind::System => {
                     out.push_str(&format!("system={}:{}:{}\n", item.id, item.w, item.h));
                 }
-                DeskItemKind::Widget(kind) => {
-                    out.push_str(&format!(
-                        "widget={}:{}:{}:{}\n",
-                        item.id,
-                        kind.key(),
-                        item.w,
-                        item.h
-                    ));
-                }
                 DeskItemKind::Plugin {
                     plugin_id,
                     widget_id,
                 } => {
-                    out.push_str(&format!(
-                        "plugin={}:{}:{}:{}:{}\n",
-                        item.id, item.w, item.h, plugin_id, widget_id
-                    ));
+                    if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
+                        out.push_str(&format!(
+                            "widget={}:{}:{}:{}\n",
+                            item.id,
+                            kind.key(),
+                            item.w,
+                            item.h
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "plugin={}:{}:{}:{}:{}\n",
+                            item.id, item.w, item.h, plugin_id, widget_id
+                        ));
+                    }
                 }
                 DeskItemKind::App { app_id } => {
                     out.push_str(&format!("app={}:{}:{}:{}\n", item.id, item.w, item.h, app_id));
@@ -1019,7 +1121,7 @@ impl ConsoleState {
     pub fn has_kind(&self, kind: WidgetKind) -> bool {
         self.items
             .iter()
-            .any(|i| matches!(i.kind, DeskItemKind::Widget(k) if k == kind))
+            .any(|i| i.kind.widget_plugin() == Some(kind))
     }
 
     pub fn add_widget(&mut self, kind: WidgetKind) -> u64 {
@@ -1027,7 +1129,7 @@ impl ConsoleState {
         let (w, h) = kind.default_size();
         self.items.push(DeskItem {
             id,
-            kind: DeskItemKind::Widget(kind),
+            kind: kind.item_kind(),
             w,
             h,
         });
@@ -1073,7 +1175,7 @@ impl ConsoleState {
     pub fn remove_item(&mut self, id: u64) -> Option<DeskItemKind> {
         let idx = self.items.iter().position(|i| i.id == id)?;
         let item = self.items.remove(idx);
-        if matches!(item.kind, DeskItemKind::Widget(WidgetKind::Notes)) {
+        if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
             self.notes.remove(&id);
         }
         if self.app_menu.as_ref().is_some_and(|m| m.item_id == id) {
@@ -1639,8 +1741,16 @@ mod tests {
     fn widget_kind_roundtrip() {
         for kind in WidgetKind::ALL {
             assert_eq!(WidgetKind::from_key(kind.key()), Some(kind));
+            let plugin = kind.plugin();
+            assert!(plugin.plugin_id.starts_with("core."));
+            assert_eq!(
+                WidgetKind::from_plugin(plugin.plugin_id, plugin.widget_id),
+                Some(kind)
+            );
+            assert!(kind.item_kind().widget_plugin() == Some(kind));
         }
         assert_eq!(WidgetKind::from_key("quick_apps"), None);
+        assert_eq!(WidgetKind::from_plugin("core.notes", "other"), None);
     }
 
     #[test]
@@ -1653,7 +1763,7 @@ mod tests {
         assert!(parsed
             .items
             .iter()
-            .any(|i| matches!(i.kind, DeskItemKind::Widget(WidgetKind::Notes)) && i.id == 3));
+            .any(|i| i.kind.widget_plugin() == Some(WidgetKind::Notes) && i.id == 3));
         assert!(parsed.pinned_apps.contains(&"reg-a".to_string()));
         assert!(parsed.music_muted);
         assert_eq!(ConsoleState::parse_config("garbage"), None);
@@ -1744,6 +1854,8 @@ mod tests {
             drag: None,
             resize: None,
             app_menu: None,
+            desktop_menu: None,
+            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
@@ -1797,6 +1909,8 @@ mod tests {
             drag: None,
             resize: None,
             app_menu: None,
+            desktop_menu: None,
+            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,
@@ -1861,6 +1975,8 @@ mod plugin_size_tests {
             drag: None,
             resize: None,
             app_menu: None,
+            desktop_menu: None,
+            desktop_menu_search: TextEdit::default(),
             menu_dismiss_item: None,
             folder_panel: None,
             rename_folder: None,

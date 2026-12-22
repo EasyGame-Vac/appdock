@@ -2,7 +2,7 @@
 
 use appdock_core::github::IndexEntry;
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
 use crate::AppState;
 use crate::plugin_market::MarketTab;
@@ -29,6 +29,7 @@ pub fn market_backdrop() -> El {
     el().key("market-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim(0.62))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_plugin_market(tx))
 }
 
@@ -231,7 +232,11 @@ fn discover_tab(s: &AppState) -> El {
             .items_center()
             .justify_center()
             .gap(8.0)
-            .child(icon(&crate::icons::REFRESH, 22.0).color(muted()))
+            .child(
+                icon(&crate::icons::REFRESH, 22.0)
+                    .color(muted())
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text("正在读取插件索引…").font(T_SMALL).color(muted()))
     } else if let Some(err) = &s.market.index_error {
         col()
@@ -291,7 +296,14 @@ fn discover_tab(s: &AppState) -> El {
         list
     };
 
-    let mut root = col().key("market-discover").w_full().grow(1.0).min_h(0.0).gap(10.0).child(top);
+    let mut root = col()
+        .key("market-discover")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .transition(rise_transition())
+        .child(top);
     root = root.child(body);
     root
 }
@@ -345,7 +357,11 @@ fn github_tab(s: &AppState) -> El {
             .items_center()
             .justify_center()
             .gap(8.0)
-            .child(icon(&crate::icons::REFRESH, 22.0).color(muted()))
+            .child(
+                icon(&crate::icons::REFRESH, 22.0)
+                    .color(muted())
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text("正在读取 plugin.json…").font(T_SMALL).color(muted()))
     } else if let Some(err) = &s.market.preview_error {
         col()
@@ -564,6 +580,7 @@ fn github_tab(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(10.0)
+        .transition(rise_transition())
         .child(input_row)
         .child(hint)
         .child(body)
@@ -669,5 +686,6 @@ pub fn market_modal(s: &AppState) -> El {
     el().key("market-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
+        .transition(modal_transition())
         .child(dialog)
 }

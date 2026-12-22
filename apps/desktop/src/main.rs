@@ -13,13 +13,15 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
     changed |= s.sync_console_desktop();
     changed |= s.poll_updater(tx);
+    changed |= s.poll_host_activity();
     changed |= s.prune_navigation();
     changed |= s.poll_console();
     changed |= s.poll_devctl(now);
     changed |= s.poll_plugins(now);
     changed |= s.poll_market();
     if s.music_is_playing() {
-        tx.wake_after(std::time::Duration::from_millis(200));
+        // ~30 fps 刷新进度条与时间文本，避免 200ms 一档的跳步
+        tx.wake_after(std::time::Duration::from_millis(33));
     }
     if let Some(wait) = s.dock.next_wake_in() {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.clamp(0.0, 60.0)));
@@ -92,6 +94,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
         s.settings_open = false;
         s.nav_menu_open = false;
+        s.console.desktop_menu = None;
         s.dock.close_drawer();
         s.close_detail();
         s.go_page(Page::Library);
@@ -101,6 +104,10 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(ev.key, Key::Escape) {
         if s.nav_menu_open {
             s.nav_menu_open = false;
+            return true;
+        }
+        if s.activity_open {
+            s.close_activity();
             return true;
         }
         if s.market.open {
@@ -145,6 +152,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.console.folder_panel.is_none()
         && s.console.rename_folder.is_none()
         && s.console.app_menu.is_none()
+        && s.console.desktop_menu.is_none()
         && s.console.drag.is_none()
         && s.console.resize.is_none()
     {
@@ -387,6 +395,115 @@ fn scene_settings(s: &mut AppState) {
     s.settings_open = true;
 }
 
+fn scene_activity(s: &mut AppState) {
+    use appdock_ui::activity::{
+        ActivityAction, ActivityActionKind, ActivityLevel, ActivityMessage, ActivitySource,
+        ActivityTab, ActivityTask, TaskStatus,
+    };
+    s.dock.prime_blocking();
+    let now = appdock_ui::activity::now_secs();
+    s.activity.messages = vec![
+        ActivityMessage {
+            id: "scene-msg-1".into(),
+            source: ActivitySource::host("软件扫描"),
+            key: None,
+            level: ActivityLevel::Error,
+            title: "软件扫描失败".into(),
+            body: "winget 查询超时，请稍后在控制台重新扫描。".into(),
+            created_at: now - 70.0,
+            updated_at: now - 45.0,
+            read: false,
+            actions: vec![ActivityAction::new(
+                "打开控制台",
+                ActivityActionKind::OpenConsole,
+            )],
+        },
+        ActivityMessage {
+            id: "scene-msg-2".into(),
+            source: ActivitySource::host("更新中心"),
+            key: None,
+            level: ActivityLevel::Success,
+            title: "检查软件更新完成".into(),
+            body: "发现 2 个可用更新，可前往更新中心处理。".into(),
+            created_at: now - 300.0,
+            updated_at: now - 180.0,
+            read: false,
+            actions: vec![ActivityAction::new(
+                "打开更新中心",
+                ActivityActionKind::OpenUpdateCenter,
+            )],
+        },
+        ActivityMessage {
+            id: "scene-msg-3".into(),
+            source: ActivitySource::plugin("git.projects", "Git 项目管理", false),
+            key: None,
+            level: ActivityLevel::Info,
+            title: "已同步远程仓库状态".into(),
+            body: "3 个仓库有新提交，点击动作可执行插件操作。".into(),
+            created_at: now - 900.0,
+            updated_at: now - 720.0,
+            read: true,
+            actions: vec![],
+        },
+    ];
+    s.activity.tasks = vec![
+        ActivityTask {
+            id: "scene-task-1".into(),
+            source: ActivitySource::plugin("git.projects", "Git 项目管理", false),
+            key: None,
+            title: "拉取远程更新".into(),
+            subtitle: "演示插件流式任务：进度、日志与取消".into(),
+            status: TaskStatus::Running,
+            status_text: "正在拉取 origin/main…".into(),
+            progress: Some(0.62),
+            logs: vec!["fetch origin".into(), "压缩对象中 45%…".into()],
+            created_at: now - 38.0,
+            updated_at: now - 2.0,
+            finished_at: None,
+            cancelable: true,
+            actions: vec![],
+        },
+        ActivityTask {
+            id: "scene-task-2".into(),
+            source: ActivitySource::host("更新中心"),
+            key: None,
+            title: "更新软件".into(),
+            subtitle: "Google Chrome".into(),
+            status: TaskStatus::Succeeded,
+            status_text: "已更新 1 个软件".into(),
+            progress: None,
+            logs: vec!["已更新 Google Chrome 130.0".into()],
+            created_at: now - 900.0,
+            updated_at: now - 820.0,
+            finished_at: Some(now - 820.0),
+            cancelable: false,
+            actions: vec![],
+        },
+        ActivityTask {
+            id: "scene-task-3".into(),
+            source: ActivitySource::host("软件扫描"),
+            key: None,
+            title: "扫描本机软件".into(),
+            subtitle: "正在读取已安装软件…".into(),
+            status: TaskStatus::Failed("winget 执行超时".into()),
+            status_text: "扫描失败：winget 执行超时".into(),
+            progress: None,
+            logs: vec!["错误：winget 执行超时".into()],
+            created_at: now - 3600.0,
+            updated_at: now - 3560.0,
+            finished_at: Some(now - 3560.0),
+            cancelable: false,
+            actions: vec![],
+        },
+    ];
+    s.open_activity(ActivityTab::Messages);
+}
+
+fn scene_activity_tasks(s: &mut AppState) {
+    scene_activity(s);
+    s.open_activity(appdock_ui::activity::ActivityTab::Tasks);
+}
+
 fn scene_toast(s: &mut AppState) {
     s.dock.prime_blocking();
     let n = s.dock.active_count();
@@ -454,6 +571,8 @@ fn main() {
             ("uninstall", scene_uninstall),
             ("hero-update", scene_hero_update),
             ("settings", scene_settings),
+            ("activity", scene_activity),
+            ("activity-tasks", scene_activity_tasks),
             ("toast", scene_toast),
         ],
         poll: Some(poll),
@@ -466,8 +585,10 @@ fn main() {
             appdock_ui::view,
         )
     };
-    App::new(spec)
+    let app = App::new(spec)
         .strict_keys(true)
-        .on_quit(app_on_quit)
-        .run();
+        .titlebar(rune::Titlebar::new(
+            appdock_ui::components::topbar::TOPBAR_HEIGHT,
+        ));
+    app.on_quit(app_on_quit).run();
 }

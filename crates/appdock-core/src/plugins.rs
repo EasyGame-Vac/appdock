@@ -4,9 +4,11 @@
 //! 与协议 JSON 交互，不加载动态库、不嵌入脚本引擎。
 
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,11 @@ pub const PLUGIN_STDOUT_MAX_BYTES: usize = 1024 * 1024;
 pub const PLUGIN_STDERR_MAX_BYTES: usize = 64 * 1024;
 /// 子进程退出后，等待 stdout/stderr 管道关闭的宽限时间（防止孙进程继承管道导致永久阻塞）。
 const PIPE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+pub const PLUGIN_MESSAGES_MAX: usize = 8;
+pub const PLUGIN_MESSAGE_ACTIONS_MAX: usize = 4;
+const PLUGIN_MESSAGE_TITLE_MAX: usize = 120;
+const PLUGIN_MESSAGE_BODY_MAX: usize = 2000;
+const PLUGIN_TASK_LINE_MAX_BYTES: usize = 32 * 1024;
 
 /// 声明式 UI 可用的内置图标名白名单（与 UI 层 `icons` 映射保持一致）。
 pub const ALLOWED_ICONS: &[&str] = &[
@@ -217,6 +224,9 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         .map(|s| s.trim().to_string())
         .filter(|s| valid_id(s))
         .ok_or_else(|| "plugin.json 缺少合法 id（只允许字母数字、点、下划线、中划线）".to_string())?;
+    if id.starts_with("core.") {
+        return Err("插件 id 不能使用保留前缀 core.（内置插件命名空间）".into());
+    }
     let name = obj
         .get("name")
         .and_then(Value::as_str)
@@ -714,7 +724,7 @@ pub fn run_render(
     instance_id: &str,
     state: &Value,
     timeout: Duration,
-) -> Result<PluginUiNode, String> {
+) -> Result<PluginRenderResponse, String> {
     let request = json!({
         "method": "render",
         "pluginId": manifest.id,
@@ -755,7 +765,7 @@ pub fn run_page_render(
     page_id: &str,
     state: &Value,
     timeout: Duration,
-) -> Result<PluginUiNode, String> {
+) -> Result<PluginRenderResponse, String> {
     let request = json!({
         "method": "render",
         "pluginId": manifest.id,
@@ -784,6 +794,286 @@ pub fn run_page_action(
     });
     let value = run_plugin_json(manifest, &request, timeout)?;
     parse_action_response(&value)
+}
+
+/* ---------------- 插件流式任务协议（NDJSON） ---------------- */
+
+fn task_request(
+    manifest: &PluginManifest,
+    task_id: &str,
+    widget_id: Option<&str>,
+    page_id: Option<&str>,
+    instance_id: Option<&str>,
+    action: &str,
+    args: &Value,
+    state: &Value,
+) -> Value {
+    if let Some(widget_id) = widget_id {
+        json!({
+            "method": "task",
+            "taskId": task_id,
+            "pluginId": manifest.id,
+            "widgetId": widget_id,
+            "instanceId": instance_id.unwrap_or(""),
+            "action": action,
+            "args": args,
+            "state": state
+        })
+    } else {
+        json!({
+            "method": "task",
+            "taskId": task_id,
+            "pluginId": manifest.id,
+            "pageId": page_id.unwrap_or(""),
+            "action": action,
+            "args": args,
+            "state": state
+        })
+    }
+}
+
+enum TaskLineAction {
+    Continue,
+    Done,
+}
+
+fn handle_task_line(
+    line: &str,
+    outcome: &mut PluginTaskOutcome,
+    emit: &mut dyn FnMut(PluginTaskEvent),
+) -> Result<TaskLineAction, String> {
+    let value: Value = serde_json::from_str(line).map_err(|e| {
+        let preview: String = line.chars().take(160).collect();
+        format!("插件任务输出非法 JSON（{e}）：{preview}")
+    })?;
+    let event = value
+        .get("event")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "插件任务输出缺少 event 字段".to_string())?;
+    match event {
+        "progress" => {
+            let progress = value
+                .get("progress")
+                .and_then(Value::as_f64)
+                .map(|p| p.clamp(0.0, 1.0) as f32);
+            let message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .map(|s| s.chars().take(400).collect::<String>());
+            emit(PluginTaskEvent::Progress { progress, message });
+            Ok(TaskLineAction::Continue)
+        }
+        "log" => {
+            let text = value
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "插件任务 log 事件缺少 text".to_string())?;
+            emit(PluginTaskEvent::Log(text.chars().take(500).collect()));
+            Ok(TaskLineAction::Continue)
+        }
+        "done" => {
+            outcome.message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .map(|s| s.chars().take(400).collect());
+            outcome.toast = value
+                .get("toast")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.chars().take(512).collect());
+            Ok(TaskLineAction::Done)
+        }
+        "error" => {
+            let err = value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("插件任务执行失败")
+                .to_string();
+            Err(err)
+        }
+        other => Err(format!("未知插件任务事件：{other}")),
+    }
+}
+
+/// 启动插件的长驻任务进程，读取 stdout 的 NDJSON 事件：
+/// `progress` / `log` 通过 `emit` 回调上报，`done` 返回成功结果，`error`/非零退出/超时/取消返回明确错误。
+#[allow(clippy::too_many_arguments)]
+pub fn run_task(
+    manifest: &PluginManifest,
+    task_id: &str,
+    widget_id: Option<&str>,
+    page_id: Option<&str>,
+    instance_id: Option<&str>,
+    action: &str,
+    args: &Value,
+    state: &Value,
+    cancel: Arc<AtomicBool>,
+    timeout: Duration,
+    emit: &mut dyn FnMut(PluginTaskEvent),
+) -> Result<PluginTaskOutcome, String> {
+    let program = manifest
+        .entry
+        .first()
+        .ok_or_else(|| "插件 entry 为空".to_string())?;
+    let data_dir = default_plugin_data_dir(&manifest.id);
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("无法创建插件数据目录 {}：{e}", data_dir.display()))?;
+    let mut cmd = Command::new(program);
+    cmd.args(&manifest.entry[1..])
+        .current_dir(&manifest.dir)
+        .env("APPDOCK_PLUGIN_DATA_DIR", &data_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动插件任务进程（{}）：{e}", manifest.entry.join(" ")))?;
+    let request = task_request(
+        manifest, task_id, widget_id, page_id, instance_id, action, args, state,
+    );
+    let payload = format!("{request}\n");
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(payload.as_bytes())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("写入插件任务 stdin 失败：{e}"));
+    }
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法获取插件任务标准输出".to_string())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "无法获取插件任务错误输出".to_string())?;
+    let err_rx = spawn_pipe_reader(stderr_pipe, PLUGIN_STDERR_MAX_BYTES);
+    let (line_tx, line_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout_pipe);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if n > PLUGIN_TASK_LINE_MAX_BYTES {
+                        let _ = line_tx.send(Err(format!(
+                            "插件任务单行输出超过上限（{} KB）",
+                            PLUGIN_TASK_LINE_MAX_BYTES / 1024
+                        )));
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&buf).trim().to_string();
+                    if !text.is_empty() && line_tx.send(Ok(text)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = line_tx.send(Err(format!("读取插件任务输出失败：{e}")));
+                    break;
+                }
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let mut outcome = PluginTaskOutcome::default();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("任务已取消".into());
+        }
+        // 每轮最多消费固定数量的事件，确保高频输出时仍能及时响应取消与超时。
+        for _ in 0..256 {
+            match line_rx.try_recv() {
+                Ok(Ok(line)) => match handle_task_line(&line, &mut outcome, emit)? {
+                    TaskLineAction::Continue => {}
+                    TaskLineAction::Done => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(outcome);
+                    }
+                },
+                Ok(Err(e)) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // 进程退出前可能还有少量未消费的行：在短宽限内排空并处理 done/error。
+                let deadline = Instant::now() + Duration::from_millis(300);
+                loop {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    match line_rx.recv_timeout(remaining) {
+                        Ok(Ok(line)) => {
+                            match handle_task_line(&line, &mut outcome, emit)? {
+                                TaskLineAction::Continue => {}
+                                TaskLineAction::Done => return Ok(outcome),
+                            }
+                        }
+                        Ok(Err(e)) => return Err(e),
+                        Err(_) => break,
+                    }
+                }
+                let stderr = match err_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(capture) => {
+                        let mut text =
+                            String::from_utf8_lossy(&capture.bytes).trim().to_string();
+                        if capture.truncated {
+                            text.push_str("\n…（stderr 已截断）");
+                        }
+                        text
+                    }
+                    Err(_) => String::new(),
+                };
+                if status.success() {
+                    return Err("插件任务进程已退出，但没有返回 done/error 事件".into());
+                }
+                return Err(if stderr.is_empty() {
+                    format!("插件任务退出码 {}", status.code().unwrap_or(-1))
+                } else {
+                    format!(
+                        "插件任务退出码 {}：{stderr}",
+                        status.code().unwrap_or(-1)
+                    )
+                });
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "插件任务执行超时（{} 秒）",
+                        timeout.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待插件任务进程结束失败：{e}"));
+            }
+        }
+    }
 }
 
 /* ---------------- 声明式 UI ---------------- */
@@ -962,12 +1252,82 @@ pub enum PluginUiNode {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginMessageLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl PluginMessageLevel {
+    fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.unwrap_or("info").trim().to_ascii_lowercase().as_str() {
+            "info" => Ok(PluginMessageLevel::Info),
+            "success" | "ok" => Ok(PluginMessageLevel::Success),
+            "warn" | "warning" => Ok(PluginMessageLevel::Warning),
+            "error" | "danger" => Ok(PluginMessageLevel::Error),
+            other => Err(format!("插件消息未知 level：{other}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginMessageAction {
+    pub label: String,
+    pub action: String,
+    pub args: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginMessage {
+    pub key: Option<String>,
+    pub level: PluginMessageLevel,
+    pub title: String,
+    pub body: String,
+    pub actions: Vec<PluginMessageAction>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginRenderResponse {
+    pub ui: PluginUiNode,
+    pub messages: Vec<PluginMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginTaskSpec {
+    pub title: String,
+    pub subtitle: String,
+    pub action: String,
+    pub args: Value,
+    pub cancelable: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginActionResponse {
     pub toast: Option<String>,
     pub ui: Option<PluginUiNode>,
     /// action 成功后对宿主输入框状态的补丁：字符串写入 / null 清空。
     pub state: Option<serde_json::Map<String, Value>>,
+    pub messages: Vec<PluginMessage>,
+    /// action 成功后请求宿主启动的流式任务（`method: task`）。
+    pub task: Option<PluginTaskSpec>,
+}
+
+/// 插件流式任务进程向 stdout 发出的过程事件（NDJSON，每行一个对象）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum PluginTaskEvent {
+    Progress {
+        progress: Option<f32>,
+        message: Option<String>,
+    },
+    Log(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginTaskOutcome {
+    pub message: Option<String>,
+    pub toast: Option<String>,
 }
 
 fn check_ok(value: &Value, context: &str) -> Result<(), String> {
@@ -1316,13 +1676,159 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
     }
 }
 
-pub fn parse_render_response(value: &Value) -> Result<PluginUiNode, String> {
+fn parse_messages(value: &Value, context: &str) -> Result<Vec<PluginMessage>, String> {
+    let Some(raw) = value.get("messages") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| format!("{context} 响应 messages 必须是数组"))?;
+    if arr.len() > PLUGIN_MESSAGES_MAX {
+        return Err(format!(
+            "{context} 响应 messages 最多 {PLUGIN_MESSAGES_MAX} 条"
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("{context} 响应 messages 项必须是对象"))?;
+        let key = match obj.get("key") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if valid_id(s.trim()) => Some(s.trim().to_string()),
+            Some(_) => return Err("插件消息 key 不合法（只允许字母数字、点、下划线、中划线）".into()),
+        };
+        let level = match obj.get("level") {
+            None | Some(Value::Null) => PluginMessageLevel::Info,
+            Some(Value::String(s)) => PluginMessageLevel::parse(Some(s))?,
+            Some(_) => return Err("插件消息 level 必须是字符串".into()),
+        };
+        let title = required_text(item, "title", "插件消息")?;
+        if title.trim().is_empty() {
+            return Err("插件消息 title 不能为空".into());
+        }
+        if title.chars().count() > PLUGIN_MESSAGE_TITLE_MAX {
+            return Err(format!(
+                "插件消息 title 超过限制（最多 {PLUGIN_MESSAGE_TITLE_MAX} 字符）"
+            ));
+        }
+        let body = match obj.get("body") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => {
+                if s.chars().count() > PLUGIN_MESSAGE_BODY_MAX {
+                    return Err(format!(
+                        "插件消息 body 超过限制（最多 {PLUGIN_MESSAGE_BODY_MAX} 字符）"
+                    ));
+                }
+                s.clone()
+            }
+            Some(_) => return Err("插件消息 body 必须是字符串".into()),
+        };
+        let mut actions = Vec::new();
+        if let Some(raw_actions) = obj.get("actions") {
+            if !raw_actions.is_null() {
+                let arr = raw_actions
+                    .as_array()
+                    .ok_or_else(|| "插件消息 actions 必须是数组".to_string())?;
+                if arr.len() > PLUGIN_MESSAGE_ACTIONS_MAX {
+                    return Err(format!(
+                        "插件消息 actions 最多 {PLUGIN_MESSAGE_ACTIONS_MAX} 项"
+                    ));
+                }
+                for action in arr {
+                    let label = required_text(action, "label", "插件消息 action")?;
+                    if label.trim().is_empty() || label.chars().count() > 24 {
+                        return Err("插件消息 action label 必须为 1..=24 个字符".into());
+                    }
+                    let action_name = action
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && s.chars().count() <= 64)
+                        .ok_or_else(|| "插件消息 action 缺少非空 action（最多 64 字符）".to_string())?
+                        .to_string();
+                    let args = action.get("args").cloned().unwrap_or_else(|| json!({}));
+                    if !args.is_object() && !args.is_null() {
+                        return Err("插件消息 action args 必须是对象".into());
+                    }
+                    actions.push(PluginMessageAction {
+                        label: label.trim().to_string(),
+                        action: action_name,
+                        args,
+                    });
+                }
+            }
+        }
+        out.push(PluginMessage {
+            key,
+            level,
+            title: title.trim().to_string(),
+            body: body.trim().to_string(),
+            actions,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_task_spec(value: &Value, context: &str) -> Result<Option<PluginTaskSpec>, String> {
+    let Some(raw) = value.get("task") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| format!("{context} 响应 task 必须是对象"))?;
+    let title = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= PLUGIN_MESSAGE_TITLE_MAX)
+        .ok_or_else(|| "插件任务 title 必须为 1..=120 个字符".to_string())?
+        .to_string();
+    let subtitle = match obj.get("subtitle") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => truncate_text(s, "插件任务 subtitle")?,
+        Some(_) => return Err("插件任务 subtitle 必须是字符串".into()),
+    };
+    let action = obj
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 64)
+        .ok_or_else(|| "插件任务缺少非空 action（最多 64 字符）".to_string())?
+        .to_string();
+    let args = obj.get("args").cloned().unwrap_or_else(|| json!({}));
+    if !args.is_object() && !args.is_null() {
+        return Err("插件任务 args 必须是对象".into());
+    }
+    let cancelable = match obj.get("cancelable") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("插件任务 cancelable 必须是布尔值".into()),
+    };
+    Ok(Some(PluginTaskSpec {
+        title,
+        subtitle,
+        action,
+        args,
+        cancelable,
+    }))
+}
+
+pub fn parse_render_response(value: &Value) -> Result<PluginRenderResponse, String> {
     check_ok(value, "render")?;
     let ui = value
         .get("ui")
         .ok_or_else(|| "render 响应缺少 ui 字段".to_string())?;
     let mut count = 0usize;
-    parse_ui_node(ui, 0, &mut count)
+    let ui = parse_ui_node(ui, 0, &mut count)?;
+    let messages = parse_messages(value, "render")?;
+    Ok(PluginRenderResponse { ui, messages })
 }
 
 pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, String> {
@@ -1363,7 +1869,15 @@ pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, Stri
         }
         Some(_) => return Err("action 响应 state 字段必须是对象".into()),
     };
-    Ok(PluginActionResponse { toast, ui, state })
+    let messages = parse_messages(value, "action")?;
+    let task = parse_task_spec(value, "action")?;
+    Ok(PluginActionResponse {
+        toast,
+        ui,
+        state,
+        messages,
+        task,
+    })
 }
 
 #[cfg(test)]
@@ -1404,6 +1918,91 @@ mod tests {
         assert_eq!(w.id, "main");
         assert_eq!((w.min_w, w.default_w), (2, 4));
         assert_eq!(w.refresh_secs, 5.0);
+    }
+
+    #[test]
+    fn parses_messages_and_task_spec_from_action_and_render() {
+        let render = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "hi"},
+            "messages": [{
+                "key": "sync-note",
+                "level": "warning",
+                "title": "同步提醒",
+                "body": "有 2 个仓库等待同步",
+                "actions": [
+                    {"label": "立即同步", "action": "sync", "args": {"force": true}}
+                ]
+            }]
+        });
+        let response = parse_render_response(&render).unwrap();
+        assert_eq!(response.messages.len(), 1);
+        assert_eq!(response.messages[0].key.as_deref(), Some("sync-note"));
+        assert_eq!(response.messages[0].level, PluginMessageLevel::Warning);
+        assert_eq!(response.messages[0].actions.len(), 1);
+        assert_eq!(response.messages[0].actions[0].args, json!({"force": true}));
+
+        let action = json!({
+            "ok": true,
+            "toast": "已开始",
+            "messages": [{"level": "ok", "title": "任务已排队"}],
+            "task": {
+                "title": "导出报告",
+                "subtitle": "生成中",
+                "action": "export-run",
+                "args": {"format": "csv"},
+                "cancelable": false
+            }
+        });
+        let response = parse_action_response(&action).unwrap();
+        assert_eq!(response.messages.len(), 1);
+        assert_eq!(response.messages[0].level, PluginMessageLevel::Success);
+        assert_eq!(response.messages[0].body, "");
+        let task = response.task.unwrap();
+        assert_eq!(task.title, "导出报告");
+        assert_eq!(task.subtitle, "生成中");
+        assert_eq!(task.action, "export-run");
+        assert_eq!(task.args, json!({"format": "csv"}));
+        assert!(!task.cancelable);
+
+        let mut too_many = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "hi"},
+            "messages": []
+        });
+        for i in 0..=PLUGIN_MESSAGES_MAX {
+            too_many["messages"].as_array_mut().unwrap().push(json!({
+                "title": format!("m{i}")
+            }));
+        }
+        assert!(parse_render_response(&too_many).unwrap_err().contains("最多"));
+
+        let bad_level = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "hi"},
+            "messages": [{"title": "x", "level": "fatal"}]
+        });
+        assert!(parse_render_response(&bad_level).unwrap_err().contains("level"));
+
+        let bad_task = json!({
+            "ok": true,
+            "task": {"title": "t", "action": "run", "cancelable": "yes"}
+        });
+        assert!(
+            parse_action_response(&bad_task)
+                .unwrap_err()
+                .contains("cancelable")
+        );
+        let bad_level_type = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "hi"},
+            "messages": [{"title": "x", "level": 3}]
+        });
+        assert!(
+            parse_render_response(&bad_level_type)
+                .unwrap_err()
+                .contains("level")
+        );
     }
 
     #[test]
@@ -1484,8 +2083,8 @@ mod tests {
                 ]
             }
         });
-        let ui = parse_render_response(&value).unwrap();
-        let PluginUiNode::Row(layout) = ui else {
+        let response = parse_render_response(&value).unwrap();
+        let PluginUiNode::Row(layout) = response.ui else {
             panic!("expected row");
         };
         assert_eq!(layout.width, Some(250.0));
@@ -1523,7 +2122,7 @@ mod tests {
                 "args": {"path": "README.md"}
             }
         });
-        let node = parse_render_response(&checkbox).unwrap();
+        let node = parse_render_response(&checkbox).unwrap().ui;
         match node {
             PluginUiNode::Checkbox {
                 checked,
@@ -1560,7 +2159,7 @@ mod tests {
                 ]
             }
         });
-        let ui = parse_render_response(&value).unwrap();
+        let ui = parse_render_response(&value).unwrap().ui;
         match ui {
             PluginUiNode::Col(layout) => assert_eq!(layout.children.len(), 2),
             _ => panic!("expected col"),
@@ -1608,8 +2207,8 @@ mod tests {
                 ]
             }
         });
-        let ui = parse_render_response(&value).unwrap();
-        let PluginUiNode::Col(layout) = ui else {
+        let plugin_node = parse_render_response(&value).unwrap().ui;
+        let PluginUiNode::Col(layout) = plugin_node else {
             panic!("expected col");
         };
         assert!(matches!(
@@ -1711,7 +2310,9 @@ mod process_tests {
         )
         .unwrap();
         let manifest = command_manifest(&dir, "type response.json");
-        let ui = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(5)).unwrap();
+        let ui = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(5))
+            .unwrap()
+            .ui;
         assert!(matches!(ui, PluginUiNode::Text { text, .. } if text == "hi"));
 
         let slow = command_manifest(&dir, "ping -n 10 127.0.0.1");
@@ -1731,6 +2332,111 @@ mod process_tests {
         let manifest = command_manifest(&dir, "type big.txt");
         let err = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(10)).unwrap_err();
         assert!(err.contains("超过上限"), "unexpected error: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn process_task_streams_progress_logs_and_done() {
+        let dir = temp_plugin_dir("task-ok");
+        std::fs::write(
+            dir.join("task.bat"),
+            concat!(
+                "@echo off\r\n",
+                "echo {\"event\":\"log\",\"text\":\"start\"}\r\n",
+                "echo {\"event\":\"progress\",\"progress\":0.5,\"message\":\"half\"}\r\n",
+                "echo {\"event\":\"log\",\"text\":\"more\"}\r\n",
+                "echo {\"event\":\"done\",\"message\":\"all done\",\"toast\":\"ok toast\"}\r\n",
+            ),
+        )
+        .unwrap();
+        let manifest = command_manifest(&dir, "task.bat");
+        let mut events = Vec::new();
+        let mut emit = |event: PluginTaskEvent| events.push(event);
+        let outcome = run_task(
+            &manifest,
+            "t-1",
+            Some("main"),
+            None,
+            Some("w-1"),
+            "export",
+            &json!({}),
+            &json!({}),
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(5),
+            &mut emit,
+        )
+        .unwrap();
+        drop(emit);
+        assert_eq!(outcome.message.as_deref(), Some("all done"));
+        assert_eq!(outcome.toast.as_deref(), Some("ok toast"));
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[1],
+            PluginTaskEvent::Progress {
+                progress: Some(0.5),
+                message: Some("half".into())
+            }
+        );
+        assert_eq!(events[2], PluginTaskEvent::Log("more".into()));
+
+        std::fs::write(
+            dir.join("err.bat"),
+            "@echo off\r\necho {\"event\":\"error\",\"error\":\"boom\"}\r\n",
+        )
+        .unwrap();
+        let err_manifest = command_manifest(&dir, "err.bat");
+        let err = run_task(
+            &err_manifest,
+            "t-2",
+            Some("main"),
+            None,
+            None,
+            "export",
+            &json!({}),
+            &json!({}),
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(5),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("boom"), "unexpected error: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn process_task_cancel_kills_process() {
+        let dir = temp_plugin_dir("task-cancel");
+        std::fs::write(
+            dir.join("slow.bat"),
+            "@echo off\r\nping -n 8 127.0.0.1 >nul\r\necho {\"event\":\"done\"}\r\n",
+        )
+        .unwrap();
+        let manifest = command_manifest(&dir, "slow.bat");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_thread = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            cancel_thread.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let err = run_task(
+            &manifest,
+            "t-3",
+            Some("main"),
+            None,
+            None,
+            "export",
+            &json!({}),
+            &json!({}),
+            cancel,
+            Duration::from_secs(10),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("取消"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

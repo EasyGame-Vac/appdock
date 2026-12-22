@@ -2,7 +2,7 @@
 
 use appdock_core::{ToastIcon, ToastKind};
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
 use crate::AppState;
 use crate::components::common::accent_ink;
@@ -43,6 +43,7 @@ pub fn folder_backdrop() -> El {
     el().key("folder-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim(0.56))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.console_close_folder_panel(tx))
 }
 
@@ -195,6 +196,7 @@ pub fn folder_panel(s: &AppState) -> El {
     el().key("folder-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
+        .transition(modal_transition())
         .child(card)
 }
 
@@ -204,6 +206,7 @@ pub fn rename_backdrop() -> El {
     el().key("folder-rename-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim(0.50))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.console_close_folder_rename(tx))
 }
 
@@ -290,6 +293,7 @@ pub fn rename_dialog(s: &AppState) -> El {
     el().key("folder-rename-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
+        .transition(modal_transition())
         .child(card)
 }
 
@@ -544,6 +548,7 @@ pub fn app_action_menu(s: &AppState) -> El {
         .fill(modal_bg())
         .border(1.0, overlay(0.14))
         .shadow(22.0, 56.0, black(if is_dark() { 0.50 } else { 0.22 }))
+        .transition(menu_transition())
         .on_any_press(move |s: &mut AppState, _btn: rune::PointerButton, p: rune::PointerEvent, _tx: &mut Tx| {
             if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
                 s.console_menu_outside_press(p.window_x, p.window_y);
@@ -561,4 +566,190 @@ pub fn app_action_menu(s: &AppState) -> El {
                 .child(check_row),
         );
     card
+}
+
+/* ---------------- 桌面空白处右键菜单：添加已安装软件 ---------------- */
+
+pub fn desktop_context_menu(s: &AppState) -> El {
+    let accent = accent_color();
+    let query = s.console.desktop_menu_search.text.trim().to_lowercase();
+    let total_available = s
+        .dock
+        .items
+        .iter()
+        .filter(|a| !s.console.app_on_desktop(&a.id))
+        .count();
+    let mut available: Vec<_> = s
+        .dock
+        .items
+        .iter()
+        .filter(|a| !s.console.app_on_desktop(&a.id))
+        .filter(|a| {
+            query.is_empty()
+                || a.name.to_lowercase().contains(&query)
+                || a.publisher.to_lowercase().contains(&query)
+                || a.id.to_lowercase().contains(&query)
+        })
+        .collect();
+    available.sort_by_key(|a| a.name.to_lowercase());
+
+    let menu_w = 320.0f32;
+    let list_h = if available.is_empty() {
+        64.0
+    } else {
+        (available.len() as f32 * 42.0 + 4.0).min(366.0)
+    };
+    let menu_h = 130.0 + list_h;
+    let [px, py] = s.console.desktop_menu.unwrap_or([
+        s.console.root_rect[0] + 120.0,
+        s.console.root_rect[1] + 120.0,
+    ]);
+    let win_w = (s.console.root_rect[0] + s.console.root_rect[2]).max(640.0);
+    let win_h = (s.console.root_rect[1] + s.console.root_rect[3]).max(480.0);
+    let left = px.min(win_w - menu_w - 12.0).max(12.0);
+    let top = py.min(win_h - menu_h - 12.0).max(12.0);
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(
+            text("添加已安装软件")
+                .font(TextStyle::new(13.0, 700.0))
+                .color(foreground()),
+        )
+        .child(
+            text(if total_available == 0 {
+                "已全部添加".to_string()
+            } else if query.is_empty() {
+                format!("{total_available} 个未在桌面")
+            } else {
+                format!("{} / {} 匹配", available.len(), total_available)
+            })
+            .font(T_MICRO)
+            .color(muted()),
+        );
+
+    let search = text_input(&s.console.desktop_menu_search, T_SEARCH)
+        .key("desk-menu-search")
+        .label("搜索已安装软件")
+        .placeholder("搜索软件名称或发布者…", muted())
+        .color(foreground())
+        .h(32.0)
+        .w_full()
+        .px(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.08))
+        .radius(8.0)
+        .on_edit(|s: &mut AppState| &mut s.console.desktop_menu_search)
+        .on_input_change(|_s: &mut AppState, _| {});
+
+    let list_body: El = if available.is_empty() {
+        col().w_full()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .gap(6.0)
+            .child(
+                icon(
+                    if total_available == 0 {
+                        &icons::CHECK
+                    } else {
+                        &icons::SEARCH
+                    },
+                    16.0,
+                )
+                .color(muted()),
+            )
+            .child(
+                text(if total_available == 0 {
+                    "所有已安装软件都在桌面上了".to_string()
+                } else {
+                    format!(
+                        "没有找到与“{}”匹配的已安装软件",
+                        s.console.desktop_menu_search.text.trim()
+                    )
+                })
+                .font(T_SMALL)
+                .color(muted()),
+            )
+    } else {
+        let mut rows = col().w_full().gap(2.0);
+        for app in &available {
+            let app_id = app.id.clone();
+            rows = rows.child(
+                row().key(format!("desk-add-{}", app.id))
+                    .role("button")
+                    .label(format!("添加 {}", app.name))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .h(40.0)
+                    .px(8.0)
+                    .gap(10.0)
+                    .items_center()
+                    .radius(9.0)
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(overlay(0.06))
+                    .press_scale(0.99)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.console_add_app_to_desktop(&app_id);
+                        s.console_close_desktop_menu();
+                    })
+                    .child(crate::art::app_icon_tile(s, app, 24.0, 7.0, 10.0))
+                    .child(
+                        text(app.name.clone())
+                            .font(T_CARD_NAME)
+                            .color(foreground())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(icon(&icons::PLUS, 13.0).color(accent_ink(accent))),
+            );
+        }
+        rows
+    };
+
+    let list = col()
+        .key("desktop-add-list")
+        .w_full()
+        .h(list_h)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(list_body);
+
+    col()
+        .key("desktop-context-menu")
+        .role("dialog")
+        .label("添加已安装软件")
+        .pin(Some(left), Some(top), None, None)
+        .w(menu_w)
+        .padding(10.0)
+        .gap(6.0)
+        .radius(16.0)
+        .fill(modal_bg())
+        .border(1.0, overlay(0.14))
+        .shadow(22.0, 56.0, black(if is_dark() { 0.50 } else { 0.22 }))
+        .transition(menu_transition())
+        .on_any_press(
+            move |s: &mut AppState, _btn: rune::PointerButton, p: rune::PointerEvent, _tx: &mut Tx| {
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    s.console_close_desktop_menu();
+                }
+            },
+        )
+        .child(header)
+        .child(search)
+        .child(el().w_full().h(1.0).fill(overlay(0.08)))
+        .child(list)
+        .child(
+            text("点击软件添加到桌面 · 右键空白处 / Esc 关闭")
+                .font(T_MICRO)
+                .color(muted())
+                .px(4.0),
+        )
 }

@@ -6,8 +6,9 @@
 
 use std::cell::Cell;
 
-use rune::Color;
+use rune::tok::motion as motion_tok;
 use rune::tok::TextStyle;
+use rune::{Beat, Color, Curve, Easing, Sequence, SpringPair, Transition};
 
 /* ---------------- 调色板 ---------------- */
 
@@ -715,6 +716,79 @@ pub const ART_OK: u32 = 0x5be39b;
 pub const ART_OK_SOFT: u32 = 0x86efb4;
 pub const ART_DANGER: u32 = 0xff6178;
 pub const ART_DANGER_SOFT: u32 = 0xff9ba8;
+
+/* ---------------- 动效 token ---------------- */
+
+/// 指针悬停进入曲线：轻快、不拖手。
+pub const HOVER_IN: Curve = Curve::tween(0.12, Easing::EASE_OUT);
+/// 指针悬停离开曲线。
+pub const HOVER_OUT: Curve = Curve::tween(0.09, Easing::EASE_IN);
+/// 按压下沉曲线。
+pub const PRESS_IN: Curve = Curve::tween(0.06, Easing::EASE_OUT);
+/// 松手回弹曲线。
+pub const PRESS_OUT: Curve = Curve::tween(0.16, Easing::EASE_OUT);
+
+/// 默认状态切换弹簧（与 Rune 默认 token 一致）。
+pub const SPRING_SETTLE: SpringPair = motion_tok::pair::SETTLE;
+/// 小控件 / 页面切换的快速弹簧。
+pub const SPRING_SNAP: SpringPair = motion_tok::pair::SNAP;
+/// 大面板滑入（抽屉、设置、底部面板）。
+pub const SPRING_GLIDE: SpringPair = motion_tok::pair::GLIDE;
+/// 确认 / 弹窗的回弹弹簧。
+pub const SPRING_POP: SpringPair = motion_tok::pair::POP;
+
+/// 浮层遮罩：快速淡入淡出。
+pub fn overlay_fade() -> Transition {
+    Transition::opacity().springs(SPRING_SNAP)
+}
+
+/// 居中弹窗卡片：轻微上浮 + 放大 + 淡入。
+pub fn modal_transition() -> Transition {
+    Transition::offset(0.0, 12.0)
+        .combined(Transition::scale(0.96))
+        .combined(Transition::opacity())
+        .springs(SPRING_POP)
+}
+
+/// 右侧滑入面板（更新中心 / 设置）：从右侧滑入，保持不透明，避免后面内容透出。
+pub fn side_panel_transition() -> Transition {
+    Transition::offset(34.0, 0.0).springs(SPRING_GLIDE)
+}
+
+/// 底部上滑面板（添加小部件）：从底部滑入，保持不透明。
+pub fn bottom_sheet_transition() -> Transition {
+    Transition::offset(0.0, 46.0).springs(SPRING_GLIDE)
+}
+
+/// 下拉菜单：轻微下移展开。
+pub fn menu_transition() -> Transition {
+    Transition::offset(0.0, -6.0)
+        .combined(Transition::scale(0.97))
+        .combined(Transition::opacity())
+        .springs(SPRING_SNAP)
+}
+
+/// 页面 / 列表项切换：轻微上浮 + 淡入。
+pub fn rise_transition() -> Transition {
+    Transition::offset(0.0, 8.0)
+        .combined(Transition::opacity())
+        .springs(SPRING_SNAP)
+}
+
+/// Toast 入场：从下方轻轻浮起（只播放一次，结束停在最终位置）。
+pub const TOAST_IN_BEATS: &[Beat] = &[
+    Beat::new(0.0).opacity(0.0).translate(0.0, 12.0).scale(0.97),
+    Beat::new(0.24)
+        .opacity(1.0)
+        .translate(0.0, 0.0)
+        .scale(1.0)
+        .easing(Easing::EASE_OUT),
+];
+
+/// 一次性浮入序列的便捷构造。
+pub fn toast_in_sequence() -> Sequence {
+    Sequence::new(TOAST_IN_BEATS)
+}
 
 /* ---------------- 文字样式 ---------------- */
 

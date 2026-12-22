@@ -19,160 +19,25 @@ use crate::AppState;
 use crate::icons;
 use crate::theme::*;
 
-pub use overlays::{app_action_menu, folder_backdrop, folder_panel, rename_backdrop, rename_dialog};
+pub use overlays::{
+    app_action_menu, desktop_context_menu, folder_backdrop, folder_panel, rename_backdrop,
+    rename_dialog,
+};
 pub use picker::{widget_picker, widget_picker_backdrop};
 
 fn accent_color() -> Color {
     crate::theme::accent()
 }
 
+/// 底部 Dock 只显示用户手动固定的软件；默认什么都不显示，不再自动按热门/运行中/首个软件补齐。
 fn dock_ids(s: &AppState) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    let push = |id: &str, ids: &mut Vec<String>| {
-        if ids.len() < 4 && s.dock.app(id).is_some() && !ids.iter().any(|x| x == id) {
-            ids.push(id.to_string());
-        }
-    };
     for id in &s.console.pinned_apps {
-        push(id, &mut ids);
-    }
-    if ids.len() < 4 {
-        for name in [
-            "微信",
-            "Visual Studio Code",
-            "Google Chrome",
-            "Steam",
-            "QQ音乐",
-            "QQ",
-            "Blender",
-            "Bandizip",
-        ] {
-            let found = s
-                .dock
-                .items
-                .iter()
-                .find(|a| a.name.eq_ignore_ascii_case(name))
-                .or_else(|| s.dock.items.iter().find(|a| a.name.contains(name)))
-                .map(|a| a.id.clone());
-            if let Some(id) = found {
-                push(&id, &mut ids);
-            }
-        }
-    }
-    if ids.len() < 4 {
-        for a in &s.dock.items {
-            if ids.len() >= 4 {
-                break;
-            }
-            if s.dock.is_running(&a.id) {
-                push(&a.id, &mut ids);
-            }
-        }
-    }
-    if ids.len() < 4 {
-        for a in &s.dock.items {
-            if ids.len() >= 4 {
-                break;
-            }
-            push(&a.id, &mut ids);
+        if ids.len() < 4 && s.dock.app(id).is_some() && !ids.iter().any(|x| x == id) {
+            ids.push(id.clone());
         }
     }
     ids
-}
-
-fn header_button(
-    key: &'static str,
-    label: &'static str,
-    primary: bool,
-    content: El,
-    action: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let base = el().key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(36.0)
-        .px(12.0)
-        .radius(9.0)
-        .gap(6.0)
-        .center()
-        .press_scale(0.97)
-        .on_press(action)
-        .child(content);
-    if primary {
-        base.fill(accent_color())
-            .border(1.0, accent_color())
-            .hover_brightness(1.06)
-    } else {
-        base.fill(overlay(0.04))
-            .border(1.0, overlay(0.07))
-            .hover_fill(overlay(0.08))
-    }
-}
-
-fn header(s: &AppState, page: usize, pages: usize) -> El {
-    let editing = s.console.edit_mode;
-    let sub = if editing {
-        format!(
-            "拖动排序或调整大小 · 把 App 叠到另一个上合并文件夹 · 第 {}/{} 页",
-            page + 1,
-            pages
-        )
-    } else {
-        format!(
-            "第 {}/{} 页 · 点击应用直接启动，长按打开更多操作",
-            page + 1,
-            pages
-        )
-    };
-    let edit_btn = header_button(
-        "console-edit-enter",
-        "编辑桌面",
-        false,
-        row()
-            .gap(6.0)
-            .items_center()
-            .child(icon(&icons::NOTE, 14.0).color(text2()))
-            .child(text("编辑桌面").font(T_BTN).color(foreground())),
-        |s: &mut AppState, _tx: &mut Tx| s.console_edit_enter(),
-    );
-    let add_btn = header_button(
-        "console-add-widget",
-        "添加小部件",
-        true,
-        row()
-            .gap(6.0)
-            .items_center()
-            .child(icon(&icons::PLUS, 14.0).color(Color::WHITE))
-            .child(text("添加小部件").font(T_BTN).color(Color::WHITE)),
-        |s: &mut AppState, _tx: &mut Tx| s.console_open_picker(),
-    );
-    let header = row()
-        .key("console-header")
-        .w_full()
-        .h(62.0)
-        .px(24.0)
-        .pt(6.0)
-        .items_center()
-        .justify_between()
-        .gap(16.0)
-        .child(
-            col().gap(3.0)
-                .child(
-                    text("控制台")
-                        .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
-                        .color(foreground()),
-                )
-                .child(text(sub).font(T_SECTION_SUB).color(muted())),
-        )
-        .child(row().gap(8.0).items_center().child(edit_btn).child(add_btn));
-    if editing {
-        header.opacity(0.0).inert()
-    } else {
-        header
-    }
 }
 
 fn dock_bar(s: &AppState) -> El {
@@ -325,6 +190,7 @@ pub fn console_view(s: &AppState) -> El {
     let pages = layout.page_count();
     let active_page = s.console.page.min(pages.saturating_sub(1));
     let editing = s.console.edit_mode;
+    let drag_active = s.console.drag.as_ref().filter(|drag| drag.active);
 
     /* ---------- 横向分页桌面 ---------- */
     let mut pager = row()
@@ -360,6 +226,68 @@ pub fn console_view(s: &AppState) -> El {
                 .pin(Some(local_x), Some(local_y), None, None)
                 .size(rect[2], rect[3]);
             grid = grid.child(item_el);
+        }
+        if (editing || drag_active.is_some()) && pi == active_page {
+            // 编辑 / 拖拽布局网格：每个元素按自身占位显示为一个整体虚线框（如 2×3 组件只有一个大框），
+            // 未占用的基础格才拆成 1×1 空格提示。
+            let metrics = &layout.metrics;
+            let pitch = metrics.cell + metrics.gap;
+            let mut occupied = vec![vec![false; metrics.cols]; metrics.rows];
+            for placed in entries {
+                for dy in 0..placed.h.min(metrics.rows.saturating_sub(placed.y)) {
+                    for dx in 0..placed.w.min(metrics.cols.saturating_sub(placed.x)) {
+                        occupied[placed.y + dy][placed.x + dx] = true;
+                    }
+                }
+            }
+            for row in 0..metrics.rows {
+                for col in 0..metrics.cols {
+                    if occupied[row][col] {
+                        continue;
+                    }
+                    let x = col as f32 * pitch;
+                    let y = row as f32 * pitch;
+                    grid = grid.child(
+                        el().key(format!("desk-grid-empty-{pi}-{col}-{row}"))
+                            .pin(Some(x), Some(y), None, None)
+                            .size(metrics.cell, metrics.cell)
+                            .radius(12.0)
+                            .fill(overlay(0.015))
+                            .border(1.0, overlay(0.10))
+                            .border_dash(5.0, 4.0)
+                            .inert(),
+                    );
+                }
+            }
+            let drag_source_slot = drag_active
+                .filter(|drag| drag.merge_target.is_none())
+                .map(|drag| drag.item_id);
+            for placed in entries {
+                let x = placed.x as f32 * pitch;
+                let y = placed.y as f32 * pitch;
+                let w = placed.w as f32 * metrics.cell
+                    + placed.w.saturating_sub(1) as f32 * metrics.gap;
+                let h = placed.h as f32 * metrics.cell
+                    + placed.h.saturating_sub(1) as f32 * metrics.gap;
+                let square = s
+                    .console
+                    .items
+                    .get(placed.item_index)
+                    .is_some_and(|item| item.is_square());
+                let radius = if square { 20.0 } else { 16.0 };
+                let mut slot = el().key(format!("desk-grid-slot-{pi}-{}", placed.item_id))
+                    .pin(Some(x), Some(y), None, None)
+                    .size(w, h)
+                    .radius(radius)
+                    .inert();
+                let is_hot = drag_source_slot == Some(placed.item_id);
+                if is_hot {
+                    slot = slot.border(1.5, accent_color().alpha(0.85));
+                } else {
+                    slot = slot.border(1.0, overlay(0.18)).border_dash(5.0, 4.0);
+                }
+                grid = grid.child(slot);
+            }
         }
         let mut page = col()
             .key(format!("console-page-{pi}"))
@@ -421,6 +349,9 @@ pub fn console_view(s: &AppState) -> El {
         .fill(Color::TRANSPARENT)
         .on_layout(|s: &mut AppState, rect: [f32; 4]| {
             let _ = s.console.set_window_rect(rect);
+        })
+        .on_secondary_press(|s: &mut AppState, p: rune::PointerPress, tx: &mut Tx| {
+            s.console_desktop_secondary_press(p.x, p.y, tx);
         });
     if editing {
         root = root.child(
@@ -430,7 +361,6 @@ pub fn console_view(s: &AppState) -> El {
         );
     }
     root = root
-        .child(header(s, active_page, pages))
         .child(pager)
         .child(dots)
         .child(if editing { edit_bar(s) } else { dock_bar(s) });
@@ -475,6 +405,23 @@ pub fn console_view(s: &AppState) -> El {
                     ),
             );
         }
+    if let Some(drag) = drag_active
+        && let Some(item) = s.console.item(drag.item_id)
+    {
+        let [ghost_w, ghost_h] = drag.ghost_size;
+        let left = drag.pointer[0] - layout.root[0] - drag.grab_offset[0];
+        let top = drag.pointer[1] - layout.root[1] - drag.grab_offset[1];
+        root = root.child(
+            el().key("console-drag-ghost")
+                .pin(Some(left), Some(top), None, None)
+                .w(ghost_w)
+                .h(ghost_h)
+                .inert()
+                .opacity(0.96)
+                .scale(1.04)
+                .child(items::render_ghost(s, item, ghost_w, ghost_h)),
+        );
+    }
     root
 }
 

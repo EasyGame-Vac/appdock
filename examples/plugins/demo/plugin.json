@@ -2,7 +2,7 @@
   "id": "demo.plugin",
   "name": "演示插件",
   "version": "1.0.0",
-  "description": "AppDock 插件协议演示：原生声明式 UI + 按钮动作 + 本地状态",
+  "description": "AppDock 插件协议演示：声明式 UI、按钮动作、活动中心消息与流式任务",
   "author": "AppDock",
   "apiVersion": 1,
   "entry": ["node", "main.mjs"],

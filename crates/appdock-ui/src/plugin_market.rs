@@ -26,6 +26,10 @@ pub struct InstallPreview {
 
 pub enum MarketEffect {
     Toast(ToastKind, ToastIcon, String),
+    /// 插件安装失败（error 为完整原始错误）。
+    InstallFailed { error: String },
+    /// 检查插件更新失败。
+    UpdateCheckFailed { plugin_id: String, error: String },
     Installed {
         source: GitHubSource,
         manifest: PluginManifest,
@@ -310,11 +314,7 @@ impl PluginMarketState {
                         }
                         Err(e) => {
                             self.install_error = Some(e.clone());
-                            effects.push(MarketEffect::Toast(
-                                ToastKind::Warn,
-                                ToastIcon::Info,
-                                format!("插件安装失败：{e}"),
-                            ));
+                            effects.push(MarketEffect::InstallFailed { error: e });
                         }
                     }
                 }
@@ -366,11 +366,10 @@ impl PluginMarketState {
                                 ));
                             }
                         }
-                        Err(e) => effects.push(MarketEffect::Toast(
-                            ToastKind::Warn,
-                            ToastIcon::Info,
-                            format!("检查更新失败：{e}"),
-                        )),
+                        Err(e) => effects.push(MarketEffect::UpdateCheckFailed {
+                            plugin_id,
+                            error: e,
+                        }),
                     }
                 }
                 Err(TryRecvError::Empty) => break,

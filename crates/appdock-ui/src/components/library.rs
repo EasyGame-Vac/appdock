@@ -3,7 +3,7 @@
 
 use appdock_core::{AppItem, PAGE_SIZE, Scope, category_label};
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::art::app_icon_tile;
@@ -26,62 +26,6 @@ pub fn library(s: &AppState) -> El {
 
     let accent = crate::theme::accent();
     let scanning = dock.scanning;
-    let mut search_row = row()
-        .h(36.0)
-        .w(250.0)
-        .px(11.0)
-        .gap(8.0)
-        .items_center()
-        .radius(9.0)
-        .fill(panel_bg().alpha(0.88))
-        .border(1.0, card_border())
-        .child(icon(&icons::SEARCH, 15.0).color(muted()))
-        .child(
-            text_input(&s.search, T_SEARCH)
-                .key("search")
-                .label("搜索软件")
-                .placeholder("搜索软件、发布者或目录", muted())
-                .color(foreground())
-                .px(0.0)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .h(32.0)
-                .fill(Color::TRANSPARENT)
-                .on_edit(|s: &mut AppState| &mut s.search)
-                .on_input_change(|s: &mut AppState, _| {
-                    let q = s.search.text.trim().to_string();
-                    s.dock.set_query(q);
-                }),
-        );
-    if !dock.query.is_empty() {
-        search_row = search_row.child(
-            el().key("search-clear")
-                .role("button")
-                .label("清空搜索")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .size(20.0, 20.0)
-                .radius(6.0)
-                .fill(overlay(0.08))
-                .center()
-                .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    s.search.replace_text("");
-                    s.dock.set_query(String::new());
-                })
-                .child(icon(&icons::CLOSE, 11.0).color(text2())),
-        );
-    } else {
-        search_row = search_row.child(
-            el().h(20.0)
-                .px(6.0)
-                .radius(5.0)
-                .fill(overlay(0.04))
-                .border(1.0, overlay(0.08))
-                .center()
-                .child(text("Ctrl K").font(T_KBD).color(muted())),
-        );
-    }
     let scan_btn = el()
         .key("scan-btn")
         .role("button")
@@ -113,11 +57,20 @@ pub fn library(s: &AppState) -> El {
             tx.instant();
             s.dock.scan();
         })
-        .child(icon(&icons::REFRESH, 14.0).color(if scanning {
-            accent_ink(accent)
-        } else {
-            Color::WHITE
-        }))
+        .child(
+            {
+                let ic = icon(&icons::REFRESH, 14.0).color(if scanning {
+                    accent_ink(accent)
+                } else {
+                    Color::WHITE
+                });
+                if scanning {
+                    ic.looping(LoopSpec::rotation(0.9).essential(true))
+                } else {
+                    ic
+                }
+            },
+        )
         .child(
             text(if scanning { "扫描中…" } else { "扫描软件" })
                 .font(T_BTN)
@@ -147,13 +100,7 @@ pub fn library(s: &AppState) -> El {
                         .color(muted()),
                 ),
         )
-        .child(
-            row()
-                .items_center()
-                .gap(8.0)
-                .child(search_row)
-                .child(scan_btn),
-        );
+        .child(scan_btn);
 
     let list = if visible.is_empty() {
         empty_state(s)
@@ -355,14 +302,21 @@ fn empty_state(s: &AppState) -> El {
         .fill(panel_bg())
         .border(1.0, card_border())
         .shadow(6.0, 20.0, card_shadow())
-        .child(
+        .transition(rise_transition())
+        .child({
+            let mut ic_el = icon(ic, 22.0).color(accent_ink(accent));
+            if dock.scope == Scope::Updates && dock.updates_checking {
+                ic_el = ic_el.looping(LoopSpec::rotation(0.9).essential(true));
+            } else if dock.items.is_empty() && dock.scanning {
+                ic_el = ic_el.looping(LoopSpec::scale(1.2, 0.0, 0.86, 1.06).essential(true));
+            }
             el().size(48.0, 48.0)
                 .radius(12.0)
                 .fill(accent.alpha(0.10))
                 .border(1.0, accent.alpha(0.16))
                 .center()
-                .child(icon(ic, 22.0).color(accent_ink(accent))),
-        )
+                .child(ic_el)
+        })
         .child(text(title).font(T_EMPTY_TITLE).color(foreground()))
         .child(
             text(desc)
@@ -542,6 +496,8 @@ fn app_row(s: &AppState, app: &AppItem) -> El {
         .items_center()
         .fill(Color::TRANSPARENT)
         .hover_fill(overlay(0.035))
+        .transition(rise_transition())
+        .press_scale(0.995)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| s.open_detail(&open_id))
         .child(app_icon_tile(s, app, 34.0, 9.0, 17.0))
         .child(

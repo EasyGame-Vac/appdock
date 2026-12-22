@@ -1,22 +1,25 @@
-//! 设置面板：外观主题、扫描/更新行为、运行中检测、Store 应用显示与关于信息。
+//! 设置弹窗：外观主题、扫描/更新行为、运行中检测、Store 应用显示与关于信息。
 
 use appdock_core::{ToastIcon, ToastKind};
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::ThemeMode;
+use crate::console::WidgetKind;
 use crate::plugin_market::MarketTab;
 use crate::update;
 use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
 
-const SETTINGS_W: f32 = 460.0;
+const SETTINGS_W: f32 = 640.0;
+const SETTINGS_H: f32 = 680.0;
 
 pub fn settings_backdrop() -> El {
     el().key("settings-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(scrim(0.56))
+        .fill(scrim(0.62))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
 }
 
@@ -285,6 +288,76 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_reload());
 
     let mut list = col().w_full().gap(8.0);
+    for kind in WidgetKind::ALL {
+        let plugin = kind.plugin();
+        let ic = crate::components::console::widgets::plugin_icon(plugin.icon);
+        let builtin_card = row()
+            .key(format!("settings-builtin-plugin-{}", plugin.plugin_id))
+            .w_full()
+            .padding(12.0)
+            .gap(10.0)
+            .items_start()
+            .radius(12.0)
+            .fill(panel_muted_bg())
+            .border(1.0, card_border())
+            .child(
+                el().size(32.0, 32.0)
+                    .radius(9.0)
+                    .fill(accent.alpha(0.10))
+                    .border(1.0, accent.alpha(0.18))
+                    .center()
+                    .child(icon(ic, 16.0).color(accent_ink(accent))),
+            )
+            .child(
+                col().grow(1.0).min_w(0.0).gap(3.0)
+                    .child(
+                        row().gap(6.0).items_center()
+                            .child(
+                                text(plugin.plugin_name)
+                                    .font(T_SIDE_ITEM)
+                                    .color(foreground())
+                                    .truncate(),
+                            )
+                            .child(
+                                el().h(18.0)
+                                    .px(6.0)
+                                    .radius(5.0)
+                                    .fill(accent.alpha(0.12))
+                                    .border(1.0, accent.alpha(0.22))
+                                    .center()
+                                    .child(
+                                        text("内置")
+                                            .font(T_MICRO)
+                                            .color(accent_ink(accent)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        text(plugin.description)
+                            .font(T_SMALL)
+                            .color(muted())
+                            .wrap()
+                            .max_lines(2),
+                    )
+                    .child(
+                        text(format!(
+                            "组件：{} · 原生 Rust 渲染 · 不可禁用 / 更新 / 卸载",
+                            plugin.title
+                        ))
+                        .font(T_MICRO)
+                        .color(text2())
+                        .wrap()
+                        .max_lines(2),
+                    )
+                    .child(
+                        text(format!("插件 ID：{} / {}", plugin.plugin_id, plugin.widget_id))
+                            .font(T_MICRO)
+                            .color(muted())
+                            .truncate(),
+                    ),
+            );
+        list = list.child(builtin_card);
+    }
     if s.plugins.plugins.is_empty() {
         list = list.child(
             row()
@@ -295,7 +368,7 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                 .fill(panel_muted_bg())
                 .border(1.0, card_border())
                 .child(
-                    text("还没有安装插件")
+                    text("还没有安装外部插件")
                         .font(T_SIDE_ITEM)
                         .color(foreground()),
                 )
@@ -545,11 +618,13 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
         .child(row().gap(6.0).child(open_btn).child(reload_btn))
         .child(list)
         .child(
-            text("插件目录：" .to_string() + &dir_label + " · 组件可在控制台「添加小部件」里添加")
+            text(format!(
+                "内置插件随客户端提供并走原生渲染，不可禁用/卸载。外部插件目录：{dir_label} · 组件可在控制台「添加小部件」里添加"
+            ))
                 .font(T_MICRO)
                 .color(muted())
                 .wrap()
-                .max_lines(2),
+                .max_lines(3),
         )
 }
 
@@ -854,20 +929,11 @@ pub fn settings_panel(s: &AppState) -> El {
     let config_dir = crate::config_dir();
     let config_dir_label = config_dir.display().to_string();
     let config_dir_for_btn = config_dir_label.clone();
+    let brand_pixels = crate::brand_pixels();
     let brand_mark = el()
+        .key("settings-brand-avatar")
         .size(40.0, 40.0)
-        .radius(11.0)
-        .fill(hex(0x6fd3ff))
-        .linear_gradient(
-            2.3,
-            [
-                (0.0, hex(0x6fd3ff)),
-                (0.5, hex(0x8f86ff)),
-                (1.0, hex(0xff86c8)),
-            ],
-        )
-        .center()
-        .child(icon(&icons::BRAND_STAR, 28.0).color(hex(0x07101a)));
+        .pixels(&brand_pixels);
 
     let github_btn = el()
         .key("settings-github")
@@ -1006,15 +1072,19 @@ pub fn settings_panel(s: &AppState) -> El {
         })
         .child(body);
 
-    col()
+    let dialog = col()
         .key("settings-panel")
-        .pin(None, Some(0.0), Some(0.0), Some(0.0))
+        .role("dialog")
+        .label("设置")
         .w(SETTINGS_W)
-        .h_full()
+        .h(SETTINGS_H)
         .min_h(0.0)
-        .fill(drawer_bg())
-        .border_sides([0.0, 0.0, 0.0, 1.0], overlay(0.10))
-        .shadow(0.0, 48.0, black(if dark { 0.55 } else { 0.18 }))
+        .fill(modal_bg())
+        .border(1.0, overlay(0.12))
+        .radius(20.0)
+        .shadow(20.0, 60.0, black(if dark { 0.55 } else { 0.20 }))
+        .modal_tx(true, |s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
+        .on_escape(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
         .child(header)
         .child(body_scroll)
         .child(
@@ -1030,5 +1100,11 @@ pub fn settings_panel(s: &AppState) -> El {
                         .color(muted())
                         .wrap(),
                 ),
-        )
+        );
+
+    el().key("settings-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .transition(modal_transition())
+        .child(dialog)
 }

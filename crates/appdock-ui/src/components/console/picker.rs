@@ -18,6 +18,7 @@ pub fn widget_picker_backdrop() -> El {
     el().key("widget-picker-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim(0.48))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.console.picker_open = false)
 }
 
@@ -117,10 +118,8 @@ fn preview_stage_note(s: &AppState) -> El {
         .console
         .items
         .iter()
-        .find_map(|i| match i.kind {
-            crate::console::DeskItemKind::Widget(WidgetKind::Notes) => {
-                s.console.note(i.id).map(|e| e.text.clone())
-            }
+        .find_map(|i| match i.kind.widget_plugin() {
+            Some(WidgetKind::Notes) => s.console.note(i.id).map(|e| e.text.clone()),
             _ => None,
         })
         .filter(|t| !t.trim().is_empty())
@@ -212,7 +211,7 @@ fn preview_card(s: &AppState, kind: WidgetKind) -> El {
         .console
         .items
         .iter()
-        .filter(|i| matches!(i.kind, crate::console::DeskItemKind::Widget(k) if k == kind))
+        .filter(|i| i.kind.widget_plugin() == Some(kind))
         .count();
     let sub = if count > 0 {
         format!("已添加 {count} 个")
@@ -618,7 +617,9 @@ pub fn widget_picker(s: &AppState) -> El {
         );
 
     let body: El = if s.console.picker_tab == PickerTab::Quick {
-        col().key("picker-quick-tab").w_full().padding(2.0).child(quick_tab(s))
+        col().key("picker-quick-tab").w_full().padding(2.0)
+            .transition(rise_transition())
+            .child(quick_tab(s))
     } else {
         let active = s.console.picker_category;
         let available_count = s
@@ -677,6 +678,7 @@ pub fn widget_picker(s: &AppState) -> El {
             String::new()
         };
         col().key("picker-recommended-tab").w_full().gap(0.0)
+            .transition(rise_transition())
             .child(cats)
             .child(
                 row().w_full().pb(8.0).items_center().justify_between()
@@ -707,5 +709,6 @@ pub fn widget_picker(s: &AppState) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .justify_end()
         .items_center()
+        .transition(bottom_sheet_transition())
         .child(sheet)
 }

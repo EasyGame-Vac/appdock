@@ -14,14 +14,19 @@ use rune::El;
 use crate::AppState;
 use crate::console::WidgetKind;
 
-pub fn render(s: &AppState, widget_id: u64, kind: WidgetKind, card_height: f32) -> El {
-    match kind {
-        WidgetKind::DevProjects => dev_projects::render(s),
-        WidgetKind::Notes => notes::render(s, widget_id),
-        WidgetKind::Music => music::render(s, card_height),
+pub fn render_plugin(
+    s: &AppState,
+    item_id: u64,
+    plugin_id: &str,
+    widget_id: &str,
+    card_height: f32,
+) -> El {
+    if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
+        return match kind {
+            WidgetKind::DevProjects => dev_projects::render(s),
+            WidgetKind::Notes => notes::render(s, item_id),
+            WidgetKind::Music => music::render(s, card_height),
+        };
     }
-}
-
-pub fn render_plugin(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> El {
     plugin_widget::render(s, item_id, plugin_id, widget_id)
 }

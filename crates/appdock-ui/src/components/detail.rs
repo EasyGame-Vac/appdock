@@ -4,7 +4,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use appdock_core::category_label;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::art::{app_icon_tile, cover_layers};
@@ -461,7 +461,11 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             .fill(accent)
             .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
             .shadow(12.0, 30.0, accent.alpha(0.30))
-            .child(icon(&icons::REFRESH, 17.0).color(Color::WHITE))
+            .child(
+                icon(&icons::REFRESH, 17.0)
+                    .color(Color::WHITE)
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text("启动中…").font(T_DETAIL_CTA).color(Color::WHITE))
     } else if running {
         let stop_id = app_id.clone();
@@ -664,6 +668,7 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
             stick_bottom: false,
         })
         .justify_center()
+        .transition(rise_transition())
         .child(
             col()
                 .key("detail-content")
@@ -682,6 +687,7 @@ pub fn detail_modal_backdrop() -> El {
     el().key("detail-modal-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim(0.66))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_detail_modal(tx))
 }
 
@@ -691,6 +697,7 @@ pub fn detail_modal(s: &AppState, id: &str) -> El {
         .key("detail-modal-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
+        .transition(modal_transition())
         .child(
             col()
                 .key("detail-modal-card")

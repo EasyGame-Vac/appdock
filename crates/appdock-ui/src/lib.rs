@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activity;
 pub mod art;
 pub mod components;
 pub mod console;
@@ -21,6 +22,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use activity::{
+    ActivityAction, ActivityActionKind, ActivityLevel, ActivitySource, ActivityState, ActivityTab,
+    NewMessage, NewTask, TaskStatus,
+};
 use appdock_core::{AppItem, Dock, ToastIcon, ToastKind};
 use console::{AppMenuState, ConsoleState, DeskDrag, DeskResize, DeskItemKind, PickerTab, WidgetKind};
 use devctl::{DevctlOp, DevctlState};
@@ -29,6 +34,26 @@ use plugins::PluginState;
 use rune::{Pixels, TextEdit, Tx, Waker};
 
 pub use components::view;
+
+thread_local! {
+    static BRAND_PIXELS: RefCell<Option<Pixels>> = const { RefCell::new(None) };
+}
+
+/// 内嵌应用头像（`assets/icon.png`）解码后的像素纹理，供顶栏 / 设置「关于」品牌区显示。
+pub fn brand_pixels() -> Pixels {
+    BRAND_PIXELS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            let bytes = include_bytes!("../../../assets/icon.png");
+            let (w, h, rgba) = rune::raster_rgba_contain(bytes, 256, 256, rune::ImageLimits::new())
+                .expect("内嵌应用图标 assets/icon.png 解码失败");
+            *slot = Some(Pixels::from_rgba(w, h, rgba));
+        }
+        slot.as_ref()
+            .expect("内嵌应用图标纹理缺失")
+            .clone()
+    })
+}
 
 fn opt_arc_eq(a: &Option<Arc<[u8]>>, b: &Option<Arc<[u8]>>) -> bool {
     match (a, b) {
@@ -271,6 +296,21 @@ impl Preferences {
     }
 }
 
+/// 宿主内置流程（扫描、更新检查、winget 更新、AppDock 自更新）到活动中心的同步游标。
+#[derive(Default)]
+struct HostActivitySync {
+    scanning: bool,
+    scan_task: Option<String>,
+    updates_checking: bool,
+    updates_check_task: Option<String>,
+    winget_active: Option<String>,
+    winget_queue_len: usize,
+    winget_task: Option<String>,
+    updated_log_len: usize,
+    app_update: Option<update::AppUpdateStatus>,
+    app_update_task: Option<String>,
+}
+
 /// 整个客户端的状态：核心领域状态 + 仅属于 UI 的输入框、设置与图标缓存。
 pub struct AppState {
     pub dock: Dock,
@@ -294,6 +334,10 @@ pub struct AppState {
     pub nav_menu_open: bool,
     pub update: update::AppUpdateUi,
     updater: Option<update::AppUpdater>,
+    pub activity: ActivityState,
+    pub activity_open: bool,
+    pub activity_tab: ActivityTab,
+    host_activity: HostActivitySync,
     icons: RefCell<IconCache>,
     /// 系统桌面壁纸缓存：`None` 尚未加载，`Some(None)` 加载失败。
     wallpaper: RefCell<Option<Option<Pixels>>>,
@@ -323,6 +367,10 @@ impl Default for AppState {
             nav_menu_open: false,
             update: update::AppUpdateUi::default(),
             updater: None,
+            activity: ActivityState::load(),
+            activity_open: false,
+            activity_tab: ActivityTab::Messages,
+            host_activity: HostActivitySync::default(),
             icons: RefCell::new(IconCache::default()),
             wallpaper: RefCell::new(None),
         }
@@ -355,6 +403,472 @@ impl AppState {
         changed
     }
 
+    /// 打开活动中心弹窗（消息 / 任务）。
+    pub fn open_activity(&mut self, tab: ActivityTab) {
+        self.nav_menu_open = false;
+        self.console.picker_open = false;
+        self.console.app_menu = None;
+        self.settings_open = false;
+        self.market.open = false;
+        self.dock.close_drawer();
+        self.activity_tab = tab;
+        self.activity_open = true;
+    }
+
+    pub fn close_activity(&mut self) {
+        self.activity_open = false;
+    }
+
+    pub fn post_activity_message(&mut self, draft: NewMessage) -> bool {
+        self.activity.post_message(draft)
+    }
+
+    pub fn run_activity_action(&mut self, action: &ActivityActionKind, _tx: &mut Tx) {
+        match action {
+            ActivityActionKind::OpenConsole => {
+                self.close_activity();
+                self.settings_open = false;
+                self.nav_menu_open = false;
+                self.dock.close_drawer();
+                self.go_page(Page::Console);
+            }
+            ActivityActionKind::OpenLibrary => {
+                self.close_activity();
+                self.settings_open = false;
+                self.nav_menu_open = false;
+                self.dock.close_drawer();
+                self.go_page(Page::Library);
+            }
+            ActivityActionKind::OpenSettings => {
+                self.close_activity();
+                self.nav_menu_open = false;
+                self.dock.close_drawer();
+                self.console.picker_open = false;
+                self.console.app_menu = None;
+                self.settings_open = true;
+            }
+            ActivityActionKind::OpenUpdateCenter => {
+                self.close_activity();
+                self.nav_menu_open = false;
+                self.settings_open = false;
+                self.console.picker_open = false;
+                self.console.app_menu = None;
+                self.dock.open_drawer();
+            }
+            ActivityActionKind::OpenActivityTasks => {
+                self.activity_open = true;
+                self.activity_tab = ActivityTab::Tasks;
+            }
+            ActivityActionKind::OpenPluginPage {
+                plugin_id,
+                page_id,
+            } => {
+                self.close_activity();
+                self.open_plugin_page(plugin_id, page_id);
+            }
+            ActivityActionKind::PluginWidgetAction {
+                item_id,
+                action,
+                args,
+            } => {
+                self.close_activity();
+                self.plugin_widget_action(*item_id, action.clone(), args.clone());
+            }
+            ActivityActionKind::PluginPageAction {
+                plugin_id,
+                page_id,
+                action,
+                args,
+            } => {
+                self.close_activity();
+                self.plugin_page_action(plugin_id, page_id, action.clone(), args.clone());
+            }
+        }
+    }
+
+    /// 取消活动中心里的任务；目前可取消的只有外部插件任务，取消请求交给插件任务管理器。
+    pub fn cancel_activity_task(&mut self, task_id: &str) -> bool {
+        if self.plugins.cancel_task(task_id) {
+            return true;
+        }
+        false
+    }
+
+    /// 把宿主内置流程（扫描、更新检查、winget 更新、AppDock 自更新）同步到活动中心。
+    pub fn poll_host_activity(&mut self) -> bool {
+        let mut changed = false;
+
+        /* ---------- 扫描软件 ---------- */
+        let scanning = self.dock.scanning;
+        if scanning && !self.host_activity.scanning {
+            let draft = NewTask::new(ActivitySource::host("软件扫描"), "扫描本机软件")
+                .key("scan")
+                .subtitle("正在读取已安装软件…");
+            let task_id = self.activity.start_task(draft);
+            let _ = self
+                .activity
+                .update_task(&task_id, None, "正在读取已安装软件…");
+            self.host_activity.scan_task = Some(task_id);
+            changed = true;
+        } else if !scanning && self.host_activity.scanning {
+            if let Some(task_id) = self.host_activity.scan_task.take() {
+                if let Some(err) = self
+                    .dock
+                    .last_error
+                    .clone()
+                    .filter(|e| !e.trim().is_empty())
+                {
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Failed(err.clone()),
+                        format!("扫描失败：{err}"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("软件扫描"),
+                            ActivityLevel::Error,
+                            "软件扫描失败",
+                            err,
+                        )
+                        .key("scan-result"),
+                    );
+                } else {
+                    let count = self.dock.active_count();
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Succeeded,
+                        format!("扫描完成：发现 {count} 个软件"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("软件扫描"),
+                            ActivityLevel::Success,
+                            "软件扫描完成",
+                            format!("发现 {count} 个可用软件"),
+                        )
+                        .key("scan-result"),
+                    );
+                }
+            }
+        }
+        self.host_activity.scanning = scanning;
+
+        /* ---------- 检查软件更新 ---------- */
+        let updates_checking = self.dock.updates_checking;
+        if updates_checking && !self.host_activity.updates_checking {
+            let draft = NewTask::new(ActivitySource::host("更新中心"), "检查软件更新")
+                .key("updates-check")
+                .subtitle("通过 winget 查询可用更新…");
+            let task_id = self.activity.start_task(draft);
+            let _ = self
+                .activity
+                .update_task(&task_id, None, "正在通过 winget 查询可用更新…");
+            self.host_activity.updates_check_task = Some(task_id);
+            changed = true;
+        } else if !updates_checking && self.host_activity.updates_checking {
+            if let Some(task_id) = self.host_activity.updates_check_task.take() {
+                if let Some(err) = self
+                    .dock
+                    .updates_error
+                    .clone()
+                    .filter(|e| !e.trim().is_empty())
+                {
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Failed(err.clone()),
+                        format!("检查更新失败：{err}"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("更新中心"),
+                            ActivityLevel::Error,
+                            "检查软件更新失败",
+                            err,
+                        )
+                        .key("updates-check-result")
+                        .action(ActivityAction::new(
+                            "打开更新中心",
+                            ActivityActionKind::OpenUpdateCenter,
+                        )),
+                    );
+                } else {
+                    let count = self.dock.updates_count();
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Succeeded,
+                        format!("检查完成：发现 {count} 个可用更新"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("更新中心"),
+                            if count > 0 {
+                                ActivityLevel::Info
+                            } else {
+                                ActivityLevel::Success
+                            },
+                            "检查软件更新完成",
+                            if count > 0 {
+                                format!("发现 {count} 个可用更新，可前往更新中心处理")
+                            } else {
+                                "所有软件都是最新版本".to_string()
+                            },
+                        )
+                        .key("updates-check-result")
+                        .action(ActivityAction::new(
+                            "打开更新中心",
+                            ActivityActionKind::OpenUpdateCenter,
+                        )),
+                    );
+                }
+            }
+        }
+        self.host_activity.updates_checking = updates_checking;
+
+        /* ---------- winget 更新队列 ---------- */
+        let winget_busy =
+            self.dock.active_update.is_some() || !self.dock.update_queue.is_empty();
+        let winget_was_busy =
+            self.host_activity.winget_active.is_some() || self.host_activity.winget_queue_len > 0;
+        let winget_changed = self.host_activity.winget_active != self.dock.active_update
+            || self.host_activity.winget_queue_len != self.dock.update_queue.len();
+        if winget_busy {
+            if !winget_was_busy {
+                self.host_activity.updated_log_len = self.dock.updated_log.len();
+            }
+            if winget_changed || self.host_activity.winget_task.is_none() {
+                let active_name = self
+                    .dock
+                    .active_update_info()
+                    .map(|u| u.name.clone())
+                    .or_else(|| {
+                        self.dock
+                            .update_queue
+                            .front()
+                            .and_then(|id| self.dock.update_entries().iter().find(|u| &u.winget_id == id))
+                            .map(|u| u.name.clone())
+                    });
+                let queued = self.dock.update_queue.len();
+                let subtitle = match &active_name {
+                    Some(name) if queued > 0 => format!("{name} · 队列 {queued} 项"),
+                    Some(name) => name.clone(),
+                    None => format!("排队等待更新 · {queued} 项"),
+                };
+                let status_text = match &active_name {
+                    Some(name) if queued > 0 => format!("正在更新 {name} · 另有 {queued} 项排队"),
+                    Some(name) => format!("正在更新 {name}…"),
+                    None => "准备更新…".to_string(),
+                };
+                let task_id = self.activity.start_task(
+                    NewTask::new(ActivitySource::host("更新中心"), "更新软件")
+                        .key("winget-update")
+                        .subtitle(subtitle),
+                );
+                let _ = self.activity.update_task(&task_id, None, status_text);
+                self.host_activity.winget_task = Some(task_id);
+                changed = true;
+            }
+        } else if winget_was_busy {
+            if let Some(task_id) = self.host_activity.winget_task.take() {
+                let updated = self
+                    .dock
+                    .updated_log
+                    .len()
+                    .saturating_sub(self.host_activity.updated_log_len);
+                if updated > 0 {
+                    let names: Vec<String> = self
+                        .dock
+                        .updated_log
+                        .iter()
+                        .rev()
+                        .take(updated)
+                        .map(|e| format!("{} {}", e.name, e.latest))
+                        .collect();
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Succeeded,
+                        format!("已更新 {updated} 个软件"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("更新中心"),
+                            ActivityLevel::Success,
+                            format!("已更新 {updated} 个软件"),
+                            names.join("、"),
+                        )
+                        .key("winget-update-result")
+                        .action(ActivityAction::new(
+                            "查看更新中心",
+                            ActivityActionKind::OpenUpdateCenter,
+                        )),
+                    );
+                } else {
+                    changed |= self.activity.finish_task(
+                        &task_id,
+                        TaskStatus::Failed("更新未完成，请查看更新中心".into()),
+                        "更新未完成，请查看更新中心",
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("更新中心"),
+                            ActivityLevel::Error,
+                            "软件更新未完成",
+                            "更新任务已结束，但没有软件被标记为已更新，请打开更新中心查看详情。",
+                        )
+                        .key("winget-update-result")
+                        .action(ActivityAction::new(
+                            "打开更新中心",
+                            ActivityActionKind::OpenUpdateCenter,
+                        )),
+                    );
+                }
+            }
+        }
+        self.host_activity.winget_active = self.dock.active_update.clone();
+        self.host_activity.winget_queue_len = self.dock.update_queue.len();
+
+        /* ---------- AppDock 自身更新 ---------- */
+        let app_status = self.update.status.clone();
+        if self.host_activity.app_update.as_ref() != Some(&app_status) {
+            use update::AppUpdateStatus as St;
+            match &app_status {
+                St::Checking => {
+                    let task_id = self.activity.start_task(
+                        NewTask::new(ActivitySource::host("AppDock 更新"), "AppDock 更新")
+                            .key("appdock-update")
+                            .subtitle("检查 GitHub Releases 新版本"),
+                    );
+                    let _ = self
+                        .activity
+                        .update_task(&task_id, None, "正在检查 GitHub Releases 新版本…");
+                    self.host_activity.app_update_task = Some(task_id);
+                    changed = true;
+                }
+                St::Downloading { version, .. } => {
+                    let task_id = self.activity.start_task(
+                        NewTask::new(ActivitySource::host("AppDock 更新"), "AppDock 更新")
+                            .key("appdock-update")
+                            .subtitle(format!("正在准备 v{version}")),
+                    );
+                    let _ = self.activity.update_task(
+                        &task_id,
+                        self.update.progress_fraction(),
+                        self.update.status_text(),
+                    );
+                    self.host_activity.app_update_task = Some(task_id);
+                    changed = true;
+                }
+                St::Installing { version } => {
+                    let task_id = self.activity.start_task(
+                        NewTask::new(ActivitySource::host("AppDock 更新"), "AppDock 更新")
+                            .key("appdock-update")
+                            .subtitle(format!("正在安装 v{version}")),
+                    );
+                    let _ = self
+                        .activity
+                        .update_task(&task_id, None, self.update.status_text());
+                    self.host_activity.app_update_task = Some(task_id);
+                    changed = true;
+                }
+                St::Ready { version } => {
+                    if let Some(task_id) = self.host_activity.app_update_task.take() {
+                        changed |= self.activity.finish_task(
+                            &task_id,
+                            TaskStatus::Succeeded,
+                            format!("v{version} 已下载并通过校验"),
+                        );
+                    }
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("AppDock 更新"),
+                            ActivityLevel::Success,
+                            format!("AppDock v{version} 已就绪"),
+                            "新版本已下载并通过签名校验，重启即可完成更新。",
+                        )
+                        .key("appdock-update-ready")
+                        .action(ActivityAction::new(
+                            "打开设置",
+                            ActivityActionKind::OpenSettings,
+                        )),
+                    );
+                }
+                St::DownloadRequired { version } => {
+                    if let Some(task_id) = self.host_activity.app_update_task.take() {
+                        changed |= self.activity.finish_task(
+                            &task_id,
+                            TaskStatus::Succeeded,
+                            format!("发现新版本 v{version}"),
+                        );
+                    }
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("AppDock 更新"),
+                            ActivityLevel::Info,
+                            format!("发现 AppDock 新版本 v{version}"),
+                            "此构建需要通过浏览器下载安装包，可在设置中查看。",
+                        )
+                        .key("appdock-update-required")
+                        .action(ActivityAction::new(
+                            "打开设置",
+                            ActivityActionKind::OpenSettings,
+                        )),
+                    );
+                }
+                St::Installed { version } => {
+                    if let Some(task_id) = self.host_activity.app_update_task.take() {
+                        changed |= self.activity.finish_task(
+                            &task_id,
+                            TaskStatus::Succeeded,
+                            format!("已更新到 v{version}"),
+                        );
+                    }
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("AppDock 更新"),
+                            ActivityLevel::Success,
+                            format!("AppDock 已更新到 v{version}"),
+                            "更新已完成。",
+                        )
+                        .key("appdock-updated"),
+                    );
+                }
+                St::Error(message) => {
+                    if let Some(task_id) = self.host_activity.app_update_task.take() {
+                        changed |= self.activity.finish_task(
+                            &task_id,
+                            TaskStatus::Failed(message.clone()),
+                            format!("更新失败：{message}"),
+                        );
+                    }
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("AppDock 更新"),
+                            ActivityLevel::Error,
+                            "AppDock 更新失败",
+                            message.clone(),
+                        )
+                        .key("appdock-update-error")
+                        .action(ActivityAction::new(
+                            "打开设置",
+                            ActivityActionKind::OpenSettings,
+                        )),
+                    );
+                }
+                St::UpToDate | St::Idle | St::Disabled => {
+                    if let Some(task_id) = self.host_activity.app_update_task.take() {
+                        changed |= self.activity.finish_task(
+                            &task_id,
+                            TaskStatus::Succeeded,
+                            self.update.status_text(),
+                        );
+                    }
+                }
+            }
+            self.host_activity.app_update = Some(app_status);
+        }
+
+        changed
+    }
+
     /// 手动检查 AppDock 更新（检查通过后更新器会自动下载并校验）。
     pub fn app_check_updates(&mut self, _tx: &mut Tx) {
         let Some(updater) = self.updater.as_mut() else {
@@ -377,6 +891,7 @@ impl AppState {
 
     /// 应用退出时通知更新器（交由 `Drop` 完成收尾）。
     pub fn on_app_quit(&mut self) {
+        self.plugins.shutdown_tasks();
         if let Some(updater) = self.updater.as_mut() {
             updater.on_quit();
         }
@@ -508,6 +1023,7 @@ impl AppState {
         self.detail_modal = None;
         self.console.picker_open = false;
         self.console.app_menu = None;
+        self.console.desktop_menu = None;
         self.console.menu_dismiss_item = None;
         self.console.folder_panel = None;
         self.console.rename_folder = None;
@@ -544,9 +1060,25 @@ impl AppState {
         action: String,
         args: serde_json::Value,
     ) {
+        if let Some(reason) = self.plugins.page_blocked_reason(plugin_id, page_id) {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件页面操作失败：{reason}"),
+            );
+            return;
+        }
         let now = self.dock.clock;
-        self.plugins
-            .page_start_action(plugin_id, page_id, action, args, now);
+        if !self
+            .plugins
+            .page_start_action(plugin_id, page_id, action, args, now)
+        {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件页面操作未执行：{plugin_id} 正在处理其他操作"),
+            );
+        }
     }
 
     pub fn plugin_page_retry(&mut self, plugin_id: &str, page_id: &str) {
@@ -718,15 +1250,32 @@ impl AppState {
         self.console_launch_app(app_id);
     }
 
+    fn console_drag_geometry(&self, item_id: u64, pointer: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let layout = self.console.layout();
+        if let Some(placed) = layout.placed(item_id) {
+            let rect = layout.item_rect(placed);
+            let size = [rect[2], rect[3]];
+            let grab = [
+                (pointer[0] - rect[0]).clamp(0.0, rect[2]),
+                (pointer[1] - rect[1]).clamp(0.0, rect[3]),
+            ];
+            (size, grab)
+        } else {
+            ([72.0, 72.0], [36.0, 36.0])
+        }
+    }
+
     pub fn console_open_app_menu(&mut self, item_id: u64, app_id: &str) {
         if self.dock.app(app_id).is_none() {
             return;
         }
+        self.console.desktop_menu = None;
         self.console.app_menu = Some(AppMenuState {
             app_id: app_id.to_string(),
             item_id,
         });
         self.console.menu_dismiss_item = None;
+        let (ghost_size, _) = self.console_drag_geometry(item_id, [0.0, 0.0]);
         self.console.drag = Some(DeskDrag {
             item_id,
             active: false,
@@ -735,6 +1284,8 @@ impl AppState {
             merge_target: None,
             drop_target: None,
             drop_after: false,
+            ghost_size,
+            grab_offset: [ghost_size[0] * 0.5, ghost_size[1] * 0.5],
         });
     }
 
@@ -812,6 +1363,7 @@ impl AppState {
         self.console.picker_tab = PickerTab::Recommended;
         self.console.picker_category = console::PickerCategory::All;
         self.console.app_menu = None;
+        self.console.desktop_menu = None;
         self.console.rename_folder = None;
     }
 
@@ -830,8 +1382,42 @@ impl AppState {
 
     pub fn console_edit_enter(&mut self) {
         self.console.app_menu = None;
+        self.console.desktop_menu = None;
         self.console.menu_dismiss_item = None;
         self.console_set_edit_mode(true);
+    }
+
+    /// 关闭桌面空白处右键的“添加已安装软件”菜单。
+    pub fn console_close_desktop_menu(&mut self) {
+        self.console.desktop_menu = None;
+        self.console.desktop_menu_search = TextEdit::default();
+    }
+
+    /// 右键桌面空白处：在指针位置打开“添加已安装软件”菜单；
+    /// 点在桌面图标 / 小组件 / 文件夹上时只关闭旧菜单，不弹出。
+    pub fn console_desktop_secondary_press(&mut self, window_x: f32, window_y: f32, tx: &mut Tx) {
+        if self.console.edit_mode
+            || self.console.picker_open
+            || self.console.folder_panel.is_some()
+            || self.console.rename_folder.is_some()
+        {
+            return;
+        }
+        let layout = self.console.layout();
+        let page = self
+            .console
+            .page
+            .min(layout.page_count().saturating_sub(1));
+        if layout.hit_test(page, window_x, window_y, None).is_some() {
+            self.console.desktop_menu = None;
+            return;
+        }
+        self.console.app_menu = None;
+        self.console.drag = None;
+        self.console.resize = None;
+        self.console.desktop_menu_search = TextEdit::default();
+        self.console.desktop_menu = Some([window_x, window_y]);
+        tx.focus("desk-menu-search", true);
     }
 
     pub fn console_edit_exit(&mut self, _tx: &mut Tx) {
@@ -871,11 +1457,10 @@ impl AppState {
     fn console_item_name(&self, item: &console::DeskItem) -> String {
         match &item.kind {
             DeskItemKind::System => "系统功能".into(),
-            DeskItemKind::Widget(kind) => kind.title().into(),
             DeskItemKind::Plugin {
                 plugin_id,
                 widget_id,
-            } => self.plugins.widget_title(plugin_id, widget_id),
+            } => self.widget_title(plugin_id, widget_id),
             DeskItemKind::Folder { name, .. } => {
                 if name.trim().is_empty() {
                     "文件夹".into()
@@ -895,6 +1480,7 @@ impl AppState {
         if self.console.item(item_id).is_none() {
             return;
         }
+        let (ghost_size, grab_offset) = self.console_drag_geometry(item_id, pointer);
         self.console.drag = Some(DeskDrag {
             item_id,
             active,
@@ -903,6 +1489,8 @@ impl AppState {
             merge_target: None,
             drop_target: None,
             drop_after: false,
+            ghost_size,
+            grab_offset,
         });
     }
 
@@ -910,7 +1498,6 @@ impl AppState {
     pub fn console_activate_drag(&mut self, item_id: u64, pointer: [f32; 2]) {
         self.console.app_menu = None;
         self.console.menu_dismiss_item = None;
-        self.console.edit_mode = true;
         let same = self
             .console
             .drag
@@ -1061,6 +1648,8 @@ impl AppState {
             return;
         }
         self.console.app_menu = None;
+        // 长按从普通桌面进入拖拽时先保持原视图，等手势结束再切到编辑态，避免重建元素打断当前拖拽。
+        self.console.edit_mode = true;
         if cancelled {
             self.console.items = drag.snapshot;
             self.console.clamp_page();
@@ -1147,7 +1736,7 @@ impl AppState {
             DeskItemKind::Plugin {
                 plugin_id,
                 widget_id,
-            } => self.plugins.widget_min_size(plugin_id, widget_id),
+            } => self.widget_min_size(plugin_id, widget_id),
             _ => None,
         };
         let Some(item) = self.console.item_mut(ctx.item_id) else {
@@ -1163,12 +1752,9 @@ impl AppState {
                 let s = (ctx.start_w as i32 + delta).clamp(1, max_size as i32) as u8;
                 (s, s)
             }
-            DeskItemKind::System
-            | DeskItemKind::Widget(_)
-            | DeskItemKind::Plugin { .. } => {
+            DeskItemKind::System | DeskItemKind::Plugin { .. } => {
                 let (min_w, min_h) = match kind {
                     DeskItemKind::System => console::SYSTEM_MIN_SIZE,
-                    DeskItemKind::Widget(kind) => kind.min_size(),
                     DeskItemKind::Plugin { .. } => {
                         plugin_min.unwrap_or(console::PLUGIN_MIN_SIZE)
                     }
@@ -1232,6 +1818,10 @@ impl AppState {
         }
         if self.console.drag.is_some() {
             self.console.drag = None;
+        }
+        if self.console.desktop_menu.is_some() {
+            self.console.desktop_menu = None;
+            return true;
         }
         if self.console.app_menu.is_some() {
             self.console_close_app_menu();
@@ -1351,7 +1941,7 @@ impl AppState {
 
     pub fn console_remove_widget(&mut self, id: u64) {
         if let Some(kind) = self.console.remove_item(id) {
-            if matches!(kind, DeskItemKind::Widget(WidgetKind::Music))
+            if kind.widget_plugin() == Some(WidgetKind::Music)
                 && !self.console.has_kind(WidgetKind::Music)
             {
                 self.console.music_stop();
@@ -1587,6 +2177,35 @@ impl AppState {
 
     /* ---------------- 插件系统 ---------------- */
 
+    /// 内置与外部插件组件统一的标题查询。
+    pub fn widget_title(&self, plugin_id: &str, widget_id: &str) -> String {
+        if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
+            kind.title().to_string()
+        } else {
+            self.plugins.widget_title(plugin_id, widget_id)
+        }
+    }
+
+    /// 内置与外部插件组件统一的最小网格尺寸查询。
+    pub fn widget_min_size(&self, plugin_id: &str, widget_id: &str) -> Option<(u8, u8)> {
+        if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
+            Some(kind.min_size())
+        } else {
+            self.plugins.widget_min_size(plugin_id, widget_id)
+        }
+    }
+
+    /// 内置与外部插件组件统一的卡片图标查询。
+    pub fn widget_icon(&self, plugin_id: &str, widget_id: &str) -> &'static rune::Icon {
+        if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
+            return crate::components::console::widgets::plugin_icon(kind.icon());
+        }
+        self.plugins
+            .enabled_widget_def(plugin_id, widget_id)
+            .map(|def| crate::components::console::widgets::plugin_icon(&def.icon))
+            .unwrap_or(&crate::icons::SPARKLE)
+    }
+
     fn plugin_instances(&self) -> Vec<(u64, String, String)> {
         self.console
             .items
@@ -1595,7 +2214,9 @@ impl AppState {
                 DeskItemKind::Plugin {
                     plugin_id,
                     widget_id,
-                } => Some((item.id, plugin_id.clone(), widget_id.clone())),
+                } if WidgetKind::from_plugin(plugin_id, widget_id).is_none() => {
+                    Some((item.id, plugin_id.clone(), widget_id.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -1609,14 +2230,18 @@ impl AppState {
                 plugin_id,
                 widget_id,
             } = &item.kind
-                && let Some((min_w, min_h)) = self.plugins.widget_min_size(plugin_id, widget_id)
             {
-                let w = item.w.clamp(min_w, console::MAX_WIDGET_W);
-                let h = item.h.clamp(min_h, console::MAX_WIDGET_H);
-                if (w, h) != (item.w, item.h) {
-                    item.w = w;
-                    item.h = h;
-                    resized = true;
+                let min_size = WidgetKind::from_plugin(plugin_id, widget_id)
+                    .map(WidgetKind::min_size)
+                    .or_else(|| self.plugins.widget_min_size(plugin_id, widget_id));
+                if let Some((min_w, min_h)) = min_size {
+                    let w = item.w.clamp(min_w, console::MAX_WIDGET_W);
+                    let h = item.h.clamp(min_h, console::MAX_WIDGET_H);
+                    if (w, h) != (item.w, item.h) {
+                        item.w = w;
+                        item.h = h;
+                        resized = true;
+                    }
                 }
             }
         }
@@ -1631,9 +2256,165 @@ impl AppState {
         self.page == Page::Plugin && self.detail_app.is_none() && self.detail_modal.is_none()
     }
 
+    fn apply_plugin_activity_events(&mut self, events: Vec<plugins::PluginActivityEvent>) -> bool {
+        use plugins::PluginActivityEvent;
+        let mut changed = false;
+        for event in events {
+            match event {
+                PluginActivityEvent::Messages {
+                    plugin_id,
+                    plugin_name,
+                    item_id,
+                    page_id,
+                    messages,
+                } => {
+                    let source = ActivitySource::plugin(&plugin_id, &plugin_name, false);
+                    for message in messages {
+                        let mut draft = NewMessage::new(
+                            source.clone(),
+                            match message.level {
+                                appdock_core::plugins::PluginMessageLevel::Info => {
+                                    ActivityLevel::Info
+                                }
+                                appdock_core::plugins::PluginMessageLevel::Success => {
+                                    ActivityLevel::Success
+                                }
+                                appdock_core::plugins::PluginMessageLevel::Warning => {
+                                    ActivityLevel::Warning
+                                }
+                                appdock_core::plugins::PluginMessageLevel::Error => {
+                                    ActivityLevel::Error
+                                }
+                            },
+                            message.title,
+                            message.body,
+                        );
+                        if let Some(key) = message.key {
+                            draft = draft.key(key);
+                        }
+                        for action in message.actions {
+                            let kind = if let Some(item_id) = item_id {
+                                ActivityActionKind::PluginWidgetAction {
+                                    item_id,
+                                    action: action.action,
+                                    args: action.args,
+                                }
+                            } else if let Some(page_id) = &page_id {
+                                ActivityActionKind::PluginPageAction {
+                                    plugin_id: plugin_id.clone(),
+                                    page_id: page_id.clone(),
+                                    action: action.action,
+                                    args: action.args,
+                                }
+                            } else {
+                                continue;
+                            };
+                            draft = draft.action(ActivityAction::new(action.label, kind));
+                        }
+                        changed |= self.activity.post_message(draft);
+                    }
+                }
+                PluginActivityEvent::TaskStarted {
+                    task_id,
+                    plugin_id,
+                    plugin_name,
+                    title,
+                    subtitle,
+                    cancelable,
+                } => {
+                    let draft = NewTask::new(
+                        ActivitySource::plugin(&plugin_id, &plugin_name, false),
+                        title,
+                    )
+                    .subtitle(subtitle)
+                    .cancelable(cancelable);
+                    self.activity.start_plugin_task(task_id, draft);
+                    changed = true;
+                }
+                PluginActivityEvent::TaskProgress {
+                    task_id,
+                    progress,
+                    message,
+                } => {
+                    let status = message.unwrap_or_else(|| "进行中…".into());
+                    changed |= self.activity.update_task(&task_id, progress, status);
+                }
+                PluginActivityEvent::TaskLog { task_id, line } => {
+                    changed |= self.activity.append_task_log(&task_id, line);
+                }
+                PluginActivityEvent::TaskFinished {
+                    task_id,
+                    result,
+                    cancelled,
+                } => {
+                    let snapshot = self
+                        .activity
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == task_id)
+                        .map(|task| (task.source.clone(), task.title.clone()));
+                    let (status, status_text, level, title, body) = if cancelled {
+                        (
+                            TaskStatus::Cancelled,
+                            "已取消".to_string(),
+                            ActivityLevel::Info,
+                            snapshot
+                                .as_ref()
+                                .map(|(_, t)| format!("{t} 已取消"))
+                                .unwrap_or_else(|| "任务已取消".into()),
+                            "任务已取消".to_string(),
+                        )
+                    } else {
+                        match result {
+                            Ok(outcome) => {
+                                let message = outcome
+                                    .message
+                                    .clone()
+                                    .unwrap_or_else(|| "任务已完成".into());
+                                (
+                                    TaskStatus::Succeeded,
+                                    message.clone(),
+                                    ActivityLevel::Success,
+                                    snapshot
+                                        .as_ref()
+                                        .map(|(_, t)| format!("{t} 已完成"))
+                                        .unwrap_or_else(|| "任务已完成".into()),
+                                    message,
+                                )
+                            }
+                            Err(err) => (
+                                TaskStatus::Failed(err.clone()),
+                                format!("失败：{err}"),
+                                ActivityLevel::Error,
+                                snapshot
+                                    .as_ref()
+                                    .map(|(_, t)| format!("{t} 失败"))
+                                    .unwrap_or_else(|| "任务失败".into()),
+                                err,
+                            ),
+                        }
+                    };
+                    changed |= self.activity.finish_task(&task_id, status, status_text);
+                    if let Some((source, _)) = snapshot {
+                        let draft = NewMessage::new(source, level, title, body)
+                            .key(format!("task-result-{task_id}"))
+                            .action(ActivityAction::new(
+                                "查看任务",
+                                ActivityActionKind::OpenActivityTasks,
+                            ));
+                        changed |= self.activity.post_message(draft);
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     pub fn poll_plugins(&mut self, now: f64) -> bool {
         let visible = self.plugins_visible();
         let (mut changed, toasts) = self.plugins.poll_messages();
+        let events = self.plugins.drain_activity_events();
+        changed |= self.apply_plugin_activity_events(events);
         for (kind, icon, text) in toasts {
             self.dock.push_toast(kind, icon, text);
         }
@@ -1717,11 +2498,32 @@ impl AppState {
                 None
             }
         }) else {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                "插件操作失败：对应的小组件已不存在或已移除",
+            );
             return;
         };
+        if let Some(reason) = self.plugins.widget_blocked_reason(&plugin_id, &widget_id) {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件操作失败：{reason}"),
+            );
+            return;
+        }
         let now = self.dock.clock;
-        self.plugins
-            .start_action(item_id, &plugin_id, &widget_id, action, args, now);
+        if !self
+            .plugins
+            .start_action(item_id, &plugin_id, &widget_id, action, args, now)
+        {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("插件操作未执行：{plugin_id} 正在处理其他操作"),
+            );
+        }
     }
 
     pub fn plugin_retry_widget(&mut self, item_id: u64) {
@@ -1811,7 +2613,7 @@ impl AppState {
     /* ---------------- 插件市场 / GitHub 安装 ---------------- */
 
     pub fn poll_market(&mut self) -> bool {
-        let (changed, effects) = self.market.poll_messages();
+        let (mut changed, effects) = self.market.poll_messages();
         for effect in effects {
             match effect {
                 MarketEffect::Toast(kind, icon, text) => {
@@ -1834,6 +2636,47 @@ impl AppState {
                         ToastKind::Ok,
                         ToastIcon::Check,
                         format!("已安装插件 {} v{}", manifest.name, manifest.version),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件市场"),
+                            ActivityLevel::Success,
+                            format!("已安装插件 {}", manifest.name),
+                            format!("版本 v{}", manifest.version),
+                        )
+                        .key(format!("plugin-installed-{id}")),
+                    );
+                }
+                MarketEffect::InstallFailed { error } => {
+                    self.dock.push_toast(
+                        ToastKind::Warn,
+                        ToastIcon::Info,
+                        format!("插件安装失败：{error}"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件市场"),
+                            ActivityLevel::Error,
+                            "插件安装失败",
+                            error,
+                        )
+                        .key("plugin-install-result"),
+                    );
+                }
+                MarketEffect::UpdateCheckFailed { plugin_id, error } => {
+                    self.dock.push_toast(
+                        ToastKind::Warn,
+                        ToastIcon::Info,
+                        format!("检查更新失败：{error}"),
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件市场"),
+                            ActivityLevel::Error,
+                            format!("检查插件 {plugin_id} 更新失败"),
+                            error,
+                        )
+                        .key(format!("plugin-update-check-{plugin_id}")),
                     );
                 }
             }
@@ -1925,6 +2768,248 @@ impl AppState {
 #[cfg(test)]
 mod preference_tests {
     use super::*;
+
+    #[test]
+    fn host_flows_sync_tasks_and_messages_into_activity_center() {
+        let mut s = AppState::default();
+        s.activity.disable_persist();
+        s.activity.messages.clear();
+        s.activity.tasks.clear();
+
+        // 软件扫描：运行中任务 → 失败消息 → 重试成功并更新同 key 消息。
+        s.dock.scanning = true;
+        assert!(s.poll_host_activity());
+        assert_eq!(s.activity.active_task_count(), 1);
+        let scan_task = s
+            .activity
+            .tasks
+            .iter()
+            .find(|t| t.title == "扫描本机软件")
+            .expect("scan task");
+        assert!(scan_task.cancelable == false && scan_task.is_active());
+        s.dock.scanning = false;
+        s.dock.last_error = Some("winget 超时".into());
+        assert!(s.poll_host_activity());
+        assert_eq!(s.activity.active_task_count(), 0);
+        assert!(
+            s.activity
+                .messages
+                .iter()
+                .any(|m| m.title == "软件扫描失败" && m.level == ActivityLevel::Error)
+        );
+
+        s.dock.scanning = true;
+        assert!(s.poll_host_activity());
+        s.dock.scanning = false;
+        s.dock.last_error = None;
+        assert!(s.poll_host_activity());
+        let scan_msg = s
+            .activity
+            .messages
+            .iter()
+            .find(|m| m.key.as_deref() == Some("scan-result"))
+            .expect("scan result message");
+        assert_eq!(scan_msg.title, "软件扫描完成");
+        assert_eq!(scan_msg.level, ActivityLevel::Success);
+        assert_eq!(
+            s.activity
+                .messages
+                .iter()
+                .filter(|m| m.key.as_deref() == Some("scan-result"))
+                .count(),
+            1
+        );
+
+        // 检查软件更新。
+        s.dock.updates_checking = true;
+        assert!(s.poll_host_activity());
+        assert!(s.activity.tasks.iter().any(|t| t.title == "检查软件更新" && t.is_active()));
+        s.dock.updates_checking = false;
+        s.dock.updates_error = Some("网络不可用".into());
+        assert!(s.poll_host_activity());
+        assert!(s
+            .activity
+            .messages
+            .iter()
+            .any(|m| m.key.as_deref() == Some("updates-check-result")
+                && m.level == ActivityLevel::Error));
+        s.dock.updates_checking = true;
+        assert!(s.poll_host_activity());
+        s.dock.updates_checking = false;
+        s.dock.updates_error = None;
+        s.dock.updates.clear();
+        assert!(s.poll_host_activity());
+        let msg = s
+            .activity
+            .messages
+            .iter()
+            .find(|m| m.key.as_deref() == Some("updates-check-result"))
+            .unwrap();
+        assert_eq!(msg.level, ActivityLevel::Success);
+        assert_eq!(msg.body, "所有软件都是最新版本");
+
+        // winget 更新队列：成功与未完成（无已更新记录）两条路径。
+        s.dock.active_update = Some("Demo.Pkg".into());
+        assert!(s.poll_host_activity());
+        assert!(s.activity.tasks.iter().any(|t| t.title == "更新软件" && t.is_active()));
+        s.dock.updated_log.push(appdock_core::dock::UpdatedEntry {
+            name: "Demo".into(),
+            latest: "2.0".into(),
+        });
+        s.dock.active_update = None;
+        s.dock.update_queue.clear();
+        assert!(s.poll_host_activity());
+        let msg = s
+            .activity
+            .messages
+            .iter()
+            .find(|m| m.key.as_deref() == Some("winget-update-result"))
+            .unwrap();
+        assert_eq!(msg.title, "已更新 1 个软件");
+        assert_eq!(msg.level, ActivityLevel::Success);
+
+        s.dock.active_update = Some("Demo.Pkg".into());
+        assert!(s.poll_host_activity());
+        s.dock.active_update = None;
+        s.dock.update_queue.clear();
+        assert!(s.poll_host_activity());
+        let msg = s
+            .activity
+            .messages
+            .iter()
+            .find(|m| m.key.as_deref() == Some("winget-update-result"))
+            .unwrap();
+        assert_eq!(msg.title, "软件更新未完成");
+        assert_eq!(msg.level, ActivityLevel::Error);
+        assert!(s.activity.tasks.iter().any(|t| matches!(t.status, TaskStatus::Failed(_))));
+
+        // AppDock 自更新：检查 → 下载就绪 → 更新失败消息。
+        s.update.status = update::AppUpdateStatus::Checking;
+        assert!(s.poll_host_activity());
+        assert!(s.activity.tasks.iter().any(|t| t.title == "AppDock 更新" && t.is_active()));
+        s.update.status = update::AppUpdateStatus::Downloading {
+            version: "1.2.3".into(),
+            downloaded: 50,
+            total: 100,
+            step: "下载中",
+        };
+        assert!(s.poll_host_activity());
+        let task = s
+            .activity
+            .tasks
+            .iter()
+            .find(|t| t.title == "AppDock 更新" && t.is_active())
+            .unwrap();
+        assert_eq!(task.progress, Some(0.5));
+        s.update.status = update::AppUpdateStatus::Ready {
+            version: "1.2.3".into(),
+        };
+        assert!(s.poll_host_activity());
+        assert!(s
+            .activity
+            .messages
+            .iter()
+            .any(|m| m.key.as_deref() == Some("appdock-update-ready")
+                && m.level == ActivityLevel::Success));
+        s.update.status = update::AppUpdateStatus::Error("签名校验失败".into());
+        assert!(s.poll_host_activity());
+        assert!(s
+            .activity
+            .messages
+            .iter()
+            .any(|m| m.key.as_deref() == Some("appdock-update-error")
+                && m.level == ActivityLevel::Error
+                && m.body == "签名校验失败"));
+    }
+
+    #[test]
+    fn plugin_activity_events_map_messages_progress_and_cancel() {
+        use crate::plugins::PluginActivityEvent;
+        use appdock_core::plugins::{PluginMessage, PluginMessageAction, PluginMessageLevel};
+
+        let mut s = AppState::default();
+        s.activity.disable_persist();
+        s.activity.messages.clear();
+        s.activity.tasks.clear();
+        let task_id = "plugin-task-unit-1".to_string();
+        let events = vec![
+            PluginActivityEvent::TaskStarted {
+                task_id: task_id.clone(),
+                plugin_id: "demo.plugin".into(),
+                plugin_name: "演示插件".into(),
+                title: "导出计数报告".into(),
+                subtitle: "流式任务".into(),
+                cancelable: true,
+            },
+            PluginActivityEvent::Messages {
+                plugin_id: "demo.plugin".into(),
+                plugin_name: "演示插件".into(),
+                item_id: Some(12),
+                page_id: None,
+                messages: vec![PluginMessage {
+                    key: Some("demo-note".into()),
+                    level: PluginMessageLevel::Warning,
+                    title: "注意".into(),
+                    body: "有未导出的数据".into(),
+                    actions: vec![PluginMessageAction {
+                        label: "立即导出".into(),
+                        action: "export".into(),
+                        args: serde_json::json!({"force": true}),
+                    }],
+                }],
+            },
+            PluginActivityEvent::TaskProgress {
+                task_id: task_id.clone(),
+                progress: Some(0.4),
+                message: Some("正在导出 2/5".into()),
+            },
+            PluginActivityEvent::TaskLog {
+                task_id: task_id.clone(),
+                line: "已处理第 2 批".into(),
+            },
+            PluginActivityEvent::TaskFinished {
+                task_id: task_id.clone(),
+                result: Err("任务已取消".into()),
+                cancelled: true,
+            },
+        ];
+        assert!(s.apply_plugin_activity_events(events));
+        let message = s
+            .activity
+            .messages
+            .iter()
+            .find(|m| m.key.as_deref() == Some("demo-note"))
+            .expect("plugin message");
+        assert_eq!(message.level, ActivityLevel::Warning);
+        assert_eq!(message.source.label(), "演示插件 · 插件");
+        assert!(matches!(
+            message.actions.as_slice(),
+            [ActivityAction {
+                action: ActivityActionKind::PluginWidgetAction { item_id: 12, action, args },
+                ..
+            }] if action == "export" && args == &serde_json::json!({"force": true})
+        ));
+
+        let task = s
+            .activity
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .expect("plugin task");
+        assert_eq!(task.status, TaskStatus::Cancelled);
+        assert_eq!(task.status_text, "已取消");
+        assert_eq!(task.progress, None);
+        assert!(task.logs.iter().any(|l| l == "已处理第 2 批"));
+        assert!(s
+            .activity
+            .messages
+            .iter()
+            .any(|m| {
+                m.key.as_deref() == Some("task-result-plugin-task-unit-1")
+                    && m.title == "导出计数报告 已取消"
+                    && m.level == ActivityLevel::Info
+            }));
+    }
 
     #[test]
     fn preferences_roundtrip_and_tolerate_noise() {

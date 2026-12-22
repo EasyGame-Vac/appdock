@@ -2,13 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
 use appdock_core::github::GitHubSource;
 use appdock_core::plugins::{
-    self, PluginActionResponse, PluginManifest, PluginPageDef, PluginUiNode, PluginWidgetDef,
+    self, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
+    PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginUiNode,
+    PluginWidgetDef,
 };
 use appdock_core::{ToastIcon, ToastKind};
 use rune::{TextEdit, Waker};
@@ -125,11 +129,60 @@ fn render_due_time(entry: &WidgetRender, refresh_secs: f64, now: f64) -> Option<
     Some(due.max(now))
 }
 
+/// 插件向活动中心上报的事件（由 AppState::poll_plugins 消费并写入 ActivityState）。
+#[derive(Clone, Debug)]
+pub enum PluginActivityEvent {
+    Messages {
+        plugin_id: String,
+        plugin_name: String,
+        item_id: Option<u64>,
+        page_id: Option<String>,
+        messages: Vec<PluginMessage>,
+    },
+    TaskStarted {
+        task_id: String,
+        plugin_id: String,
+        plugin_name: String,
+        title: String,
+        subtitle: String,
+        cancelable: bool,
+    },
+    TaskProgress {
+        task_id: String,
+        progress: Option<f32>,
+        message: Option<String>,
+    },
+    TaskLog {
+        task_id: String,
+        line: String,
+    },
+    TaskFinished {
+        task_id: String,
+        result: Result<PluginTaskOutcome, String>,
+        cancelled: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct WidgetContext {
+    plugin_id: String,
+    plugin_name: String,
+    widget_id: String,
+    item_id: u64,
+}
+
+#[derive(Clone, Debug)]
+struct PageContext {
+    plugin_id: String,
+    plugin_name: String,
+    page_id: String,
+}
+
 enum PluginMsg {
     Render {
         item_id: u64,
         seq: u64,
-        result: Result<PluginUiNode, String>,
+        result: Result<PluginRenderResponse, String>,
     },
     Action {
         item_id: u64,
@@ -139,12 +192,26 @@ enum PluginMsg {
     PageRender {
         key: String,
         seq: u64,
-        result: Result<PluginUiNode, String>,
+        result: Result<PluginRenderResponse, String>,
     },
     PageAction {
         key: String,
         seq: u64,
         result: Result<PluginActionResponse, String>,
+    },
+    TaskProgress {
+        task_id: String,
+        progress: Option<f32>,
+        message: Option<String>,
+    },
+    TaskLog {
+        task_id: String,
+        line: String,
+    },
+    TaskFinished {
+        task_id: String,
+        result: Result<PluginTaskOutcome, String>,
+        cancelled: bool,
     },
 }
 
@@ -175,6 +242,14 @@ pub struct PluginState {
     inputs: HashMap<PluginInstanceKey, HashMap<String, TextEdit>>,
     /// 全局单调递增的请求序号：`renders.clear()` 后也不会复用旧序号，避免迟到的旧结果写进新状态。
     next_seq: u64,
+    next_task_id: u64,
+    widget_context: HashMap<u64, WidgetContext>,
+    page_context: HashMap<String, PageContext>,
+    task_cancels: HashMap<String, Arc<AtomicBool>>,
+    /// 每个运行中任务所属插件 ID：停用/卸载插件时只取消该插件自己的任务。
+    task_owners: HashMap<String, String>,
+    task_handles: HashMap<String, thread::JoinHandle<()>>,
+    pending_activity: Vec<PluginActivityEvent>,
     tx: Sender<PluginMsg>,
     rx: Receiver<PluginMsg>,
     waker: Option<Waker>,
@@ -271,6 +346,13 @@ impl PluginState {
             page_renders: HashMap::new(),
             inputs: HashMap::new(),
             next_seq: 0,
+            next_task_id: (crate::activity::now_secs() * 1000.0) as u64,
+            widget_context: HashMap::new(),
+            page_context: HashMap::new(),
+            task_cancels: HashMap::new(),
+            task_owners: HashMap::new(),
+            task_handles: HashMap::new(),
+            pending_activity: Vec::new(),
             tx,
             rx,
             waker: None,
@@ -300,6 +382,173 @@ impl PluginState {
 
     pub fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
+    }
+
+    pub fn drain_activity_events(&mut self) -> Vec<PluginActivityEvent> {
+        std::mem::take(&mut self.pending_activity)
+    }
+
+    /// 取消正在运行的外部插件任务进程（协作式 kill）。
+    pub fn cancel_task(&mut self, task_id: &str) -> bool {
+        let Some(flag) = self.task_cancels.get(task_id) else {
+            return false;
+        };
+        flag.store(true, Ordering::Relaxed);
+        true
+    }
+
+    pub fn cancel_all_tasks(&mut self) {
+        for flag in self.task_cancels.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// 应用退出前取消任务并短暂等待子进程被 kill，避免遗留长期运行的外部进程。
+    pub fn shutdown_tasks(&mut self) {
+        self.cancel_all_tasks();
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        while std::time::Instant::now() < deadline
+            && !self.task_handles.values().all(thread::JoinHandle::is_finished)
+        {
+            thread::sleep(Duration::from_millis(8));
+        }
+        for (_, handle) in self.task_handles.drain() {
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn cancel_plugin_tasks(&mut self, plugin_id: &str) {
+        for (task_id, owner) in &self.task_owners {
+            if owner == plugin_id
+                && let Some(flag) = self.task_cancels.get(task_id)
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// 重新扫描后，取消属于已消失或已禁用插件的任务。
+    fn cancel_orphan_tasks(&mut self) {
+        let enabled: HashSet<String> = self
+            .plugins
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| p.id().map(str::to_string))
+            .collect();
+        for (task_id, owner) in &self.task_owners {
+            if !enabled.contains(owner)
+                && let Some(flag) = self.task_cancels.get(task_id)
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn push_context_messages(
+        &mut self,
+        widget: Option<&WidgetContext>,
+        page: Option<&PageContext>,
+        messages: Vec<PluginMessage>,
+    ) {
+        if messages.is_empty() {
+            return;
+        }
+        if let Some(ctx) = widget {
+            self.pending_activity.push(PluginActivityEvent::Messages {
+                plugin_id: ctx.plugin_id.clone(),
+                plugin_name: ctx.plugin_name.clone(),
+                item_id: Some(ctx.item_id),
+                page_id: None,
+                messages,
+            });
+        } else if let Some(ctx) = page {
+            self.pending_activity.push(PluginActivityEvent::Messages {
+                plugin_id: ctx.plugin_id.clone(),
+                plugin_name: ctx.plugin_name.clone(),
+                item_id: None,
+                page_id: Some(ctx.page_id.clone()),
+                messages,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_plugin_task(
+        &mut self,
+        manifest: PluginManifest,
+        plugin_name: String,
+        item_id: Option<u64>,
+        widget_id: Option<String>,
+        page_id: Option<String>,
+        spec: PluginTaskSpec,
+        state: Value,
+    ) -> String {
+        self.next_task_id = self.next_task_id.saturating_add(1);
+        let task_id = format!("plugin-task-{}", self.next_task_id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.task_cancels.insert(task_id.clone(), cancel.clone());
+        self.task_owners
+            .insert(task_id.clone(), manifest.id.clone());
+        self.pending_activity.push(PluginActivityEvent::TaskStarted {
+            task_id: task_id.clone(),
+            plugin_id: manifest.id.clone(),
+            plugin_name,
+            title: spec.title.clone(),
+            subtitle: spec.subtitle.clone(),
+            cancelable: spec.cancelable,
+        });
+        let instance_id = item_id.map(|id| format!("w-{id}"));
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        let task_id_thread = task_id.clone();
+        let handle = thread::spawn(move || {
+            let tx_emit = tx.clone();
+            let wake_emit = wake.clone();
+            let tid_emit = task_id_thread.clone();
+            let mut emit = |event: PluginTaskEvent| {
+                let msg = match event {
+                    PluginTaskEvent::Progress { progress, message } => PluginMsg::TaskProgress {
+                        task_id: tid_emit.clone(),
+                        progress,
+                        message,
+                    },
+                    PluginTaskEvent::Log(line) => PluginMsg::TaskLog {
+                        task_id: tid_emit.clone(),
+                        line,
+                    },
+                };
+                let _ = tx_emit.send(msg);
+                if let Some(wake) = &wake_emit {
+                    wake();
+                }
+            };
+            let result = plugins::run_task(
+                &manifest,
+                &task_id_thread,
+                widget_id.as_deref(),
+                page_id.as_deref(),
+                instance_id.as_deref(),
+                &spec.action,
+                &spec.args,
+                &state,
+                cancel.clone(),
+                Duration::from_secs(600),
+                &mut emit,
+            );
+            let cancelled = cancel.load(Ordering::Relaxed);
+            let _ = tx.send(PluginMsg::TaskFinished {
+                task_id: task_id_thread,
+                result,
+                cancelled,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        self.task_handles.insert(task_id.clone(), handle);
+        task_id
     }
 
     pub fn source_for(&self, plugin_id: &str) -> Option<&PluginSourceInfo> {
@@ -401,9 +650,12 @@ impl PluginState {
             let _ = self.save_sources();
         }
         let _ = self.save_disabled();
+        self.cancel_plugin_tasks(plugin_id);
         self.renders.clear();
         self.page_renders.clear();
         self.inputs.clear();
+        self.widget_context.clear();
+        self.page_context.clear();
         Ok(())
     }
 
@@ -415,9 +667,12 @@ impl PluginState {
     /// 重新扫描插件目录；不改变已保存的启用/禁用配置。
     pub fn reload(&mut self) {
         self.discover();
+        self.cancel_orphan_tasks();
         self.renders.clear();
         self.page_renders.clear();
         self.inputs.clear();
+        self.widget_context.clear();
+        self.page_context.clear();
     }
 
     fn save_disabled(&self) -> Result<(), String> {
@@ -460,9 +715,14 @@ impl PluginState {
             return Err(e);
         }
         self.plugins[idx].enabled = on;
+        if !on {
+            self.cancel_plugin_tasks(plugin_id);
+        }
         self.renders.clear();
         self.page_renders.clear();
         self.inputs.clear();
+        self.widget_context.clear();
+        self.page_context.clear();
         Ok(())
     }
 
@@ -744,6 +1004,15 @@ impl PluginState {
         entry.force_render = false;
         entry.seq = seq;
         let state = self.input_state_value(&PluginInstanceKey::Widget(item_id));
+        self.widget_context.insert(
+            item_id,
+            WidgetContext {
+                plugin_id: manifest.id.clone(),
+                plugin_name: manifest.name.clone(),
+                widget_id: widget_id.clone(),
+                item_id,
+            },
+        );
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         thread::spawn(move || {
@@ -889,6 +1158,15 @@ impl PluginState {
         entry.action_error = None;
         entry.seq = seq;
         let state = self.input_state_value(&PluginInstanceKey::Widget(item_id));
+        self.widget_context.insert(
+            item_id,
+            WidgetContext {
+                plugin_id: manifest.id.clone(),
+                plugin_name: manifest.name.clone(),
+                widget_id: widget_id.to_string(),
+                item_id,
+            },
+        );
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let widget_id = widget_id.to_string();
@@ -937,12 +1215,17 @@ impl PluginState {
                     }
                     changed = true;
                     match result {
-                        Ok(ui) => {
-                            self.sync_inputs_from_ui(&PluginInstanceKey::Widget(item_id), &ui);
+                        Ok(response) => {
+                            self.sync_inputs_from_ui(
+                                &PluginInstanceKey::Widget(item_id),
+                                &response.ui,
+                            );
                             if let Some(entry) = self.renders.get_mut(&item_id) {
-                                entry.ui = Some(ui);
+                                entry.ui = Some(response.ui);
                                 entry.error = None;
                             }
+                            let ctx = self.widget_context.get(&item_id).cloned();
+                            self.push_context_messages(ctx.as_ref(), None, response.messages);
                         }
                         Err(e) => {
                             if let Some(entry) = self.renders.get_mut(&item_id) {
@@ -969,7 +1252,13 @@ impl PluginState {
                     }
                     changed = true;
                     match result {
-                        Ok(PluginActionResponse { toast, ui, state }) => {
+                        Ok(PluginActionResponse {
+                            toast,
+                            ui,
+                            state,
+                            messages,
+                            task,
+                        }) => {
                             if let Some(entry) = self.renders.get_mut(&item_id) {
                                 entry.action_error = None;
                             }
@@ -987,6 +1276,41 @@ impl PluginState {
                             }
                             if let Some(patch) = state {
                                 self.apply_input_state(&PluginInstanceKey::Widget(item_id), &patch);
+                            }
+                            let ctx = self.widget_context.get(&item_id).cloned();
+                            if !messages.is_empty() {
+                                self.push_context_messages(ctx.as_ref(), None, messages);
+                            }
+                            if let Some(spec) = task
+                                && let Some(ctx) = ctx
+                            {
+                                let manifest = self
+                                    .plugins
+                                    .iter()
+                                    .find(|p| p.id() == Some(&ctx.plugin_id) && p.enabled)
+                                    .and_then(|p| p.manifest.clone());
+                                if let Some(manifest) = manifest {
+                                    let state_value = self
+                                        .input_state_value(&PluginInstanceKey::Widget(item_id));
+                                    self.spawn_plugin_task(
+                                        manifest,
+                                        ctx.plugin_name,
+                                        Some(item_id),
+                                        Some(ctx.widget_id),
+                                        None,
+                                        spec,
+                                        state_value,
+                                    );
+                                } else {
+                                    toasts.push((
+                                        ToastKind::Warn,
+                                        ToastIcon::Info,
+                                        format!(
+                                            "无法启动插件任务：插件 {} 已禁用或已移除",
+                                            ctx.plugin_name
+                                        ),
+                                    ));
+                                }
                             }
                         }
                         Err(e) => {
@@ -1016,12 +1340,14 @@ impl PluginState {
                     changed = true;
                     let instance = PluginInstanceKey::Page(key.clone());
                     match result {
-                        Ok(ui) => {
-                            self.sync_inputs_from_ui(&instance, &ui);
+                        Ok(response) => {
+                            self.sync_inputs_from_ui(&instance, &response.ui);
                             if let Some(entry) = self.page_renders.get_mut(&key) {
-                                entry.ui = Some(ui);
+                                entry.ui = Some(response.ui);
                                 entry.error = None;
                             }
+                            let ctx = self.page_context.get(&key).cloned();
+                            self.push_context_messages(None, ctx.as_ref(), response.messages);
                         }
                         Err(e) => {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
@@ -1045,7 +1371,13 @@ impl PluginState {
                     changed = true;
                     let instance = PluginInstanceKey::Page(key.clone());
                     match result {
-                        Ok(PluginActionResponse { toast, ui, state }) => {
+                        Ok(PluginActionResponse {
+                            toast,
+                            ui,
+                            state,
+                            messages,
+                            task,
+                        }) => {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
                                 entry.action_error = None;
                             }
@@ -1064,6 +1396,40 @@ impl PluginState {
                             if let Some(patch) = state {
                                 self.apply_input_state(&instance, &patch);
                             }
+                            let ctx = self.page_context.get(&key).cloned();
+                            if !messages.is_empty() {
+                                self.push_context_messages(None, ctx.as_ref(), messages);
+                            }
+                            if let Some(spec) = task
+                                && let Some(ctx) = ctx
+                            {
+                                let manifest = self
+                                    .plugins
+                                    .iter()
+                                    .find(|p| p.id() == Some(&ctx.plugin_id) && p.enabled)
+                                    .and_then(|p| p.manifest.clone());
+                                if let Some(manifest) = manifest {
+                                    let state_value = self.input_state_value(&instance);
+                                    self.spawn_plugin_task(
+                                        manifest,
+                                        ctx.plugin_name,
+                                        None,
+                                        None,
+                                        Some(ctx.page_id),
+                                        spec,
+                                        state_value,
+                                    );
+                                } else {
+                                    toasts.push((
+                                        ToastKind::Warn,
+                                        ToastIcon::Info,
+                                        format!(
+                                            "无法启动插件任务：插件 {} 已禁用或已移除",
+                                            ctx.plugin_name
+                                        ),
+                                    ));
+                                }
+                            }
                         }
                         Err(e) => {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
@@ -1076,6 +1442,50 @@ impl PluginState {
                             ));
                         }
                     }
+                }
+                Ok(PluginMsg::TaskProgress {
+                    task_id,
+                    progress,
+                    message,
+                }) => {
+                    self.pending_activity
+                        .push(PluginActivityEvent::TaskProgress {
+                            task_id,
+                            progress,
+                            message,
+                        });
+                    changed = true;
+                }
+                Ok(PluginMsg::TaskLog { task_id, line }) => {
+                    self.pending_activity
+                        .push(PluginActivityEvent::TaskLog { task_id, line });
+                    changed = true;
+                }
+                Ok(PluginMsg::TaskFinished {
+                    task_id,
+                    result,
+                    cancelled,
+                }) => {
+                    self.task_cancels.remove(&task_id);
+                    self.task_owners.remove(&task_id);
+                    if let Some(handle) = self.task_handles.remove(&task_id)
+                        && handle.is_finished()
+                    {
+                        let _ = handle.join();
+                    }
+                    if let Ok(outcome) = &result
+                        && let Some(toast) = &outcome.toast
+                        && !toast.trim().is_empty()
+                    {
+                        toasts.push((ToastKind::Ok, ToastIcon::Check, toast.clone()));
+                    }
+                    self.pending_activity
+                        .push(PluginActivityEvent::TaskFinished {
+                            task_id,
+                            result,
+                            cancelled,
+                        });
+                    changed = true;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
@@ -1139,6 +1549,13 @@ impl PluginState {
             .map(|w| w.refresh_secs)
             .unwrap_or(0.0);
         let state = self.input_state_value(&PluginInstanceKey::Widget(item_id));
+        let context = WidgetContext {
+            plugin_id: manifest.id.clone(),
+            plugin_name: manifest.name.clone(),
+            widget_id: widget_id.to_string(),
+            item_id,
+        };
+        self.widget_context.insert(item_id, context.clone());
         let result = plugins::run_render(
             &manifest,
             widget_id,
@@ -1150,10 +1567,11 @@ impl PluginState {
         entry.loading = false;
         entry.last_request = Some(now);
         match result {
-            Ok(ui) => {
-                self.sync_inputs_from_ui(&PluginInstanceKey::Widget(item_id), &ui);
-                entry.ui = Some(ui);
+            Ok(response) => {
+                self.sync_inputs_from_ui(&PluginInstanceKey::Widget(item_id), &response.ui);
+                entry.ui = Some(response.ui);
                 entry.error = None;
+                self.push_context_messages(Some(&context), None, response.messages);
             }
             Err(e) => {
                 entry.error = Some(e);
@@ -1197,6 +1615,14 @@ impl PluginState {
         entry.seq = seq;
         let instance = PluginInstanceKey::Page(key.clone());
         let state = self.input_state_value(&instance);
+        self.page_context.insert(
+            key.clone(),
+            PageContext {
+                plugin_id: plugin_id.to_string(),
+                plugin_name: manifest.name.clone(),
+                page_id: page_id.to_string(),
+            },
+        );
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let page_id_owned = page_id.to_string();
@@ -1327,6 +1753,14 @@ impl PluginState {
         entry.action_error = None;
         entry.seq = seq;
         let state = self.input_state_value(&PluginInstanceKey::Page(key.clone()));
+        self.page_context.insert(
+            key.clone(),
+            PageContext {
+                plugin_id: plugin_id.to_string(),
+                plugin_name: manifest.name.clone(),
+                page_id: page_id.to_string(),
+            },
+        );
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let page_id_owned = page_id.to_string();
@@ -1394,15 +1828,22 @@ impl PluginState {
         let key = page_key(plugin_id, page_id);
         let instance = PluginInstanceKey::Page(key.clone());
         let state = self.input_state_value(&instance);
+        let context = PageContext {
+            plugin_id: manifest.id.clone(),
+            plugin_name: manifest.name.clone(),
+            page_id: page_id.to_string(),
+        };
+        self.page_context.insert(key.clone(), context.clone());
         let result = plugins::run_page_render(&manifest, page_id, &state, Duration::from_secs(10));
         let mut entry = WidgetRender::new(refresh_secs);
         entry.loading = false;
         entry.last_request = Some(now);
         match result {
-            Ok(ui) => {
-                self.sync_inputs_from_ui(&instance, &ui);
-                entry.ui = Some(ui);
+            Ok(response) => {
+                self.sync_inputs_from_ui(&instance, &response.ui);
+                entry.ui = Some(response.ui);
                 entry.error = None;
+                self.push_context_messages(None, Some(&context), response.messages);
             }
             Err(e) => {
                 entry.error = Some(e);
@@ -1508,6 +1949,15 @@ mod tests {
         entry.pending_action = Some("commit".into());
         entry.seq = 3;
         state.renders.insert(7, entry);
+        state.widget_context.insert(
+            7,
+            WidgetContext {
+                plugin_id: "demo.plugin".into(),
+                plugin_name: "Demo".into(),
+                widget_id: "main".into(),
+                item_id: 7,
+            },
+        );
         let mut patch = serde_json::Map::new();
         patch.insert("commitMessage".into(), json!(""));
         let _ = state.tx.send(PluginMsg::Action {
@@ -1517,11 +1967,25 @@ mod tests {
                 toast: Some("已提交".into()),
                 ui: Some(input_ui("commitMessage")),
                 state: Some(patch),
+                messages: vec![PluginMessage {
+                    key: Some("commit-done".into()),
+                    level: appdock_core::plugins::PluginMessageLevel::Success,
+                    title: "提交完成".into(),
+                    body: "commit 已提交".into(),
+                    actions: vec![],
+                }],
+                task: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
         assert!(changed);
         assert_eq!(toasts.len(), 1);
+        let events = state.drain_activity_events();
+        assert!(matches!(
+            events.as_slice(),
+            [PluginActivityEvent::Messages { messages, .. }]
+                if messages.len() == 1 && messages[0].key.as_deref() == Some("commit-done")
+        ));
         let render = state.renders.get(&7).unwrap();
         assert!(render.pending_action.is_none());
         assert!(render.ui.is_some());
@@ -1535,6 +1999,8 @@ mod tests {
                 toast: Some("过期".into()),
                 ui: None,
                 state: None,
+                messages: Vec::new(),
+                task: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -1564,6 +2030,8 @@ mod tests {
                 toast: Some("已提交".into()),
                 ui: Some(input_ui("commitMessage")),
                 state: Some(patch),
+                messages: Vec::new(),
+                task: None,
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -1583,7 +2051,10 @@ mod tests {
         let _ = state.tx.send(PluginMsg::PageRender {
             key,
             seq: 4,
-            result: Ok(input_ui("commitMessage")),
+            result: Ok(PluginRenderResponse {
+                ui: input_ui("commitMessage"),
+                messages: Vec::new(),
+            }),
         });
         let (changed, toasts) = state.poll_messages();
         assert!(!changed);
@@ -1613,6 +2084,70 @@ mod tests {
         assert_eq!(render_due_time(&entry, 5.0, 12.0), Some(12.0));
         let initial = WidgetRender::new(0.0);
         assert_eq!(render_due_time(&initial, 0.0, 7.0), Some(7.0));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn spawned_plugin_task_can_be_cancelled_and_reports_finish() {
+        let dir = std::env::temp_dir().join(format!(
+            "appdock-ui-task-cancel-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("task.bat"),
+            "@echo off\r\necho {\"event\":\"log\",\"text\":\"working\"}\r\nping -n 8 127.0.0.1 >nul\r\necho {\"event\":\"done\",\"message\":\"late\"}\r\n",
+        )
+        .unwrap();
+        let manifest_json: Value = serde_json::from_str(
+            r#"{"id":"test.cancel","name":"取消测试","version":"1.0.0","apiVersion":1,"entry":["cmd","/C","task.bat"],"widgets":[{"id":"main","title":"Main"}]}"#,
+        )
+        .unwrap();
+        let manifest = plugins::parse_manifest(&manifest_json, &dir).unwrap();
+        let mut state = PluginState::load();
+        let task_id = state.spawn_plugin_task(
+            manifest,
+            "取消测试".into(),
+            None,
+            Some("main".into()),
+            None,
+            PluginTaskSpec {
+                title: "取消任务".into(),
+                subtitle: "测试取消流式任务".into(),
+                action: "run".into(),
+                args: json!({}),
+                cancelable: true,
+            },
+            json!({}),
+        );
+        assert!(state.cancel_task(&task_id));
+        let started = std::time::Instant::now();
+        let mut finished = None;
+        while started.elapsed() < Duration::from_secs(5) {
+            let _ = state.poll_messages();
+            for event in state.drain_activity_events() {
+                if let PluginActivityEvent::TaskFinished {
+                    task_id: id,
+                    result,
+                    cancelled,
+                } = event
+                    && id == task_id
+                {
+                    finished = Some((result, cancelled));
+                }
+            }
+            if finished.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (result, cancelled) = finished.expect("task should finish after cancel");
+        assert!(cancelled);
+        assert!(result.unwrap_err().contains("取消"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(!state.task_cancels.contains_key(&task_id));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

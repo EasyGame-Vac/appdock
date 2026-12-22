@@ -1,8 +1,8 @@
-//! 更新中心抽屉：winget 可用更新列表、单个/全部更新进度与本次已更新记录。
+//! 更新中心弹窗：winget 可用更新列表、单个/全部更新进度与本次已更新记录。
 
 use appdock_core::{AppItem, AppSource, UpdateInfo};
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::art::art_layers;
@@ -10,12 +10,14 @@ use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
 
-const DRAWER_W: f32 = 448.0;
+const UPDATE_MODAL_W: f32 = 680.0;
+const UPDATE_MODAL_H: f32 = 620.0;
 
 pub fn drawer_backdrop() -> El {
     el().key("drawer-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(scrim(0.56))
+        .fill(scrim(0.62))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
 }
 
@@ -74,7 +76,7 @@ pub fn drawer(s: &AppState) -> El {
                         .font(T_DRAWER_SUB)
                         .color(muted())
                         .wrap()
-                        .max_w(300.0),
+                        .max_w(500.0),
                 ),
         )
         .child(close_btn);
@@ -123,9 +125,15 @@ pub fn drawer(s: &AppState) -> El {
             .px(12.0)
             .radius(9.0)
             .center()
+            .gap(6.0)
             .fill(overlay(0.035))
             .border(1.0, overlay(0.06))
             .opacity(0.60)
+            .child(
+                icon(&icons::REFRESH, 13.0)
+                    .color(muted())
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text("检查中…").font(T_BTN).color(muted()))
     } else {
         el().key("drawer-check-all")
@@ -221,7 +229,7 @@ pub fn drawer(s: &AppState) -> El {
                         .color(muted())
                         .wrap()
                         .max_lines(4)
-                        .max_w(300.0),
+                        .max_w(420.0),
                 ),
         );
     } else {
@@ -261,6 +269,7 @@ pub fn drawer(s: &AppState) -> El {
             for entry in &dock.updated_log {
                 body = body.child(
                     row()
+                        .key(format!("updated-{}-{}", entry.name, entry.latest))
                         .w_full()
                         .gap(10.0)
                         .items_center()
@@ -268,6 +277,7 @@ pub fn drawer(s: &AppState) -> El {
                         .radius(10.0)
                         .fill(ok_a(0.05))
                         .border(1.0, ok_a(0.12))
+                        .sequence(toast_in_sequence())
                         .child(
                             el().size(24.0, 24.0)
                                 .radius(7.0)
@@ -324,19 +334,29 @@ pub fn drawer(s: &AppState) -> El {
             .wrap(),
         );
 
-    col()
+    let dialog = col()
         .key("update-drawer")
-        .pin(None, Some(0.0), Some(0.0), Some(0.0))
-        .w(DRAWER_W)
-        .h_full()
+        .role("dialog")
+        .label("更新中心")
+        .w(UPDATE_MODAL_W)
+        .h(UPDATE_MODAL_H)
         .min_h(0.0)
-        .fill(drawer_bg())
-        .border_sides([0.0, 0.0, 0.0, 1.0], overlay(0.08))
-        .shadow(0.0, 48.0, black(if is_dark() { 0.55 } else { 0.18 }))
+        .fill(modal_bg())
+        .border(1.0, overlay(0.12))
+        .radius(20.0)
+        .shadow(20.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
+        .modal_tx(true, |s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
+        .on_escape(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
         .child(header)
         .child(toolbar)
         .child(body_scroll)
-        .child(foot)
+        .child(foot);
+
+    el().key("update-center-layer")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .transition(modal_transition())
+        .child(dialog)
 }
 
 #[allow(clippy::too_many_arguments)]

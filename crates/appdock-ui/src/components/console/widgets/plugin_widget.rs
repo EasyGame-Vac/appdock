@@ -4,7 +4,7 @@ use appdock_core::plugins::{
     PluginAlign, PluginLayout, PluginSurface, PluginTextSize, PluginTone, PluginUiNode,
 };
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text};
 use serde_json::Value;
 
 use crate::AppState;
@@ -648,7 +648,11 @@ fn loading_card(item_id: u64, label: &str) -> El {
         .items_center()
         .justify_center()
         .gap(8.0)
-        .child(icon(&icons::REFRESH, 22.0).color(muted()))
+        .child(
+            icon(&icons::REFRESH, 22.0)
+                .color(muted())
+                .looping(LoopSpec::rotation(0.9).essential(true)),
+        )
         .child(text(label.to_string()).font(T_SMALL).color(muted()))
 }
 

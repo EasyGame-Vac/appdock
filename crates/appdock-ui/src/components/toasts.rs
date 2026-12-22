@@ -1,7 +1,7 @@
 //! 右下角 Toast 通知。
 
 use appdock_core::ToastKind;
-use rune::{El, col, el, icon, row, text};
+use rune::{El, Transition, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::components::common::{accent_ink, selected_accent};
@@ -16,7 +16,8 @@ pub fn toasts_overlay(s: &AppState) -> El {
         .key("toasts")
         .pin(None, None, Some(24.0), Some(24.0))
         .gap(8.0)
-        .items_end();
+        .items_end()
+        .transition(Transition::none());
 
     for t in &dock.toasts {
         let (fg, bg) = match t.kind {
@@ -39,6 +40,8 @@ pub fn toasts_overlay(s: &AppState) -> El {
                     32.0,
                     black(if crate::theme::is_dark() { 0.45 } else { 0.18 }),
                 )
+                .transition(Transition::none())
+                .sequence(toast_in_sequence())
                 .child(
                     el().size(22.0, 22.0)
                         .radius(11.0)

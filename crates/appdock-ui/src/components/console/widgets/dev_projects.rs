@@ -1,7 +1,7 @@
 //! 「本地项目」组件：展示 devctl 登记的项目，支持启动 / 停止 / 重启、打开地址、查看日志。
 
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::components::common::{accent_ink, dot};
@@ -80,7 +80,14 @@ fn refresh_button(key: String, label: String, loading: bool) -> El {
         .fill(overlay(0.04))
         .border(1.0, overlay(0.06))
         .center()
-        .child(icon(&icons::REFRESH, 13.0).color(if loading { muted() } else { text2() }));
+        .child({
+            let ic = icon(&icons::REFRESH, 13.0).color(if loading { muted() } else { text2() });
+            if loading {
+                ic.looping(LoopSpec::rotation(0.9).essential(true))
+            } else {
+                ic
+            }
+        });
     if loading {
         base.opacity(0.55)
     } else {
@@ -108,7 +115,11 @@ fn primary_action(s: &AppState, project: &DevProject, accent: Color) -> El {
             .center()
             .fill(warn_a(0.10))
             .border(1.0, warn_a(0.26))
-            .child(icon(&icons::REFRESH, 11.0).color(warn_soft()))
+            .child(
+                icon(&icons::REFRESH, 11.0)
+                    .color(warn_soft())
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text(op.progress()).font(T_MICRO).color(warn_soft()));
     }
     if project.is_online() {
@@ -247,14 +258,12 @@ fn project_row(s: &AppState, project: &DevProject) -> El {
 pub fn render(s: &AppState) -> El {
     let dev = &s.devctl;
     let online = dev.projects.iter().filter(|p| p.is_online()).count();
-    let summary = if dev.loading && dev.projects.is_empty() {
+    // 列表已有内容时的周期后台刷新不显示「刷新中」提示，避免界面每隔几秒跳动。
+    let show_loading = dev.loading && dev.projects.is_empty();
+    let summary = if show_loading {
         "正在读取本地项目…".to_string()
     } else if !dev.projects.is_empty() {
-        let mut label = format!("{} 个项目 · {} 个在线", dev.projects.len(), online);
-        if dev.loading {
-            label.push_str(" · 刷新中…");
-        }
-        label
+        format!("{} 个项目 · {} 个在线", dev.projects.len(), online)
     } else if dev.error.is_some() {
         "读取失败".into()
     } else if !dev.loaded {
@@ -278,7 +287,7 @@ pub fn render(s: &AppState) -> El {
         .child(refresh_button(
             "devctl-refresh".into(),
             "刷新本地项目".into(),
-            dev.loading,
+            show_loading,
         ));
 
     let body: El = if dev.projects.is_empty() {
@@ -291,7 +300,11 @@ pub fn render(s: &AppState) -> El {
                 .items_center()
                 .justify_center()
                 .gap(8.0)
-                .child(icon(&icons::REFRESH, 24.0).color(muted()))
+                .child(
+                    icon(&icons::REFRESH, 24.0)
+                        .color(muted())
+                        .looping(LoopSpec::rotation(0.9).essential(true)),
+                )
                 .child(
                     text("正在读取本地项目…")
                         .font(T_SMALL)
@@ -458,6 +471,7 @@ pub fn devctl_logs_backdrop() -> El {
     el().key("devctl-logs-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(scrim(0.64))
+        .transition(overlay_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_devctl_logs(tx))
 }
 
@@ -498,7 +512,11 @@ fn logs_body(logs: &DevLogsView) -> El {
             .items_center()
             .justify_center()
             .gap(8.0)
-            .child(icon(&icons::REFRESH, 22.0).color(muted()))
+            .child(
+                icon(&icons::REFRESH, 22.0)
+                    .color(muted())
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text("正在读取日志…").font(T_SMALL).color(muted()));
     }
     if let Some(err) = &logs.error {
@@ -606,7 +624,11 @@ pub fn devctl_logs_modal(s: &AppState) -> El {
             .fill(overlay(0.04))
             .border(1.0, overlay(0.06))
             .opacity(0.55)
-            .child(icon(&icons::REFRESH, 13.0).color(muted()))
+            .child(
+                icon(&icons::REFRESH, 13.0)
+                    .color(muted())
+                    .looping(LoopSpec::rotation(0.9).essential(true)),
+            )
             .child(text("读取中…").font(T_BTN).color(muted()))
     } else {
         el().key("devlogs-refresh")
@@ -689,5 +711,6 @@ pub fn devctl_logs_modal(s: &AppState) -> El {
     el().key("devlogs-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
+        .transition(modal_transition())
         .child(dialog)
 }

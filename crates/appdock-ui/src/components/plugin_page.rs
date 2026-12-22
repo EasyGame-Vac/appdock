@@ -3,7 +3,7 @@
 //! 页面使用与插件小组件相同的声明式 UI 协议与渲染器，但以整页滚动容器承载，
 //! 支持输入框、按钮动作、加载/错误占位与重试。
 
-use rune::{Align, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Align, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::components::common::accent_ink;
@@ -28,7 +28,11 @@ fn loading_card(prefix: &str, label: &str) -> El {
         .items_center()
         .justify_center()
         .gap(8.0)
-        .child(icon(&icons::REFRESH, 22.0).color(muted()))
+        .child(
+            icon(&icons::REFRESH, 22.0)
+                .color(muted())
+                .looping(LoopSpec::rotation(0.9).essential(true)),
+        )
         .child(text(label.to_string()).font(T_SMALL).color(muted()))
 }
 
@@ -202,7 +206,11 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
                 .radius(9.0)
                 .fill(accent.alpha(0.10))
                 .border(1.0, accent.alpha(0.24))
-                .child(icon(&icons::REFRESH, 12.0).color(accent_ink(accent)))
+                .child(
+                    icon(&icons::REFRESH, 12.0)
+                        .color(accent_ink(accent))
+                        .looping(LoopSpec::rotation(0.9).essential(true)),
+                )
                 .child(
                     text(format!("正在执行 {action}…"))
                         .font(T_MICRO)
@@ -266,7 +274,8 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(0.0);
+        .gap(0.0)
+        .transition(rise_transition());
     if fill {
         root.child(body.grow(1.0).min_h(0.0))
     } else {

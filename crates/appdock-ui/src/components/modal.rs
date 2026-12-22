@@ -6,6 +6,13 @@ use crate::AppState;
 use crate::art::app_icon_tile;
 use crate::theme::*;
 
+pub fn uninstall_backdrop() -> El {
+    el().key("modal-backdrop")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(scrim(0.68))
+        .transition(overlay_fade())
+}
+
 pub fn uninstall_modal(s: &AppState) -> El {
     let dock = &s.dock;
     let Some(app) = dock.modal_app.as_deref().and_then(|id| dock.app(id)) else {
@@ -114,9 +121,9 @@ pub fn uninstall_modal(s: &AppState) -> El {
                 .child(confirm),
         );
 
-    el().key("modal-backdrop")
+    el().key("uninstall-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(scrim(0.68))
         .center()
+        .transition(modal_transition())
         .child(dialog)
 }

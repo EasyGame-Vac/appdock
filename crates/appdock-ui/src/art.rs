@@ -724,25 +724,15 @@ pub fn hero_watermark(app: &AppItem, height: f32) -> El {
     )
 }
 
-/// 应用图标方块：从应用图标渐变色到前景色 glyph。
-pub fn app_icon_tile(s: &crate::AppState, app: &AppItem, size: f32, radius: f32, glyph: f32) -> El {
+/// 应用图标：有真实图标时直接绘制图标本身（不追加圆角裁切、底色或阴影）；
+/// 没有真实图标时仅绘制无背景的前景图形。
+pub fn app_icon_tile(s: &crate::AppState, app: &AppItem, size: f32, _radius: f32, _glyph: f32) -> El {
     if let Some(pixels) = s.icon_pixels(app) {
-        return el()
-            .size(size, size)
-            .radius(radius)
-            .clip_rounded(radius)
-            .shadow(size * 0.14, size * 0.32, theme::black(0.32))
-            .pixels(&pixels);
+        return el().size(size, size).pixels(&pixels);
     }
-    let c1 = hex(app.icon[0]);
-    let c2 = hex(app.icon[1]);
     el().size(size, size)
-        .radius(radius)
-        .fill(c1)
-        .linear_gradient(0.75, [(0.0, c1), (1.0, c2)])
-        .clip_rounded(radius)
-        .border(1.0, white(0.2))
-        .shadow(size * 0.16, size * 0.36, theme::black(0.35))
         .center()
-        .child(icon(icons::app_icon(&app.id), glyph).color(hex(app.icon_fg)))
+        .child(
+            icon(icons::app_icon(&app.id), size * 0.68).color(hex(app.icon[0])),
+        )
 }

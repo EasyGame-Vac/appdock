@@ -31,7 +31,7 @@ fn edit_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx)
 fn long_press_edit_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
     move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
         Phase::Down => {
-            s.console_edit_enter();
+            // 先只进入拖拽状态，手势结束后由 console_end_drag 切到编辑态，避免重建元素打断长按拖动。
             s.console_begin_drag(item_id, d.window_point(), true);
         }
         Phase::Move => s.console_update_drag(d.window_point()),
@@ -156,7 +156,7 @@ fn app_badge(s: &AppState, app_id: &str, level: u8) -> Option<El> {
     Some(badge)
 }
 
-fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
+fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     let DeskItemKind::App { app_id } = &item.kind else {
         return el();
     };
@@ -165,7 +165,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
     };
     let item_id = item.id;
     let level = item.size_level();
-    let editing = s.console.edit_mode;
+    let editing = s.console.edit_mode && !ghost;
     let icon_side = (h_px - CAPTION_H - 12.0)
         .clamp(34.0, 340.0)
         .min((w_px - 12.0).max(34.0));
@@ -258,7 +258,7 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
     }
     if is_source {
         root = root.opacity(0.28);
-    } else if editing && merge_target {
+    } else if merge_target {
         root = root.child(
             el().pin(Some(0.0), None, Some(0.0), Some(2.0))
                 .h(22.0)
@@ -384,12 +384,12 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
         })
 }
 
-fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
+fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     let DeskItemKind::Folder { name, apps } = &item.kind else {
         return el();
     };
     let item_id = item.id;
-    let editing = s.console.edit_mode;
+    let editing = s.console.edit_mode && !ghost;
     let level = item.size_level();
     let side = (h_px - CAPTION_H - 12.0)
         .clamp(40.0, 340.0)
@@ -473,7 +473,11 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
         .as_ref()
         .is_some_and(|d| d.active && d.merge_target == Some(item_id));
     let mut root = col()
-        .key(format!("desk-item-{item_id}"))
+        .key(if ghost {
+            format!("desk-drag-ghost-item-{item_id}")
+        } else {
+            format!("desk-item-{item_id}")
+        })
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -482,6 +486,9 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
         .justify_center()
         .radius(20.0)
         .child(inner);
+    if ghost {
+        return root;
+    }
     if merge_target {
         root = root
             .fill(accent_color().alpha(0.16))
@@ -537,11 +544,10 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
 
 fn widget_body(s: &AppState, item: &DeskItem, card_height: f32) -> El {
     match &item.kind {
-        DeskItemKind::Widget(kind) => widgets::render(s, item.id, *kind, card_height),
         DeskItemKind::Plugin {
             plugin_id,
             widget_id,
-        } => widgets::render_plugin(s, item.id, plugin_id, widget_id),
+        } => widgets::render_plugin(s, item.id, plugin_id, widget_id, card_height),
         _ => el(),
     }
 }
@@ -571,27 +577,19 @@ fn widget_header(item_id: u64, title: String, ic: &'static Icon) -> El {
         )
 }
 
-fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32) -> El {
+fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> El {
     let (item_title, item_icon): (String, &'static Icon) = match &item.kind {
-        DeskItemKind::Widget(kind) => (
-            kind.title().to_string(),
-            match kind {
-                crate::console::WidgetKind::DevProjects => &icons::TERMINAL,
-                crate::console::WidgetKind::Notes => &icons::NOTE,
-                crate::console::WidgetKind::Music => &icons::MUSIC,
-            },
-        ),
         DeskItemKind::Plugin {
             plugin_id,
             widget_id,
         } => (
-            s.plugins.widget_title(plugin_id, widget_id),
-            &icons::SPARKLE,
+            s.widget_title(plugin_id, widget_id),
+            s.widget_icon(plugin_id, widget_id),
         ),
         _ => return el(),
     };
     let item_id = item.id;
-    let editing = s.console.edit_mode;
+    let editing = s.console.edit_mode && !ghost;
     let card_h = h_px;
     let body = widget_body(s, item, card_h);
     let body = if editing { body.inert() } else { body };
@@ -637,12 +635,19 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32) -> El {
         .as_ref()
         .is_some_and(|d| d.active && d.item_id == item_id);
     let mut root = col()
-        .key(format!("desk-item-{item_id}"))
+        .key(if ghost {
+            format!("desk-drag-ghost-item-{item_id}")
+        } else {
+            format!("desk-item-{item_id}")
+        })
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(inner);
+    if ghost {
+        return root;
+    }
     if is_source {
         root = root.opacity(0.28);
     }
@@ -784,9 +789,9 @@ fn render_system_tools(s: &AppState, w_px: f32, h_px: f32) -> El {
     grid
 }
 
-fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
+fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     let item_id = item.id;
-    let editing = s.console.edit_mode;
+    let editing = s.console.edit_mode && !ghost;
     let card_h = h_px;
     let tools = render_system_tools(s, w_px, card_h);
     let tools = if editing { tools.inert() } else { tools };
@@ -831,12 +836,19 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
         .as_ref()
         .is_some_and(|d| d.active && d.item_id == item_id);
     let mut root = col()
-        .key(format!("desk-item-{item_id}"))
+        .key(if ghost {
+            format!("desk-drag-ghost-item-{item_id}")
+        } else {
+            format!("desk-item-{item_id}")
+        })
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(inner);
+    if ghost {
+        return root;
+    }
     if is_source {
         root = root.opacity(0.28);
     }
@@ -853,15 +865,22 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El
     root
 }
 
-pub fn render_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
+fn render_item_with(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     match &item.kind {
-        DeskItemKind::App { .. } => render_app_item(s, item, w_px, h_px),
-        DeskItemKind::Folder { .. } => render_folder_item(s, item, w_px, h_px),
-        DeskItemKind::Widget(_) | DeskItemKind::Plugin { .. } => {
-            render_widget_item(s, item, h_px)
-        }
-        DeskItemKind::System => render_system_item(s, item, w_px, h_px),
+        DeskItemKind::App { .. } => render_app_item(s, item, w_px, h_px, ghost),
+        DeskItemKind::Folder { .. } => render_folder_item(s, item, w_px, h_px, ghost),
+        DeskItemKind::Plugin { .. } => render_widget_item(s, item, h_px, ghost),
+        DeskItemKind::System => render_system_item(s, item, w_px, h_px, ghost),
     }
+}
+
+pub fn render_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
+    render_item_with(s, item, w_px, h_px, false)
+}
+
+/// 拖拽时跟随指针的浮起预览：只保留元素视觉，不附带编辑角标、缩放手柄与交互。
+pub fn render_ghost(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
+    render_item_with(s, item, w_px, h_px, true).inert()
 }
 
 

@@ -1,5 +1,6 @@
 //! 组件树入口：把各个组件组合成 AppDock 的根视图。
 
+pub mod activity_center;
 pub mod common;
 pub mod console;
 pub mod detail;
@@ -15,7 +16,7 @@ pub mod topbar;
 
 use rune::{Cx, El, ScrollSpec, SurfaceFit, col, el, row};
 
-use crate::theme::{self, bg};
+use crate::theme::{self, HOVER_IN, HOVER_OUT, bg, rise_transition};
 use crate::{AppState, Page};
 
 fn library_page(s: &AppState) -> El {
@@ -24,6 +25,7 @@ fn library_page(s: &AppState) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .transition(rise_transition())
         .child(sidebar::sidebar(s))
         .child(
             col()
@@ -34,6 +36,7 @@ fn library_page(s: &AppState) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
+                .transition(rise_transition())
                 .child(
                     col()
                         .key("content")
@@ -53,6 +56,7 @@ fn library_detail_page(s: &AppState, id: &str) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .transition(rise_transition())
         .child(sidebar::sidebar(s))
         .child(detail::detail_page(s, id))
 }
@@ -63,17 +67,31 @@ fn console_page(s: &AppState) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .transition(rise_transition())
         .child(console::console_view(s))
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // AppDock 的界面动效是交互反馈的一部分：即使系统关闭了「动画效果」/ Reduce Motion，
+    // 也按应用自身的动效规范播放（否则本机默认环境下所有过渡都会被 Rune 降级为瞬变）。
+    cx.reduced_motion(false);
     // 主题：跟随系统时每帧读取 Rune 的 system_dark；配色主题与明暗模式组合使用。
     theme::set_theme(
         s.prefs.color_theme,
         s.prefs.theme.is_dark(cx.system_dark()),
     );
+    cx.caption_color(if theme::is_dark() {
+        rune::Color::WHITE
+    } else {
+        rune::Color::BLACK
+    });
 
-    let mut root = el().key("app").w_full().h_full().fill(bg());
+    let mut root = el()
+        .key("app")
+        .w_full()
+        .h_full()
+        .fill(bg())
+        .hover_motion_within(HOVER_IN, HOVER_OUT);
 
     // 全应用背景：当前 Windows 桌面壁纸 + 主题遮罩；编辑桌面切换为「纯色背景」时隐藏。
     let wallpaper = s.wallpaper_pixels();
@@ -120,11 +138,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         library_page(s)
     };
 
+    let insets = cx.chrome_insets();
+    let window_width = cx.window_width();
     let main = col()
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(topbar::topbar(s))
+        .child(topbar::topbar(s, insets, window_width))
         .child(content);
 
     root = root.child(main);
@@ -136,6 +156,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.dock.drawer_open {
         root = root.child(drawer::drawer_backdrop());
         root = root.child(drawer::drawer(s));
+    }
+    if s.activity_open {
+        root = root.child(activity_center::activity_backdrop());
+        root = root.child(activity_center::activity_panel(s));
     }
     if s.settings_open {
         root = root.child(settings::settings_backdrop());
@@ -172,7 +196,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.console.app_menu.is_some() {
         root = root.child(console::app_action_menu(s));
     }
+    if s.console.desktop_menu.is_some() {
+        root = root.child(console::desktop_context_menu(s));
+    }
     if s.dock.modal_app.is_some() {
+        root = root.child(modal::uninstall_backdrop());
         root = root.child(modal::uninstall_modal(s));
     }
     if !s.dock.toasts.is_empty() {
