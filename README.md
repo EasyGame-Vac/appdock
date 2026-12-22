@@ -6,9 +6,9 @@
 
 ![AppDock 首页](assets/screenshots/home.png)
 
-| 有可用更新 | 更新中心 |
+| 设置与主题 | 插件市场 |
 | --- | --- |
-| ![有可用更新](assets/screenshots/update.png) | ![更新中心](assets/screenshots/update-center.png) |
+| ![设置](assets/screenshots/settings.png) | ![插件市场](assets/screenshots/plugin-market.png) |
 
 ## 特性
 
