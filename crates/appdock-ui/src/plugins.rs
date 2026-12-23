@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use appdock_core::github::{self, GitHubSource, IndexEntry};
 use appdock_core::plugins::{
-    self, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
+    self, HostContext, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
     PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginThemeDef,
     PluginUiNode, PluginWidgetDef,
 };
@@ -744,6 +744,7 @@ impl PluginState {
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let task_id_thread = task_id.clone();
+        let host_context = HostContext::current(crate::theme::is_dark());
         let handle = thread::spawn(move || {
             let tx_emit = tx.clone();
             let wake_emit = wake.clone();
@@ -774,6 +775,7 @@ impl PluginState {
                 &spec.action,
                 &spec.args,
                 &state,
+                &host_context,
                 cancel.clone(),
                 Duration::from_secs(600),
                 &mut emit,
@@ -1415,12 +1417,14 @@ impl PluginState {
         );
         let tx = self.tx.clone();
         let wake = self.waker.clone();
+        let host_context = HostContext::current(crate::theme::is_dark());
         thread::spawn(move || {
             let result = plugins::run_render(
                 &manifest,
                 &widget_id,
                 &format!("w-{item_id}"),
                 &state,
+                &host_context,
                 Duration::from_secs(10),
             );
             let _ = tx.send(PluginMsg::Render {
@@ -1585,6 +1589,7 @@ impl PluginState {
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let widget_id = widget_id.to_string();
+        let host_context = HostContext::current(crate::theme::is_dark());
         thread::spawn(move || {
             let result = plugins::run_action(
                 &manifest,
@@ -1593,6 +1598,7 @@ impl PluginState {
                 &action,
                 &args,
                 &state,
+                &host_context,
                 Duration::from_secs(30),
             );
             let _ = tx.send(PluginMsg::Action {
@@ -2019,6 +2025,7 @@ impl PluginState {
             widget_id,
             &format!("w-{item_id}"),
             &state,
+            &HostContext::current(crate::theme::is_dark()),
             Duration::from_secs(10),
         );
         let mut entry = WidgetRender::new(refresh_secs);
@@ -2084,11 +2091,13 @@ impl PluginState {
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let page_id_owned = page_id.to_string();
+        let host_context = HostContext::current(crate::theme::is_dark());
         thread::spawn(move || {
             let result = plugins::run_page_render(
                 &manifest,
                 &page_id_owned,
                 &state,
+                &host_context,
                 Duration::from_secs(10),
             );
             let _ = tx.send(PluginMsg::PageRender { key, seq, result });
@@ -2261,6 +2270,7 @@ impl PluginState {
         let tx = self.tx.clone();
         let wake = self.waker.clone();
         let page_id_owned = page_id.to_string();
+        let host_context = HostContext::current(crate::theme::is_dark());
         thread::spawn(move || {
             let result = plugins::run_page_action(
                 &manifest,
@@ -2268,6 +2278,7 @@ impl PluginState {
                 &action,
                 &args,
                 &state,
+                &host_context,
                 Duration::from_secs(30),
             );
             let _ = tx.send(PluginMsg::PageAction { key, seq, result });
@@ -2378,6 +2389,7 @@ impl PluginState {
         if self.pending_input_changes.is_empty() {
             return;
         }
+        let host_context = HostContext::current(crate::theme::is_dark());
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
             let _ = self.poll_messages();
@@ -2423,6 +2435,7 @@ impl PluginState {
                         &change.action,
                         &change.args,
                         &state,
+                        &host_context,
                         Duration::from_secs(5),
                     ) {
                         eprintln!("AppDock: 退出前保存插件输入失败（{plugin_id}）：{e}");
@@ -2449,6 +2462,7 @@ impl PluginState {
                         &change.action,
                         &change.args,
                         &state,
+                        &host_context,
                         Duration::from_secs(5),
                     ) {
                         eprintln!("AppDock: 退出前保存插件输入失败（{plugin_id}）：{e}");
@@ -2573,7 +2587,13 @@ impl PluginState {
             page_id: page_id.to_string(),
         };
         self.page_context.insert(key.clone(), context.clone());
-        let result = plugins::run_page_render(&manifest, page_id, &state, Duration::from_secs(10));
+        let result = plugins::run_page_render(
+            &manifest,
+            page_id,
+            &state,
+            &HostContext::current(crate::theme::is_dark()),
+            Duration::from_secs(10),
+        );
         let mut entry = WidgetRender::new(refresh_secs);
         entry.loading = false;
         entry.last_request = Some(now);

@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "toast": "已保存",
+  "state": {
+    "note": "",
+    "optional": null
+  },
+  "messages": [
+    {
+      "key": "contract-saved",
+      "level": "success",
+      "title": "保存成功",
+      "body": "用于固定 action 响应消息字段"
+    }
+  ],
+  "task": {
+    "title": "契约任务",
+    "subtitle": "固定 task 字段",
+    "action": "run-task",
+    "args": {"mode": "check"},
+    "cancelable": true
+  },
+  "topbar": {
+    "type": "row",
+    "gap": 4,
+    "children": [
+      {"type": "button", "label": "刷新", "action": "refresh"}
+    ]
+  }
+}

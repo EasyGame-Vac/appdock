@@ -1,0 +1,19 @@
+{
+  "id": "contract.page",
+  "name": "契约示例插件页",
+  "version": "1.0.0",
+  "description": "用于校验 v1 插件页清单契约",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "entry": ["node", "main.mjs"],
+  "pages": [
+    {
+      "id": "board",
+      "title": "契约插件页",
+      "description": "固定页面样例",
+      "icon": "code",
+      "refreshSecs": 15,
+      "fill": true
+    }
+  ]
+}

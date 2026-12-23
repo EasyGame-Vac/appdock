@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": "仓库存在未解决冲突",
+  "code": "git_conflict",
+  "retryable": false,
+  "details": {
+    "files": ["README.md"]
+  }
+}

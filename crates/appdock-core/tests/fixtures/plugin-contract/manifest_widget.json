@@ -1,0 +1,22 @@
+{
+  "id": "contract.widget",
+  "name": "契约示例组件",
+  "version": "1.0.0",
+  "description": "用于校验 v1 组件清单契约",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "main",
+      "title": "契约组件",
+      "description": "固定清单样例",
+      "icon": "terminal",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 4,
+      "defaultH": 2,
+      "refreshSecs": 30
+    }
+  ]
+}

@@ -1205,11 +1205,11 @@ fn run_plugin_json(
         }
     };
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
-        let message = value
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("插件返回失败");
-        return Err(message.to_string());
+        return match parse_plugin_error(&value) {
+            Ok(Some(err)) => Err(err.display()),
+            Ok(None) => Err("插件返回失败".into()),
+            Err(e) => Err(format!("插件错误响应无效：{e}")),
+        };
     }
     if !status.success() {
         let err = stderr.trim();
@@ -1222,20 +1222,155 @@ fn run_plugin_json(
     Ok(value)
 }
 
-pub fn run_render(
+/// 宿主传给插件的只读上下文（`hostVersion` / `locale` / `themeMode`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostContext {
+    pub host_version: String,
+    pub locale: String,
+    pub theme_mode: String,
+}
+
+impl HostContext {
+    /// 采集当前宿主上下文；`dark` 为当前是否深色主题。
+    pub fn current(dark: bool) -> Self {
+        Self {
+            host_version: env!("CARGO_PKG_VERSION").to_string(),
+            locale: system_locale(),
+            theme_mode: if dark { "dark" } else { "light" }.to_string(),
+        }
+    }
+
+    /// 测试用稳定上下文，避免依赖本机区域设置。
+    pub fn for_tests() -> Self {
+        Self {
+            host_version: env!("CARGO_PKG_VERSION").to_string(),
+            locale: "zh-CN".to_string(),
+            theme_mode: "dark".to_string(),
+        }
+    }
+}
+
+fn system_locale() -> String {
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Control Panel\International")
+            && let Ok(name) = key.get_value::<String, _>("LocaleName")
+        {
+            let name = name.trim();
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Some(value) = std::env::var_os(key) {
+            let value = value.to_string_lossy();
+            let first = value.split('.').next().unwrap_or("").trim();
+            if !first.is_empty() {
+                return first.replace('_', "-");
+            }
+        }
+    }
+    "und".to_string()
+}
+
+fn attach_host_context(request: &mut Value, context: &HostContext) {
+    if let Some(obj) = request.as_object_mut() {
+        obj.insert("hostVersion".into(), json!(context.host_version));
+        obj.insert("locale".into(), json!(context.locale));
+        obj.insert("themeMode".into(), json!(context.theme_mode));
+    }
+}
+
+fn widget_render_request(
     manifest: &PluginManifest,
     widget_id: &str,
     instance_id: &str,
     state: &Value,
-    timeout: Duration,
-) -> Result<PluginRenderResponse, String> {
-    let request = json!({
+    context: &HostContext,
+) -> Value {
+    let mut request = json!({
         "method": "render",
         "pluginId": manifest.id,
         "widgetId": widget_id,
         "instanceId": instance_id,
         "state": state
     });
+    attach_host_context(&mut request, context);
+    request
+}
+
+fn widget_action_request(
+    manifest: &PluginManifest,
+    widget_id: &str,
+    instance_id: &str,
+    action: &str,
+    args: &Value,
+    state: &Value,
+    context: &HostContext,
+) -> Value {
+    let mut request = json!({
+        "method": "action",
+        "pluginId": manifest.id,
+        "widgetId": widget_id,
+        "instanceId": instance_id,
+        "action": action,
+        "args": args,
+        "state": state
+    });
+    attach_host_context(&mut request, context);
+    request
+}
+
+fn page_render_request(
+    manifest: &PluginManifest,
+    page_id: &str,
+    state: &Value,
+    context: &HostContext,
+) -> Value {
+    let mut request = json!({
+        "method": "render",
+        "pluginId": manifest.id,
+        "pageId": page_id,
+        "state": state
+    });
+    attach_host_context(&mut request, context);
+    request
+}
+
+fn page_action_request(
+    manifest: &PluginManifest,
+    page_id: &str,
+    action: &str,
+    args: &Value,
+    state: &Value,
+    context: &HostContext,
+) -> Value {
+    let mut request = json!({
+        "method": "action",
+        "pluginId": manifest.id,
+        "pageId": page_id,
+        "action": action,
+        "args": args,
+        "state": state
+    });
+    attach_host_context(&mut request, context);
+    request
+}
+
+pub fn run_render(
+    manifest: &PluginManifest,
+    widget_id: &str,
+    instance_id: &str,
+    state: &Value,
+    context: &HostContext,
+    timeout: Duration,
+) -> Result<PluginRenderResponse, String> {
+    let request = widget_render_request(manifest, widget_id, instance_id, state, context);
     let value = run_plugin_json(manifest, &request, timeout)?;
     parse_render_response(&value)
 }
@@ -1247,17 +1382,11 @@ pub fn run_action(
     action: &str,
     args: &Value,
     state: &Value,
+    context: &HostContext,
     timeout: Duration,
 ) -> Result<PluginActionResponse, String> {
-    let request = json!({
-        "method": "action",
-        "pluginId": manifest.id,
-        "widgetId": widget_id,
-        "instanceId": instance_id,
-        "action": action,
-        "args": args,
-        "state": state
-    });
+    let request =
+        widget_action_request(manifest, widget_id, instance_id, action, args, state, context);
     let value = run_plugin_json(manifest, &request, timeout)?;
     parse_action_response(&value)
 }
@@ -1268,14 +1397,10 @@ pub fn run_page_render(
     manifest: &PluginManifest,
     page_id: &str,
     state: &Value,
+    context: &HostContext,
     timeout: Duration,
 ) -> Result<PluginRenderResponse, String> {
-    let request = json!({
-        "method": "render",
-        "pluginId": manifest.id,
-        "pageId": page_id,
-        "state": state
-    });
+    let request = page_render_request(manifest, page_id, state, context);
     let value = run_plugin_json(manifest, &request, timeout)?;
     parse_render_response(&value)
 }
@@ -1286,16 +1411,10 @@ pub fn run_page_action(
     action: &str,
     args: &Value,
     state: &Value,
+    context: &HostContext,
     timeout: Duration,
 ) -> Result<PluginActionResponse, String> {
-    let request = json!({
-        "method": "action",
-        "pluginId": manifest.id,
-        "pageId": page_id,
-        "action": action,
-        "args": args,
-        "state": state
-    });
+    let request = page_action_request(manifest, page_id, action, args, state, context);
     let value = run_plugin_json(manifest, &request, timeout)?;
     parse_action_response(&value)
 }
@@ -1311,8 +1430,9 @@ fn task_request(
     action: &str,
     args: &Value,
     state: &Value,
+    context: &HostContext,
 ) -> Value {
-    if let Some(widget_id) = widget_id {
+    let mut request = if let Some(widget_id) = widget_id {
         json!({
             "method": "task",
             "taskId": task_id,
@@ -1333,9 +1453,12 @@ fn task_request(
             "args": args,
             "state": state
         })
-    }
+    };
+    attach_host_context(&mut request, context);
+    request
 }
 
+#[derive(Debug)]
 enum TaskLineAction {
     Continue,
     Done,
@@ -1388,14 +1511,8 @@ fn handle_task_line(
             Ok(TaskLineAction::Done)
         }
         "error" => {
-            let err = value
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("插件任务执行失败")
-                .to_string();
-            Err(err)
+            let err = parse_error_metadata(&value, "插件任务执行失败")?;
+            Err(err.display())
         }
         other => Err(format!("未知插件任务事件：{other}")),
     }
@@ -1413,6 +1530,7 @@ pub fn run_task(
     action: &str,
     args: &Value,
     state: &Value,
+    context: &HostContext,
     cancel: Arc<AtomicBool>,
     timeout: Duration,
     emit: &mut dyn FnMut(PluginTaskEvent),
@@ -1441,7 +1559,7 @@ pub fn run_task(
         .spawn()
         .map_err(|e| format!("无法启动插件任务进程（{}）：{e}", manifest.entry.join(" ")))?;
     let request = task_request(
-        manifest, task_id, widget_id, page_id, instance_id, action, args, state,
+        manifest, task_id, widget_id, page_id, instance_id, action, args, state, context,
     );
     let payload = format!("{request}\n");
     if let Some(mut stdin) = child.stdin.take()
@@ -1883,16 +2001,84 @@ pub struct PluginTaskOutcome {
     pub toast: Option<String>,
 }
 
+/// 结构化插件错误信息：`code` / `retryable` / `details` 均为可选字段。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginErrorInfo {
+    pub message: String,
+    pub code: Option<String>,
+    pub retryable: Option<bool>,
+    pub details: Option<Value>,
+}
+
+impl PluginErrorInfo {
+    /// 供现有 UI 错误文本使用的展示形式：有 code 时前置 `[code] `。
+    pub fn display(&self) -> String {
+        match &self.code {
+            Some(code) => format!("[{code}] {}", self.message),
+            None => self.message.clone(),
+        }
+    }
+}
+
+fn parse_error_metadata(value: &Value, default_message: &str) -> Result<PluginErrorInfo, String> {
+    let message = value
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_message)
+        .to_string();
+    let code = match value.get("code") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let code = raw.trim();
+            if code.is_empty()
+                || code.len() > 64
+                || !code
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                return Err(format!(
+                    "error code 不合法（需 1..=64 位字母数字或 _-.）：{raw}"
+                ));
+            }
+            Some(code.to_string())
+        }
+        Some(_) => return Err("error code 必须是字符串".into()),
+    };
+    let retryable = match value.get("retryable") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| "error retryable 必须是布尔值".to_string())?,
+        ),
+    };
+    let details = value.get("details").filter(|v| !v.is_null()).cloned();
+    Ok(PluginErrorInfo {
+        message,
+        code,
+        retryable,
+        details,
+    })
+}
+
+/// 解析 `{ "ok": false }` 响应中的结构化错误；非失败响应返回 `Ok(None)`。
+pub fn parse_plugin_error(value: &Value) -> Result<Option<PluginErrorInfo>, String> {
+    if value.get("ok").and_then(Value::as_bool) == Some(false) {
+        Ok(Some(parse_error_metadata(value, "插件返回失败")?))
+    } else {
+        Ok(None)
+    }
+}
+
 fn check_ok(value: &Value, context: &str) -> Result<(), String> {
     match value.get("ok").and_then(Value::as_bool) {
         Some(true) => Ok(()),
-        Some(false) => {
-            let message = value
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("插件返回失败");
-            Err(message.to_string())
-        }
+        Some(false) => match parse_plugin_error(value) {
+            Ok(Some(err)) => Err(err.display()),
+            Ok(None) => Err("插件返回失败".into()),
+            Err(e) => Err(format!("插件错误响应无效：{e}")),
+        },
         None => Err(format!("{context} 响应缺少 ok 字段")),
     }
 }
@@ -3685,14 +3871,29 @@ mod process_tests {
         )
         .unwrap();
         let manifest = command_manifest(&dir, "type response.json");
-        let ui = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(5))
-            .unwrap()
-            .ui;
+        let ui = run_render(
+            &manifest,
+            "main",
+            "w-1",
+            &json!({}),
+            &HostContext::for_tests(),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .ui;
         assert!(matches!(ui, PluginUiNode::Text { text, .. } if text == "hi"));
 
         let slow = command_manifest(&dir, "ping -n 10 127.0.0.1");
         let started = Instant::now();
-        let err = run_render(&slow, "main", "w-1", &json!({}), Duration::from_millis(200)).unwrap_err();
+        let err = run_render(
+            &slow,
+            "main",
+            "w-1",
+            &json!({}),
+            &HostContext::for_tests(),
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
         assert!(err.contains("超时"), "unexpected error: {err}");
         assert!(started.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3705,7 +3906,15 @@ mod process_tests {
         let big = vec![b'x'; PLUGIN_STDOUT_MAX_BYTES + 4096];
         std::fs::write(dir.join("big.txt"), big).unwrap();
         let manifest = command_manifest(&dir, "type big.txt");
-        let err = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(10)).unwrap_err();
+        let err = run_render(
+            &manifest,
+            "main",
+            "w-1",
+            &json!({}),
+            &HostContext::for_tests(),
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
         assert!(err.contains("超过上限"), "unexpected error: {err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3737,6 +3946,7 @@ mod process_tests {
             "export",
             &json!({}),
             &json!({}),
+            &HostContext::for_tests(),
             Arc::new(AtomicBool::new(false)),
             Duration::from_secs(5),
             &mut emit,
@@ -3770,6 +3980,7 @@ mod process_tests {
             "export",
             &json!({}),
             &json!({}),
+            &HostContext::for_tests(),
             Arc::new(AtomicBool::new(false)),
             Duration::from_secs(5),
             &mut |_| {},
@@ -3805,6 +4016,7 @@ mod process_tests {
             "export",
             &json!({}),
             &json!({}),
+            &HostContext::for_tests(),
             cancel,
             Duration::from_secs(10),
             &mut |_| {},
@@ -3831,7 +4043,15 @@ mod process_tests {
         .unwrap();
         let manifest = command_manifest(&dir, "hang.bat");
         let started = Instant::now();
-        let err = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(10)).unwrap_err();
+        let err = run_render(
+            &manifest,
+            "main",
+            "w-1",
+            &json!({}),
+            &HostContext::for_tests(),
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
         assert!(err.contains("未关闭"), "unexpected error: {err}");
         assert!(started.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3847,5 +4067,123 @@ mod process_tests {
         let node = plugin_entry_command("node", &dir);
         assert_eq!(node.get_program(), "node");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_context_is_attached_to_all_plugin_requests() {
+        let manifest = parse_manifest(&manifest_json(), Path::new(".")).unwrap();
+        let context = HostContext {
+            host_version: "9.9.9".into(),
+            locale: "en-US".into(),
+            theme_mode: "light".into(),
+        };
+        let state = json!({"field": "value"});
+        let requests = [
+            widget_render_request(&manifest, "main", "w-1", &state, &context),
+            widget_action_request(
+                &manifest,
+                "main",
+                "w-1",
+                "run",
+                &json!({"a": 1}),
+                &state,
+                &context,
+            ),
+            page_render_request(&manifest, "board", &state, &context),
+            page_action_request(
+                &manifest,
+                "board",
+                "run",
+                &json!({"a": 1}),
+                &state,
+                &context,
+            ),
+            task_request(
+                &manifest,
+                "task-1",
+                Some("main"),
+                None,
+                Some("w-1"),
+                "run",
+                &json!({}),
+                &state,
+                &context,
+            ),
+            task_request(
+                &manifest,
+                "task-2",
+                None,
+                Some("board"),
+                None,
+                "run",
+                &json!({}),
+                &state,
+                &context,
+            ),
+        ];
+        for request in requests {
+            assert_eq!(request["hostVersion"], "9.9.9", "{request}");
+            assert_eq!(request["locale"], "en-US", "{request}");
+            assert_eq!(request["themeMode"], "light", "{request}");
+        }
+    }
+
+    #[test]
+    fn structured_error_code_metadata_is_validated_and_displayed() {
+        let error = parse_plugin_error(&json!({
+            "ok": false,
+            "error": "冲突",
+            "code": "git_conflict",
+            "retryable": true,
+            "details": {"files": ["README.md"]}
+        }))
+        .unwrap()
+        .expect("error info");
+        assert_eq!(error.message, "冲突");
+        assert_eq!(error.code.as_deref(), Some("git_conflict"));
+        assert_eq!(error.retryable, Some(true));
+        assert_eq!(
+            error.details.as_ref().and_then(|d| d.get("files")),
+            Some(&json!(["README.md"]))
+        );
+        assert_eq!(error.display(), "[git_conflict] 冲突");
+
+        assert!(parse_plugin_error(&json!({"ok": false, "code": "bad code"})).is_err());
+        assert!(parse_plugin_error(&json!({"ok": false, "code": 1})).is_err());
+        assert!(parse_plugin_error(&json!({"ok": false, "retryable": "yes"})).is_err());
+        assert!(parse_plugin_error(&json!({"ok": true})).unwrap().is_none());
+    }
+
+    #[test]
+    fn contract_task_event_fixture_and_structured_error_event() {
+        let fixture = include_str!("../tests/fixtures/plugin-contract/task_events.ndjson");
+        let mut outcome = PluginTaskOutcome::default();
+        let mut events = Vec::new();
+        for line in fixture.lines() {
+            match handle_task_line(line, &mut outcome, &mut |event| events.push(event)).unwrap() {
+                TaskLineAction::Continue => {}
+                TaskLineAction::Done => break,
+            }
+        }
+        assert_eq!(outcome.message.as_deref(), Some("检查完成"));
+        assert_eq!(outcome.toast.as_deref(), Some("完成"));
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0],
+            PluginTaskEvent::Progress {
+                progress: Some(0.25),
+                message: Some("检查中".into())
+            }
+        );
+        assert_eq!(events[1], PluginTaskEvent::Log("step 1".into()));
+
+        let mut err_outcome = PluginTaskOutcome::default();
+        let err = handle_task_line(
+            r#"{"event":"error","error":"冲突","code":"git_conflict","retryable":false,"details":{"file":"a"}}"#,
+            &mut err_outcome,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, "[git_conflict] 冲突");
     }
 }

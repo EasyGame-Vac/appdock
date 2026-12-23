@@ -1,0 +1,4 @@
+{"event":"progress","progress":0.25,"message":"检查中"}
+{"event":"log","text":"step 1"}
+{"event":"progress","progress":0.75}
+{"event":"done","message":"检查完成","toast":"完成"}

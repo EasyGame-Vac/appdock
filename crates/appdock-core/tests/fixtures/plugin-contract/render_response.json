@@ -1,0 +1,89 @@
+{
+  "ok": true,
+  "ui": {
+    "type": "col",
+    "gap": 8,
+    "children": [
+      {
+        "type": "text",
+        "text": "契约测试内容",
+        "size": "body"
+      },
+      {
+        "type": "row",
+        "gap": 6,
+        "align": "stretch",
+        "justify": "start",
+        "children": [
+          {
+            "type": "input",
+            "key": "note",
+            "value": "hello",
+            "placeholder": "内容",
+            "label": "内容",
+            "multiline": true,
+            "submitAction": "commit",
+            "submitArgs": {"draft": true},
+            "changeAction": "save",
+            "changeArgs": {"silent": true},
+            "changeDelayMs": 600,
+            "grow": true
+          },
+          {
+            "type": "button",
+            "key": "commit-button",
+            "label": "提交",
+            "icon": "arrow-right",
+            "tone": "accent",
+            "action": "commit",
+            "args": {"draft": true},
+            "primary": true
+          },
+          {
+            "type": "checkbox",
+            "key": "stage-file",
+            "checked": false,
+            "label": "包含该文件",
+            "action": "toggleStage",
+            "args": {"path": "README.md"}
+          },
+          {
+            "type": "select",
+            "key": "branch",
+            "value": "main",
+            "action": "switchBranch",
+            "options": [
+              {"value": "main", "label": "main", "badge": "默认", "tone": "accent"},
+              {"value": "dev", "label": "dev"}
+            ]
+          },
+          {"type": "badge", "text": "v1", "tone": "ok"},
+          {"type": "icon", "name": "sparkle", "size": 14, "tone": "accent"},
+          {"type": "progress", "value": 0.5},
+          {"type": "spacer"},
+          {"type": "divider"}
+        ]
+      },
+      {
+        "type": "dialog",
+        "key": "confirm-dialog",
+        "title": "确认操作",
+        "icon": "shield",
+        "tone": "warn",
+        "width": 560,
+        "dismissAction": "closeDialog",
+        "children": [
+          {"type": "text", "text": "确定继续吗？"}
+        ]
+      }
+    ]
+  },
+  "messages": [
+    {
+      "key": "contract-message",
+      "level": "info",
+      "title": "契约消息",
+      "body": "用于固定 messages 字段"
+    }
+  ]
+}

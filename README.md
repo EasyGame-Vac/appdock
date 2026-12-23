@@ -77,6 +77,7 @@ cargo run -p appdock-desktop -- --list-scenes
 
 - **插件消息**：`render` / `action` 响应可带 `messages`（每次最多 8 条），字段为可选 `key`（去重）、`level`（`info`/`success`/`warn`/`error`）、`title`（必填，≤120 字符）、可选 `body`（≤2000 字符）、可选 `actions`（最多 4 条 `{label, action, args?}`）。
 - **流式任务**：`action` 响应可附带 `task: {title, subtitle?, action, args?, cancelable?}`，宿主随后以标准输入启动插件任务，插件逐行输出 NDJSON：`progress` / `log` / `done` / `error`。完成、失败或取消都会生成消息。
+- **结构化错误与宿主上下文**：失败响应可带 `error`、`code`、`retryable`、`details`（`task` 的 `error` 事件同样支持），宿主展示为 `[code] error`；所有 `render` / `action` / `task` 请求附带只读 `hostVersion`、`locale`、`themeMode`。核心协议 fixture 位于 `crates/appdock-core/tests/fixtures/plugin-contract/`。
 - **顶栏工具栏与节点**：顶级插件页面可返回单行 `topbar`（row 节点），渲染在顶栏固定入口左侧；支持 `dialog` 弹窗与 `select` 下拉节点。
 - **来源扫描与安装**：添加插件时输入本地目录或 GitHub 地址（`owner/repo`、仓库 URL、`/tree/<ref>/<subdir>`），自动读取 `plugin.json` 或根目录 `appdock-plugins.json` 中的全部插件并加入待添加列表；列表按本机已安装版本显示未添加 / 已添加 / 可更新 / 来源冲突 / 无效。官方来源仍使用 `plugin-index-cache.json` 与 `plugin-sources.json` 记录下载安装来源以便检查更新。GitHub 请求优先遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 环境变量；未设置时 Windows 自动使用系统代理设置（暂不支持 PAC 自动配置脚本，TUN 模式可直接访问）。
 - **自定义主题**：`plugin.json` 声明 `themes` 数组（每套含 `id`、`name`、可选 `description`、`dark` 与 `light` 两套完整调色板；颜色为 `#RRGGBB`，`overlayGain` / `scrimGain` 为 `0..=2`），纯主题包可省略 `entry` / `widgets` / `pages`。启用后在 设置 → 配色主题 中选用，选择保存为 `settings.ini` 的 `plugin_theme=<plugin_id>:<theme_id>`；插件禁用、卸载或主题被移除时回退到内置配色并在设置与 Toast 中提示。完整字段示例见 [EasyGame-Vac/appdock-plugins](https://github.com/EasyGame-Vac/appdock-plugins) 仓库 `plugins/theme-aurora/plugin.json`。

@@ -53,6 +53,7 @@ my-plugin/
 | `action` | `method`, `pluginId`, `action`, `args`, `state`；组件额外带 `widgetId`、`instanceId`；页面带 `pageId` |
 | `task` | `method`, `taskId`, `pluginId`, `action`, `args`, `state`；组件带 `widgetId`、`instanceId`，页面带 `pageId` |
 
+- 所有请求都附带只读宿主上下文：`hostVersion`（AppDock 版本）、`locale`（如 `zh-CN`，无法识别时为 `und`）、`themeMode`（`dark` / `light`）。插件可忽略这些字段。
 - 组件 `instanceId` 为 `w-<桌面项 id>`，用于区分同一插件的多个实例。
 - 插件数据目录通过环境变量 `APPDOCK_PLUGIN_DATA_DIR` 传入（`%APPDATA%\AppDock\plugin-data\<pluginId>`），与安装目录分离，更新/卸载不删除数据。
 - 进程超时：`render` 10 秒、`action` 30 秒、`task` 600 秒；超时会 kill 并展示明确错误。
@@ -67,7 +68,22 @@ my-plugin/
 
 - `render`：可返回 `ui`（声明式 UI 树）、`messages`、页面可返回 `topbar`。
 - `action`：可返回 `toast`、`ui`（省略则宿主自动重新 render）、`state`（输入框状态补丁，字符串写入 / `null` 清空）、`messages`、`task`、页面 `topbar`。
-- 失败：`{ "ok": false, "error": "明确原因" }`，或非零退出码 / stderr / 超时，宿主在界面中展示错误，不会静默跳过。
+- 失败：支持结构化错误字段：
+  ```json
+  {
+    "ok": false,
+    "error": "仓库存在未解决冲突",
+    "code": "git_conflict",
+    "retryable": false,
+    "details": { "files": ["README.md"] }
+  }
+  ```
+  - `error`：给人看的明确原因（缺失/为空时为兜底文案）；
+  - `code`：可选机器可读错误码，1–64 位字母数字或 `_`、`-`、`.`；
+  - `retryable`：可选布尔值，表示是否适合重试；
+  - `details`：可选任意 JSON 细节；
+  - 宿主展示错误时，有 `code` 会显示为 `[code] error`；非法 `code` / `retryable` 类型会作为协议错误暴露。
+- 非零退出码 / stderr / 超时 / 非法 JSON 同样在界面中展示明确错误，不会静默跳过。
 
 ### 输入框状态
 
@@ -82,8 +98,8 @@ my-plugin/
 - `task`：`{ title, subtitle?, action, args?, cancelable? }`；宿主随后用 `method: "task"` 启动插件进程，插件逐行输出 NDJSON：
   - `{"event":"progress","progress":0.5,"message":"..."}`
   - `{"event":"log","text":"..."}`
-  - `{"event":"done","message":"...","toast":"..."}` 或 `{"event":"error","error":"..."}`
-- 任务完成/失败/取消都会写入活动中心；超时 600 秒，取消会协作式终止子进程。
+  - `{"event":"done","message":"...","toast":"..."}` 或 `{"event":"error","error":"...","code":"...","retryable":false,"details":{...}}`
+- 任务完成/失败/取消都会写入活动中心；超时 600 秒，取消会协作式终止子进程。`error` 事件支持与 `{ "ok": false }` 相同的结构化 `code` / `retryable` / `details` 字段。
 
 ## 声明式 UI 节点
 
@@ -123,6 +139,11 @@ my-plugin/
 - `action` 响应 `state` 补丁值必须是字符串或 `null`
 - 进程 stdout ≤1 MB、stderr ≤64 KB
 - 未知节点类型 / 未知 icon / 非法字段按协议错误拒绝，不静默忽略
+
+### v1 契约测试
+
+- `crates/appdock-core/tests/plugin_contract.rs` 与 `tests/fixtures/plugin-contract/` 固定了组件 / 插件页 / 主题清单、`render` 响应、`action` 响应、结构化错误和 `task` NDJSON 事件样例；
+- 宿主解析器必须持续通过这些 fixture；修改插件协议时必须同时更新文档、fixture/契约测试并按版本策略处理兼容性。
 
 ## 插件生命周期与刷新
 
