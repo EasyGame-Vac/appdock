@@ -692,8 +692,12 @@ pub struct AppState {
     /// 从控制台打开的软件详情弹窗（覆盖在控制台上，不切换到软件库）。
     pub detail_modal: Option<String>,
     pub console: ConsoleState,
+    /// 当前被按住的小组件卡片内控件所属的桌面项；整卡据此同步按下缩放与压暗。
+    pub(crate) console_widget_press: Option<u64>,
     /// 刚拖拽落位的桌面项 `(item_id, 截止时间)`：该帧瞬时落位，避免从旧槽位滑行，过期恢复布局动画。
     pub(crate) console_drop_snap: Option<(u64, f64)>,
+    /// 刚拖拽落位项的收尾动效：起始帧略缩小 / 半透明，下一帧用 0.12s 回弹到正常大小。
+    pub(crate) console_drop_landing: Option<ConsoleDropLanding>,
     /// 分页精确触控板 / 触摸手势累计状态（避免与鼠标滚轮 notch 逻辑互相干扰）。
     pub(crate) console_page_wheel: ConsolePageWheelState,
     /// 系统媒体控制（SMTC）桥接状态：最新快照、封面纹理与后台轮询句柄（懒启动）。
@@ -757,6 +761,16 @@ pub(crate) struct ConsolePageWheelState {
     pub(crate) last_event_at: f64,
 }
 
+/// 桌面项拖拽落位后的轻量收尾反馈状态。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConsoleDropLanding {
+    pub(crate) item_id: u64,
+    /// 落位反馈开始的桌面时钟。
+    pub(crate) started_at: f64,
+    /// 是否已结束起始帧，开始播放回弹动画。
+    pub(crate) released: bool,
+}
+
 impl Default for AppState {
     fn default() -> Self {
         let prefs = Preferences::load();
@@ -781,7 +795,9 @@ impl Default for AppState {
             detail_app: None,
             detail_modal: None,
             console: ConsoleState::load(),
+            console_widget_press: None,
             console_drop_snap: None,
+            console_drop_landing: None,
             console_page_wheel: ConsolePageWheelState::default(),
             media_session: MediaSessionState::default(),
             console_apps_seeded: false,
@@ -2766,7 +2782,14 @@ impl AppState {
         }
         if changed {
             if drag.snap_slot.is_some() && self.console.item(drag.item_id).is_some() {
-                self.console_drop_snap = Some((drag.item_id, self.dock.clock + 0.12));
+                let now = self.dock.clock;
+                self.console_drop_snap = Some((drag.item_id, now + 0.12));
+                self.console_drop_landing = Some(ConsoleDropLanding {
+                    item_id: drag.item_id,
+                    started_at: now,
+                    released: false,
+                });
+                tx.wake_after(std::time::Duration::from_millis(16));
             }
             self.console.clamp_page();
             if let Some(page) = landed_page {
@@ -3197,7 +3220,7 @@ impl AppState {
         self.console.music_is_playing()
     }
 
-    pub fn poll_console(&mut self) -> bool {
+    pub fn poll_console(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.console.poll_music();
         if self
             .console
@@ -3208,7 +3231,34 @@ impl AppState {
             self.console.undo = None;
             changed = true;
         }
+        if let Some(landing) = self.console_drop_landing {
+            let now = self.dock.clock;
+            // 起始帧（略缩小 / 半透明）先落一帧，下一帧再切到回弹目标，避免一开始就出现反向缩小的动画。
+            if !landing.released && now >= landing.started_at + 0.004 {
+                if let Some(state) = self.console_drop_landing.as_mut() {
+                    state.released = true;
+                }
+                // 轮询提交默认按瞬时处理；这里显式要求动画，落位回弹才能逐帧播放。
+                tx.animated();
+                changed = true;
+            }
+            if now >= landing.started_at + 0.30 {
+                self.console_drop_landing = None;
+                if self
+                    .console_drop_snap
+                    .is_some_and(|(item_id, _)| item_id == landing.item_id)
+                {
+                    self.console_drop_snap = None;
+                }
+                changed = true;
+            }
+        }
         changed
+    }
+
+    /// 桌面落位收尾动效是否尚未结束（用于安排下一帧轮询）。
+    pub fn console_drop_feedback_pending(&self) -> bool {
+        self.console_drop_landing.is_some()
     }
 
     /* ---------------- 系统媒体（SMTC 桥接） ---------------- */

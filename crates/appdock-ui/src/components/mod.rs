@@ -64,14 +64,14 @@ fn library_detail_page(s: &AppState, id: &str) -> El {
         .child(detail::detail_page(s, id))
 }
 
-fn console_page(s: &AppState) -> El {
+fn console_page(s: &AppState, reduced_motion: bool) -> El {
     col()
         .key("console-shell")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .transition(rise_transition())
-        .child(console::console_view(s))
+        .child(console::console_view(s, reduced_motion))
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -159,10 +159,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         if let Some((plugin_id, page_id)) = &s.active_plugin_page {
             plugin_page::plugin_page(s, plugin_id, page_id)
         } else {
-            console_page(s)
+            console_page(s, cx.is_reduced_motion())
         }
     } else if s.page == Page::Console {
-        console_page(s)
+        console_page(s, cx.is_reduced_motion())
     } else {
         library_page(s)
     };

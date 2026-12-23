@@ -14,6 +14,7 @@ fn format_time(secs: f64) -> String {
 }
 
 fn transport_button(
+    item_id: u64,
     key: &'static str,
     ic: &'static rune::Icon,
     label: &'static str,
@@ -29,15 +30,18 @@ fn transport_button(
         .size(34.0, 34.0)
         .radius(17.0);
     if enabled {
-        button
-            .cursor(Cursor::Pointer)
-            .fill(overlay(0.04))
-            .border(1.0, overlay(0.06))
-            .hover_fill(overlay(0.09))
-            .press_scale(0.94)
-            .center()
-            .on_press(action)
-            .child(icon(ic, 14.5).color(text2()))
+        super::observe_card_press(
+            item_id,
+            button
+                .cursor(Cursor::Pointer)
+                .fill(overlay(0.04))
+                .border(1.0, overlay(0.06))
+                .hover_fill(overlay(0.09))
+                .press_scale(0.94)
+                .center()
+                .on_press(action)
+                .child(icon(ic, 14.5).color(text2())),
+        )
     } else {
         button
             .fill(overlay(0.03))
@@ -47,7 +51,7 @@ fn transport_button(
     }
 }
 
-pub fn render(s: &AppState, _card_height: f32) -> El {
+pub fn render(s: &AppState, item_id: u64, _card_height: f32) -> El {
     let snap = s.media_snapshot();
     let accent = crate::theme::accent();
     let accent2 = accent_2();
@@ -233,6 +237,7 @@ pub fn render(s: &AppState, _card_height: f32) -> El {
     /* ---------- 控制按钮 ---------- */
     let playing = snap.state == MediaPlaybackState::Playing;
     let prev_btn = transport_button(
+        item_id,
         "media-session-prev",
         &icons::PREV,
         "上一首",
@@ -243,6 +248,7 @@ pub fn render(s: &AppState, _card_height: f32) -> El {
         },
     );
     let next_btn = transport_button(
+        item_id,
         "media-session-next",
         &icons::NEXT,
         "下一首",
@@ -253,28 +259,31 @@ pub fn render(s: &AppState, _card_height: f32) -> El {
         },
     );
     let play_btn = if snap.can_toggle {
-        el().key("media-session-toggle")
-            .role("button")
-            .label(if playing { "暂停" } else { "播放" })
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .size(42.0, 42.0)
-            .radius(21.0)
-            .fill(accent)
-            .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(6.0, 16.0, accent.alpha(0.26))
-            .hover_brightness(1.06)
-            .press_scale(0.94)
-            .center()
-            .on_press(|s: &mut AppState, tx: &mut Tx| {
-                s.media_toggle_play_pause();
-                tx.wake_after(std::time::Duration::from_millis(180));
-            })
-            .child(
-                icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0)
-                    .color(Color::WHITE),
-            )
+        super::observe_card_press(
+            item_id,
+            el().key("media-session-toggle")
+                .role("button")
+                .label(if playing { "暂停" } else { "播放" })
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .size(42.0, 42.0)
+                .radius(21.0)
+                .fill(accent)
+                .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
+                .shadow(6.0, 16.0, accent.alpha(0.26))
+                .hover_brightness(1.06)
+                .press_scale(0.94)
+                .center()
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.media_toggle_play_pause();
+                    tx.wake_after(std::time::Duration::from_millis(180));
+                })
+                .child(
+                    icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0)
+                        .color(Color::WHITE),
+                ),
+        )
     } else {
         el().key("media-session-toggle")
             .role("button")

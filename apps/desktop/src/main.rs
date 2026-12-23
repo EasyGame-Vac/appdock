@@ -20,7 +20,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_updater(tx);
     changed |= s.poll_host_activity();
     changed |= s.prune_navigation();
-    changed |= s.poll_console();
+    changed |= s.poll_console(tx);
     changed |= s.poll_console_drag_edge(tx);
     changed |= s.poll_ai();
     changed |= s.poll_assistant();
@@ -29,6 +29,9 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if s.console.undo.is_some() {
         tx.wake_after(std::time::Duration::from_millis(200));
+    }
+    if s.console_drop_feedback_pending() {
+        tx.wake_after(std::time::Duration::from_millis(16));
     }
     changed |= s.poll_media_session();
     changed |= s.poll_devctl(now);

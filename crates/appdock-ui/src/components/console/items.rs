@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, Drag, El, Icon, LoopSpec, Phase, Tx, col, el, icon, row, text,
+    Align, Color, Cursor, Curve, Drag, Easing, El, Icon, LoopSpec, Phase, Tx, col, el, icon, row,
+    text,
 };
 
 use crate::AppState;
@@ -139,27 +140,32 @@ fn item_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx)
 /// 用横 / 纵两个正交 claim 层在超过阈值后接管按压；未超过阈值时仍由子控件正常点击，
 /// 文本输入 / 可选中文本 / 自带 on_drag 的子控件保持各自手势。
 fn widget_drag_claims(item_id: u64, content: El) -> El {
-    el().key(format!("desk-drag-claim-v-{item_id}"))
-        .w_full()
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .drag_threshold(DIRECT_DRAG_SLOP)
-        .claims_drag_axis(false)
-        .press_group()
-        .on_drag(item_drag_handler(item_id))
-        .child(
-            el().key(format!("desk-drag-claim-h-{item_id}"))
-                .w_full()
-                .h_full()
-                .min_w(0.0)
-                .min_h(0.0)
-                .drag_threshold(DIRECT_DRAG_SLOP)
-                .claims_drag_axis(true)
-                .press_group()
-                .on_drag(item_drag_handler(item_id))
-                .child(content),
-        )
+    let horizontal = widgets::observe_card_press(
+        item_id,
+        el().key(format!("desk-drag-claim-h-{item_id}"))
+            .w_full()
+            .h_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .drag_threshold(DIRECT_DRAG_SLOP)
+            .claims_drag_axis(true)
+            .press_group()
+            .on_drag(item_drag_handler(item_id))
+            .child(content),
+    );
+    widgets::observe_card_press(
+        item_id,
+        el().key(format!("desk-drag-claim-v-{item_id}"))
+            .w_full()
+            .h_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .drag_threshold(DIRECT_DRAG_SLOP)
+            .claims_drag_axis(false)
+            .press_group()
+            .on_drag(item_drag_handler(item_id))
+            .child(horizontal),
+    )
 }
 
 fn resize_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
@@ -886,6 +892,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
     };
     let item_id = item.id;
     let editing = s.console.edit_mode && !ghost;
+    let card_pressed = !ghost && !editing && s.console_widget_press == Some(item_id);
     let card_h = h_px;
     let body = widget_body(s, item, card_h);
     let body = if editing { body.inert() } else { body };
@@ -911,8 +918,11 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         } else {
             accent_color().alpha(0.34)
         })
-        .group_press_scale(0.985)
-        .press_brightness(0.985)
+        // 整卡按压由任意内部控件 / 拖拽 claim 层的按压状态驱动，输入框与工具方块也能带动外层卡片。
+        .scale(if card_pressed { 0.985 } else { 1.0 })
+        .scale_motion(Curve::tween(0.08, Easing::EASE_OUT))
+        .brightness(if card_pressed { 0.985 } else { 1.0 })
+        .brightness_motion(Curve::tween(0.08, Easing::EASE_OUT))
         .hover_brightness(1.03)
         .hover_motion(HOVER_IN, HOVER_OUT)
         .shadow(6.0, 18.0, card_shadow())
@@ -1009,7 +1019,7 @@ fn system_tool_defs(theme_icon: &'static Icon) -> Vec<SystemTool> {
     ]
 }
 
-fn render_system_tools(s: &AppState, grid: &TileGrid) -> El {
+fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
     let updates = s.dock.updates_count();
     let theme_icon = s.prefs.theme.icon();
     let tools = system_tool_defs(theme_icon);
@@ -1094,7 +1104,7 @@ fn render_system_tools(s: &AppState, grid: &TileGrid) -> El {
                 "项目仓库" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_project_page()),
                 _ => tile,
             };
-            line = line.child(tile);
+            line = line.child(widgets::observe_card_press(item_id, tile));
         }
         table = table.child(line);
     }
@@ -1106,8 +1116,9 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     let editing = s.console.edit_mode && !ghost;
     let card_h = h_px;
     let grid = tile_grid(s, w_px, card_h);
-    let tools = render_system_tools(s, &grid);
+    let tools = render_system_tools(s, item_id, &grid);
     let tools = if editing { tools.inert() } else { tools };
+    let card_pressed = !ghost && !editing && s.console_widget_press == Some(item_id);
     let card_header = widget_header(item_id, "系统功能".into(), &icons::GRID);
     let card = col()
         .key("system-card")
@@ -1130,8 +1141,10 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         } else {
             accent_color().alpha(0.34)
         })
-        .group_press_scale(0.985)
-        .press_brightness(0.985)
+        .scale(if card_pressed { 0.985 } else { 1.0 })
+        .scale_motion(Curve::tween(0.08, Easing::EASE_OUT))
+        .brightness(if card_pressed { 0.985 } else { 1.0 })
+        .brightness_motion(Curve::tween(0.08, Easing::EASE_OUT))
         .hover_brightness(1.03)
         .hover_motion(HOVER_IN, HOVER_OUT)
         .shadow(6.0, 18.0, card_shadow())

@@ -205,7 +205,7 @@ fn edit_bar(_s: &AppState) -> El {
     )
 }
 
-pub fn console_view(s: &AppState) -> El {
+pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
     let live_layout = s.console.layout();
     let mut layout = live_layout.clone();
     // 调整大小拖动中：其他项保持调整前快照位置，只让被拖对象按新尺寸预览。
@@ -230,6 +230,7 @@ pub fn console_view(s: &AppState) -> El {
         .console_drop_snap
         .filter(|(_, until)| s.dock.clock <= *until)
         .map(|(id, _)| id);
+    let drop_landing = s.console_drop_landing;
     // 拖拽可临时预览尚未落盘的新页（target_page == layout.page_count()）。
     let pages = layout
         .page_count()
@@ -386,6 +387,7 @@ pub fn console_view(s: &AppState) -> El {
             let local_x = rect[0] - layout.grid_x;
             let local_y = rect[1] - layout.grid_y;
             let is_resizing_item = resizing.is_some_and(|r| r.item_id == placed.item_id);
+            let landing = drop_landing.filter(|landing| landing.item_id == placed.item_id);
             let mut item_el = items::render_item(s, item, rect[2], rect[3])
                 .pin(Some(local_x), Some(local_y), None, None)
                 .size(rect[2], rect[3])
@@ -402,10 +404,33 @@ pub fn console_view(s: &AppState) -> El {
                 } else {
                     Anim::from(Curve::tween(0.20, Easing::EASE_OUT))
                 });
+            let rest_scale = if editing && !is_resizing_item {
+                0.985
+            } else {
+                1.0
+            };
             if editing && !is_resizing_item {
                 item_el = item_el
-                    .scale(0.985)
+                    .scale(rest_scale)
                     .scale_motion(Curve::tween(0.20, Easing::EASE_OUT));
+            }
+            if let Some(landing) = landing
+                && !reduced_motion
+            {
+                if landing.released {
+                    // 落位起始帧之后立刻回弹：只动缩放 / 透明度，位置保持 INSTANT，不干扰 ghost 消失。
+                    item_el = item_el
+                        .scale(rest_scale)
+                        .scale_motion(Curve::tween(0.12, Easing::EASE_OUT))
+                        .opacity(1.0)
+                        .opacity_motion(Curve::tween(0.10, Easing::EASE_OUT));
+                } else {
+                    item_el = item_el
+                        .scale(rest_scale * 0.96)
+                        .scale_motion(Anim::INSTANT)
+                        .opacity(0.65)
+                        .opacity_motion(Anim::INSTANT);
+                }
             }
             grid = grid.child(item_el);
         }

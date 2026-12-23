@@ -41,6 +41,15 @@ struct RenderCtx {
     pending: bool,
 }
 
+impl RenderCtx {
+    fn observe_card_press(&self, el: El) -> El {
+        match &self.target {
+            PluginTarget::Widget(item_id) => super::observe_card_press(*item_id, el),
+            PluginTarget::Page { .. } => el,
+        }
+    }
+}
+
 fn input_edit_for<'a>(s: &'a mut AppState, target: &PluginTarget, key: &str) -> &'a mut TextEdit {
     match target {
         PluginTarget::Widget(item_id) => s.plugins.input_edit_mut(*item_id, key),
@@ -381,7 +390,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             if ctx.pending {
                 field = field.read_only(true).opacity(0.6);
             }
-            field
+            ctx.observe_card_press(field)
         }
         PluginUiNode::Badge {
             text: content,
@@ -481,7 +490,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             } else {
                 box_el = box_el.opacity(0.45);
             }
-            box_el
+            ctx.observe_card_press(box_el)
         }
         PluginUiNode::Select(select) => {
             let PluginSelect {
@@ -575,6 +584,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             } else {
                 trigger = trigger.opacity(0.45);
             }
+            let trigger = ctx.observe_card_press(trigger);
 
             let mut wrapper = col()
                 .key(format!("{key}-select"))
@@ -805,7 +815,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             if let Some(ic) = icon_name {
                 btn = btn.child(icon(plugin_icon(ic), 13.0).color(fg));
             }
-            btn.child(text(label.clone()).font(T_BTN).color(fg))
+            ctx.observe_card_press(btn.child(text(label.clone()).font(T_BTN).color(fg)))
         }
     }
 }
