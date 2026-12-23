@@ -1285,7 +1285,6 @@ pub struct AssistantSuggestion {
 /// 根据 AppDock 当前真实状态生成「猜你想问」（最多 4 条，去重、按优先级排序）。
 #[allow(clippy::too_many_arguments)]
 pub fn guess_suggestions(
-    updates: usize,
     running: usize,
     first_error: Option<&str>,
     dock_pinned: usize,
@@ -1305,12 +1304,6 @@ pub fn guess_suggestions(
         push_suggestion(&mut out, 
             format!("解释错误：{short}"),
             format!("请查看 AppDock 最近的错误「{err}」，解释原因并给出处理建议。"),
-        );
-    }
-    if updates > 0 {
-        push_suggestion(&mut out, 
-            format!("{updates} 个软件可更新"),
-            "请查看 AppDock 可更新软件列表，并告诉我有哪些、版本变化是什么。".into(),
         );
     }
     if running > 0 {
@@ -1349,7 +1342,7 @@ pub fn guess_suggestions(
             "列出常用软件",
             "请列出 AppDock 中最近使用的软件，并告诉我哪些不在桌面上。",
         ),
-        ("检查可更新软件", "请检查 AppDock 当前可更新的软件列表。"),
+        ("查看已安装软件", "请列出 AppDock 中已安装的软件及分类分布。"),
     ] {
         push_suggestion(&mut out, label.into(), prompt.into());
     }
@@ -1384,7 +1377,6 @@ pub fn suggestions_for_state(s: &crate::AppState) -> Vec<AssistantSuggestion> {
         .filter(|id| s.dock.app(id).is_some())
         .count();
     guess_suggestions(
-        s.dock.updates_count(),
         s.dock.running_count(),
         first_error.as_deref(),
         pinned,

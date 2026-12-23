@@ -276,10 +276,6 @@ impl Dock {
         self.items.iter().find(|a| a.id == id)
     }
 
-    pub fn app_mut(&mut self, id: &str) -> Option<&mut AppItem> {
-        self.items.iter_mut().find(|a| a.id == id)
-    }
-
     pub fn selected_app(&self) -> Option<&AppItem> {
         self.app(&self.selected)
     }
@@ -424,10 +420,6 @@ impl Dock {
             .any(|u| u.app_id.as_deref() == Some(app_id) && self.is_queued(&u.winget_id))
     }
 
-    pub fn queued_count(&self) -> usize {
-        self.update_queue.len()
-    }
-
     pub fn updates_summary(&self) -> String {
         if self.updates_checking {
             return "正在通过 winget 检查更新…".into();
@@ -480,18 +472,6 @@ impl Dock {
 
     pub fn scope_is(&self, scope: Scope) -> bool {
         self.scope == scope
-    }
-
-    pub fn library_title(&self) -> String {
-        if !self.query.trim().is_empty() {
-            return "搜索结果".into();
-        }
-        match self.scope {
-            Scope::Category("all") => "我的软件".into(),
-            Scope::Category(key) => category_label(key).into(),
-            Scope::Updates => "可更新软件".into(),
-            Scope::Running => "正在运行".into(),
-        }
     }
 
     pub fn library_sub(&self, matched_count: usize) -> String {
@@ -582,10 +562,6 @@ impl Dock {
 
     pub fn close_drawer(&mut self) {
         self.drawer_open = false;
-    }
-
-    pub fn toggle_drawer(&mut self) {
-        self.drawer_open = !self.drawer_open;
     }
 
     /* ---------------- Toast ---------------- */

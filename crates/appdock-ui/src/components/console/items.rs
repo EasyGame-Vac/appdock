@@ -275,15 +275,12 @@ fn rename_badge(key: String, folder_id: u64) -> El {
 }
 
 fn app_badge(s: &AppState, app_id: &str, scale: f32) -> Option<El> {
-    let (color, label) = if s.dock.is_app_upgrading(app_id)
-        || s.dock.launching.as_deref() == Some(app_id)
+    let (color, label) = if s.dock.launching.as_deref() == Some(app_id)
         || s.dock.is_uninstalling(app_id)
     {
         (accent_color(), "…")
     } else if s.dock.is_running(app_id) {
         (hex(0x34d399), "")
-    } else if s.dock.update_for_app(app_id).is_some() {
-        (hex(0xff453a), "!")
     } else {
         return None;
     };
@@ -1011,8 +1008,6 @@ struct SystemTool {
 fn system_tool_defs(theme_icon: &'static Icon) -> Vec<SystemTool> {
     vec![
         SystemTool { key: "system-scan", title: "扫描软件", icon: &icons::REFRESH, accent: hex(0x0ea5e9) },
-        SystemTool { key: "system-check", title: "检查更新", icon: &icons::UPDATES, accent: hex(0x6366f1) },
-        SystemTool { key: "system-updates", title: "更新中心", icon: &icons::DOWNLOAD, accent: hex(0xf59e0b) },
         SystemTool { key: "system-theme", title: "切换主题", icon: theme_icon, accent: hex(0xec4899) },
         SystemTool { key: "system-config", title: "配置目录", icon: &icons::FOLDER, accent: hex(0x10b981) },
         SystemTool { key: "system-repo", title: "项目仓库", icon: &icons::INFO, accent: hex(0x0ea5e9) },
@@ -1020,7 +1015,6 @@ fn system_tool_defs(theme_icon: &'static Icon) -> Vec<SystemTool> {
 }
 
 fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
-    let updates = s.dock.updates_count();
     let theme_icon = s.prefs.theme.icon();
     let tools = system_tool_defs(theme_icon);
     let cols = grid.max_cols.min(tools.len()).max(1);
@@ -1047,26 +1041,13 @@ fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
             let title = tool.title;
             let accent = tool.accent;
             let icon_ref = tool.icon;
-            let mut icon_box = el()
+            let icon_box = el()
                 .size(icon_s, icon_s)
                 .radius(icon_s * 0.28)
                 .fill(accent.alpha(0.12))
                 .border(1.0, accent.alpha(0.20))
                 .center()
                 .child(icon(icon_ref, icon_s * 0.46).color(accent_ink(accent)));
-            if title == "更新中心" && updates > 0 {
-                icon_box = icon_box.child(
-                    el().pin(None, Some(-5.0), Some(-5.0), None)
-                        .h(17.0)
-                        .min_w(17.0)
-                        .px(5.0)
-                        .radius(8.5)
-                        .fill(danger())
-                        .border(2.0, card_bg_solid())
-                        .center()
-                        .child(text(updates.to_string()).font(T_BADGE).color(Color::WHITE)),
-                );
-            }
             let mut tile = col()
                 .key(format!("{key}-tile"))
                 .role("button")
@@ -1091,11 +1072,6 @@ fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
                 );
             tile = match title {
                 "扫描软件" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.scan()),
-                "检查更新" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.check_updates()),
-                "更新中心" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    s.settings_open = false;
-                    s.dock.open_drawer();
-                }),
                 "切换主题" => tile.on_press(|s: &mut AppState, tx: &mut Tx| {
                     let next = s.prefs.theme.cycle();
                     s.set_theme(next, tx);

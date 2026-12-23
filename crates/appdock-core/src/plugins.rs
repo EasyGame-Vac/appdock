@@ -257,49 +257,86 @@ pub fn default_plugins_dir() -> PathBuf {
     base.join("AppDock").join("plugins")
 }
 
-/// 内置官方笔记插件的稳定 ID / 组件 ID；默认桌面与旧配置迁移共用。
-pub const NOTES_PLUGIN_ID: &str = "notes.notes";
-pub const NOTES_WIDGET_ID: &str = "notes";
+pub const PREINSTALL_PLUGINS_FILE: &str = "preinstall-plugins.json";
+const PREINSTALL_PLUGINS_JSON: &str = include_str!("../../../preinstall-plugins.json");
+const PREINSTALL_PLUGINS_MAX: usize = 32;
 
-const BUNDLED_NOTES_MANIFEST: &str = include_str!("../../../examples/plugins/notes/plugin.json");
-const BUNDLED_NOTES_MAIN: &str = include_str!("../../../examples/plugins/notes/main.mjs");
+/// 预安装插件条目：只指向 GitHub 插件地址，不内嵌插件源码或入口脚本。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreinstallPlugin {
+    pub id: String,
+    pub source: crate::github::GitHubSource,
+}
 
-/// 启动时把内嵌的官方插件释放/更新到默认插件目录，保证默认桌面上的笔记组件开箱可用。
-/// 已存在更新版本时保留用户更新；目录/文件缺失或内嵌版本更高时写入内嵌版本。
-pub fn ensure_bundled_plugins() -> Result<(), String> {
-    let dir = default_plugins_dir().join(NOTES_PLUGIN_ID);
-    let manifest_path = dir.join("plugin.json");
-    let main_path = dir.join("main.mjs");
-    if manifest_path.is_file() && main_path.is_file() {
-        let bundled = manifest_version(BUNDLED_NOTES_MANIFEST);
-        let installed = std::fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|text| manifest_version(&text));
-        if bundled.is_none() || matches!((installed, bundled), (Some(inst), Some(bun)) if inst >= bun) {
-            return Ok(());
+/// 解析仓库根目录的 `preinstall-plugins.json`（随客户端编译，启动时后台安装到受管插件目录）。
+pub fn parse_preinstall_plugins(text: &str) -> Result<Vec<PreinstallPlugin>, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("不是合法 JSON：{e}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "根节点必须是 JSON 对象".to_string())?;
+    if let Some(schema) = obj.get("schemaVersion") {
+        let schema = schema
+            .as_u64()
+            .ok_or_else(|| "schemaVersion 必须是整数".to_string())?;
+        if schema != 1 {
+            return Err(format!(
+                "不支持的预安装列表版本 {schema}（当前支持 1）"
+            ));
         }
     }
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("无法创建内置插件目录 {}：{e}", dir.display()))?;
-    for (path, content) in [
-        (&manifest_path, BUNDLED_NOTES_MANIFEST),
-        (&main_path, BUNDLED_NOTES_MAIN),
-    ] {
-        std::fs::write(path, content)
-            .map_err(|e| format!("无法写入内置插件文件 {}：{e}", path.display()))?;
+    let arr = obj
+        .get("plugins")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "缺少 plugins 数组".to_string())?;
+    if arr.len() > PREINSTALL_PLUGINS_MAX {
+        return Err(format!(
+            "插件数量超过上限（最多 {PREINSTALL_PLUGINS_MAX} 个）"
+        ));
     }
-    Ok(())
+    let mut out = Vec::with_capacity(arr.len());
+    let mut seen = HashSet::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let pos = idx + 1;
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("第 {pos} 项必须是对象"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("第 {pos} 项缺少非空字符串 id"))?;
+        if !valid_id(id) || id.starts_with("core.") {
+            return Err(format!("第 {pos} 项 id 不合法：{id}"));
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(format!("存在重复的预安装插件 id：{id}"));
+        }
+        let source_text = obj
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("第 {pos} 项缺少非空字符串 source（GitHub 地址）"))?;
+        let source = crate::github::GitHubSource::parse(source_text)
+            .map_err(|e| format!("第 {pos} 项 source 无效：{e}"))?;
+        out.push(PreinstallPlugin {
+            id: id.to_string(),
+            source,
+        });
+    }
+    Ok(out)
 }
 
-fn manifest_version(text: &str) -> Option<(u64, u64, u64)> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    let raw = value.get("version")?.as_str()?;
-    let mut parts = raw.trim().split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+pub fn preinstall_plugins() -> Result<Vec<PreinstallPlugin>, String> {
+    parse_preinstall_plugins(PREINSTALL_PLUGINS_JSON)
+        .map_err(|e| format!("{PREINSTALL_PLUGINS_FILE} 无效：{e}"))
 }
+
+/// 官方笔记插件（源码位于 `EasyGame-Vac/appdock-plugins` 仓库 `plugins/notes`）的稳定 ID / 组件 ID；
+/// 旧配置迁移与桌面组件引用共用。
+pub const NOTES_PLUGIN_ID: &str = "notes.notes";
+pub const NOTES_WIDGET_ID: &str = "notes";
 
 /// 插件数据目录：`%APPDATA%\AppDock\plugin-data\<plugin-id>`。
 /// 与插件安装目录分离，插件更新/卸载后数据保留；宿主通过 `APPDOCK_PLUGIN_DATA_DIR` 传给插件进程。
@@ -3026,6 +3063,65 @@ mod tests {
     }
 
     #[test]
+    fn parses_preinstall_plugin_list_and_embedded_notes_entry() {
+        let list = parse_preinstall_plugins(
+            r#"{
+              "schemaVersion": 1,
+              "plugins": [
+                {
+                  "id": "notes.notes",
+                  "source": "https://github.com/EasyGame-Vac/appdock-plugins/tree/main/plugins/notes"
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "notes.notes");
+        assert_eq!(list[0].source.repo_label(), "EasyGame-Vac/appdock-plugins");
+        assert_eq!(list[0].source.ref_.as_deref(), Some("main"));
+        assert_eq!(list[0].source.subdir.as_deref(), Some("plugins/notes"));
+
+        let embedded = preinstall_plugins().expect("embedded preinstall list is valid");
+        let notes = embedded
+            .iter()
+            .find(|entry| entry.id == NOTES_PLUGIN_ID)
+            .expect("embedded preinstall list includes notes");
+        assert_eq!(notes.source.repo_label(), "EasyGame-Vac/appdock-plugins");
+        assert_eq!(notes.source.subdir.as_deref(), Some("plugins/notes"));
+        let theme = embedded
+            .iter()
+            .find(|entry| entry.id == "theme.aurora")
+            .expect("embedded preinstall list includes theme-aurora");
+        assert_eq!(theme.source.repo_label(), "EasyGame-Vac/appdock-plugins");
+        assert_eq!(theme.source.ref_.as_deref(), Some("main"));
+        assert_eq!(theme.source.subdir.as_deref(), Some("plugins/theme-aurora"));
+
+        assert!(parse_preinstall_plugins(r#"{"plugins":"bad"}"#).is_err());
+        assert!(
+            parse_preinstall_plugins(
+                r#"{"plugins":[{"id":"core.x","source":"owner/repo"}]}"#
+            )
+            .unwrap_err()
+            .contains("id")
+        );
+        assert!(
+            parse_preinstall_plugins(
+                r#"{"plugins":[{"id":"a.b","source":"owner/repo"},{"id":"a.b","source":"owner/repo"}]}"#
+            )
+            .unwrap_err()
+            .contains("重复")
+        );
+        assert!(
+            parse_preinstall_plugins(
+                r#"{"plugins":[{"id":"a.b","source":"https://example.com/a/b"}]}"#
+            )
+            .unwrap_err()
+            .contains("source")
+        );
+    }
+
+    #[test]
     fn parses_theme_only_manifest_and_validates_palettes() {
         let manifest = parse_manifest(&theme_only_manifest_json(), Path::new(".")).unwrap();
         assert!(manifest.entry.is_empty());
@@ -3299,19 +3395,6 @@ mod tests {
             .iter()
             .any(|entry| entry.error.as_deref().is_some_and(|e| e.contains("重复"))));
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn example_theme_plugin_manifest_is_valid() {
-        let text = include_str!("../../../examples/plugins/theme-aurora/plugin.json");
-        let value: Value = serde_json::from_str(text).expect("example theme plugin.json JSON");
-        let manifest = parse_manifest(&value, Path::new("examples/plugins/theme-aurora")).unwrap();
-        assert_eq!(manifest.id, "theme.aurora");
-        assert!(manifest.entry.is_empty());
-        assert_eq!(manifest.themes.len(), 1);
-        assert_eq!(manifest.themes[0].id, "aurora");
-        assert_eq!(manifest.themes[0].dark.accent, 0x2dd4bf);
-        assert_eq!(manifest.themes[0].light.accent, 0x0d9488);
     }
 
     #[test]

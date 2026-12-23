@@ -409,7 +409,7 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
                         .border(1.0, overlay(0.075))
                         .hover_fill(overlay(0.08))
                         .center()
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_drawer())
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.open_update_center())
                         .child(text("更新中心").font(T_BTN).color(foreground())),
                 ),
         );

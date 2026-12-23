@@ -271,7 +271,7 @@ fn empty_state(s: &AppState) -> El {
                     }
                     EmptyAction::Rescan => s.dock.scan(),
                     EmptyAction::Recheck => s.dock.check_updates(),
-                    EmptyAction::OpenDrawer => s.dock.open_drawer(),
+                    EmptyAction::OpenDrawer => s.open_update_center(),
                 })
                 .child(text(label).font(T_BTN).color(Color::WHITE)),
         );

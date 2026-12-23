@@ -64,6 +64,7 @@ fn setup(s: &mut AppState, waker: rune::Waker) {
     s.set_waker(waker.clone());
     if !rune::is_headless() {
         s.start_updater(waker);
+        s.start_plugin_preinstall();
     }
     s.dock.start_initial_scan();
 }
@@ -135,7 +136,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.console.picker_open = false;
         s.dock.close_drawer();
         s.close_detail();
-        s.go_page(Page::Library);
+        s.open_library_page();
         tx.focus("search", true);
         return true;
     }
@@ -378,12 +379,12 @@ fn scene_detail_modal(s: &mut AppState) {
 
 fn scene_library(s: &mut AppState) {
     s.dock.prime_blocking();
-    s.page = Page::Library;
+    s.open_library_page();
 }
 
 fn scene_detail(s: &mut AppState) {
     s.dock.prime_blocking();
-    s.page = Page::Library;
+    s.open_library_page();
     let id = s
         .dock
         .items
@@ -427,17 +428,17 @@ fn scene_update(s: &mut AppState) {
     {
         s.dock.select(&id);
     }
-    s.dock.open_drawer();
+    s.open_update_center();
 }
 
 fn scene_drawer(s: &mut AppState) {
     s.dock.prime_blocking();
-    s.dock.open_drawer();
+    s.open_update_center();
 }
 
 fn scene_search(s: &mut AppState) {
     s.dock.prime_blocking();
-    s.page = Page::Library;
+    s.open_library_page();
     s.search.replace_text("git");
     s.dock.set_query("git".into());
 }
@@ -674,11 +675,6 @@ fn main() {
     // 窗口标题栏 / 任务栏 / Alt+Tab 图标（Windows 上读取内嵌 PNG）。
     if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/icon.png").to_vec()) {
         eprintln!("AppDock: 设置应用图标失败：{e}");
-    }
-
-    // 内置笔记插件随客户端释放到插件目录；默认桌面/旧配置迁移都引用同一 ID。
-    if let Err(e) = appdock_core::plugins::ensure_bundled_plugins() {
-        eprintln!("AppDock: 内置插件准备失败：{e}");
     }
 
     let spec = AppSpec::<AppState> {

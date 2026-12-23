@@ -1,6 +1,7 @@
 # AppDock 插件系统设计
 
-> 状态：v1 已实现（并行开发副本 `D:\Self\appdock-plugin-work`，尚未合并进主工作区）。
+> 说明：本文是早期 v1 协议设计记录，部分内容已过时。按插件形态整理的当前文档见 [plugins/README.md](plugins/README.md)（[组件型](plugins/widget.md) / [页面型·插件页](plugins/page.md) / [主题型](plugins/theme.md)）。
+> 状态：v1 已实现（并入主仓库，原先的并行开发副本已移除）。
 > 适用范围：AppDock 桌面客户端（Rust + Rune）。
 
 ## 0. 实现状态（v1）
@@ -18,7 +19,7 @@
   - 通用渲染器 `crates/appdock-ui/src/components/console/widgets/plugin_widget.rs`
   - 「添加小部件」面板展示已启用插件的组件
   - 设置面板「插件」区域支持启用/禁用、重新加载、打开插件目录
-- 示例插件：`examples/plugins/demo`（计数器，演示 render/action/本地状态）
+- 示例插件：官方插件仓库 `EasyGame-Vac/appdock-plugins` 的 `plugins/demo`（计数器，演示 render/action/本地状态）与 `plugins/notes`（官方笔记插件 `notes.notes`）。
 - 与上文设计的补充约定：
   - `action` 响应除 `toast` 外可以直接返回 `ui`，省去一次 `render`；省略 `ui` 时宿主自动重新 render
   - 组件声明支持 `minW/minH/defaultW/defaultH/refreshSecs` 网格与刷新字段

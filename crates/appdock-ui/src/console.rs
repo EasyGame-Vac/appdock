@@ -611,6 +611,7 @@ fn is_retired_widget(plugin_id: &str, widget_id: &str) -> bool {
         || plugin.contains("quick_apps")
 }
 
+/// 默认桌面项：内置小组件 + 预安装官方笔记插件；旧配置迁移的笔记组件保留原 id。
 fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
     let note_id = note_id.unwrap_or(3);
     vec![
@@ -2261,6 +2262,15 @@ mod tests {
         }
         assert_eq!(WidgetKind::from_key("quick_apps"), None);
         assert_eq!(WidgetKind::from_plugin("core.notes", "other"), None);
+    }
+
+    #[test]
+    fn default_desktop_includes_preinstalled_notes_plugin() {
+        let items = default_items(None);
+        assert_eq!(items.len(), 3);
+        assert!(items
+            .iter()
+            .any(|i| i.id == 3 && i.kind == notes_plugin_kind()));
     }
 
     #[test]

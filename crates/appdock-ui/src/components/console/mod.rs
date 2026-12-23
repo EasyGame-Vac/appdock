@@ -108,19 +108,6 @@ fn dock_bar(s: &AppState) -> El {
                     .shadow(4.0, 0.0, ok().alpha(0.55)),
             );
         }
-        if s.dock.update_for_app(&app.id).is_some() {
-            btn = btn.child(
-                el().pin(None, Some(-3.0), Some(-3.0), None)
-                    .h(16.0)
-                    .min_w(16.0)
-                    .px(4.0)
-                    .radius(8.0)
-                    .fill(danger())
-                    .border(2.0, panel_bg_solid())
-                    .center()
-                    .child(text("!").font(T_BADGE).color(Color::WHITE)),
-            );
-        }
         items_row = items_row.child(btn);
     }
     row().w_full().h(84.0).items_center().justify_center().pb(6.0).child(

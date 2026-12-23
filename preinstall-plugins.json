@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "notes.notes",
+      "source": "https://github.com/EasyGame-Vac/appdock-plugins/tree/main/plugins/notes"
+    },
+    {
+      "id": "theme.aurora",
+      "source": "https://github.com/EasyGame-Vac/appdock-plugins/tree/main/plugins/theme-aurora"
+    }
+  ]
+}

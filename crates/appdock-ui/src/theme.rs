@@ -821,8 +821,6 @@ pub const ART_TEXT: u32 = 0xeef2f8;
 pub const ART_WARN: u32 = 0xffb44a;
 pub const ART_WARN_SOFT: u32 = 0xffd08a;
 pub const ART_OK_SOFT: u32 = 0x86efb4;
-pub const ART_DANGER: u32 = 0xff6178;
-pub const ART_DANGER_SOFT: u32 = 0xff9ba8;
 
 /* ---------------- 响应式窗口尺寸 ---------------- */
 
@@ -1057,7 +1055,6 @@ pub const T_STORAGE_VALUE: TextStyle = TextStyle::new(15.0, 800.0);
 pub const T_VER: TextStyle = TextStyle::new(11.5, 700.0);
 pub const T_NOTE: TextStyle = TextStyle::new(11.5, 700.0);
 pub const T_TAG: TextStyle = TextStyle::new(11.0, 600.0);
-pub const T_GHOST: TextStyle = TextStyle::new(12.0, 600.0);
 pub const T_CATEGORY_TAG: TextStyle = TextStyle::new(11.5, 600.0);
 
 pub const T_SECTION: TextStyle = TextStyle::new(20.0, 800.0).tracking(-0.2);

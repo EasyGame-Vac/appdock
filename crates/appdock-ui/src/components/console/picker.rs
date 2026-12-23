@@ -200,7 +200,7 @@ fn widgets_tab(s: &AppState) -> El {
         &icons::GRID,
         hex(0x0ea5e9),
         "系统功能".into(),
-        "扫描软件、检查更新、更新中心、主题、配置目录与项目仓库快捷入口".into(),
+        "扫描软件、主题、配置目录与项目仓库快捷入口".into(),
         if system_present {
             "已添加".into()
         } else {

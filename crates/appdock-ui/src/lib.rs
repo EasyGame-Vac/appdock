@@ -219,12 +219,11 @@ impl ThemeMode {
     }
 }
 
-/// 主内容页：控制台或软件库。详情页独立覆盖在它们之上。
+/// 主内容页：原生控制台或插件页面（软件库是内置插件页面之一）。详情页独立覆盖在它们之上。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Console,
-    Library,
-    /// 顶级插件页面（具体页面由 `active_plugin_page` 指定）。
+    /// 插件页面（具体页面由 `active_plugin_page` 指定；含内置插件页面）。
     Plugin,
 }
 
@@ -529,10 +528,21 @@ try {
     Set-Location -LiteralPath $root
     "== rebuild $(Get-Date -Format o) ==" | Out-File -LiteralPath $log -Encoding utf8
     $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
-    if (-not (Test-Path -LiteralPath $cargo)) { $cargo = 'cargo' }
-    $out = & $cargo build -p appdock-desktop 2>&1 | Out-String
-    $out | Out-File -LiteralPath $log -Encoding utf8 -Append
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+    if (-not (Test-Path -LiteralPath $cargo)) {
+        $cargo = (Get-Command cargo -ErrorAction Stop).Source
+    }
+    $outFile = Join-Path $env:TEMP ("appdock-build-" + $PID + ".out")
+    $errFile = Join-Path $env:TEMP ("appdock-build-" + $PID + ".err")
+    $proc = Start-Process -FilePath $cargo -ArgumentList @('build', '-p', 'appdock-desktop') -WorkingDirectory $root -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    if ((Test-Path -LiteralPath $outFile) -and ((Get-Item -LiteralPath $outFile).Length -gt 0)) {
+        Get-Content -LiteralPath $outFile -Raw | Out-File -LiteralPath $log -Encoding utf8 -Append
+    }
+    if ((Test-Path -LiteralPath $errFile) -and ((Get-Item -LiteralPath $errFile).Length -gt 0)) {
+        Get-Content -LiteralPath $errFile -Raw | Out-File -LiteralPath $log -Encoding utf8 -Append
+    }
+    Remove-Item -LiteralPath $outFile -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
+    if ($proc.ExitCode -ne 0) { throw "cargo build failed with exit code $($proc.ExitCode)" }
     if (-not (Test-Path -LiteralPath $exe)) { throw "missing executable: $exe" }
     Start-Process -FilePath $exe -WorkingDirectory $root
 } catch {
@@ -839,6 +849,26 @@ impl AppState {
         self.updater = update::AppUpdater::start(waker);
     }
 
+    /// 按内置预安装插件列表在后台从官方插件仓库安装必要插件（无头场景不触发）。
+    pub fn start_plugin_preinstall(&mut self) {
+        if let Err(e) = self.plugins.start_preinstall_plugins() {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("预安装插件准备失败：{e}"),
+            );
+            let _ = self.activity.post_message(
+                NewMessage::new(
+                    ActivitySource::host("插件管理"),
+                    ActivityLevel::Error,
+                    "预安装插件准备失败",
+                    e,
+                )
+                .key("plugin-preinstall-list-error"),
+            );
+        }
+    }
+
     /// 保存 Rune 的唤醒回调，供后台 devctl / 插件线程完成后触发重绘。
     pub fn set_waker(&mut self, waker: Waker) {
         self.devctl.set_waker(waker.clone());
@@ -946,10 +976,6 @@ impl AppState {
         }
     }
 
-    pub fn post_activity_message(&mut self, draft: NewMessage) -> bool {
-        self.activity.post_message(draft)
-    }
-
     pub fn run_activity_action(&mut self, action: &ActivityActionKind, _tx: &mut Tx) {
         match action {
             ActivityActionKind::OpenConsole => {
@@ -961,10 +987,7 @@ impl AppState {
             }
             ActivityActionKind::OpenLibrary => {
                 self.close_activity();
-                self.settings_open = false;
-                self.nav_menu_open = false;
-                self.dock.close_drawer();
-                self.go_page(Page::Library);
+                self.open_library_page();
             }
             ActivityActionKind::OpenSettings => {
                 self.close_activity();
@@ -976,11 +999,7 @@ impl AppState {
             }
             ActivityActionKind::OpenUpdateCenter => {
                 self.close_activity();
-                self.nav_menu_open = false;
-                self.settings_open = false;
-                self.console.picker_open = false;
-                self.console.app_menu = None;
-                self.dock.open_drawer();
+                self.open_update_center();
             }
             ActivityActionKind::OpenActivityTasks => {
                 self.activity_open = true;
@@ -1751,10 +1770,34 @@ impl AppState {
         self.detail_modal = None;
     }
 
+    /// 当前是否停留在内置「软件库」插件页面。
+    pub fn is_library_page(&self) -> bool {
+        self.page == Page::Plugin
+            && self
+                .active_plugin_page
+                .as_ref()
+                .is_some_and(|(plugin_id, page_id)| {
+                    pages::is_library_plugin_page(plugin_id, page_id)
+                })
+    }
+
+    /// 当前激活的外部插件页面；内置插件页面（如软件库）不参与外部插件轮询与渲染。
+    pub fn active_external_plugin_page(&self) -> Option<(&str, &str)> {
+        if self.page != Page::Plugin {
+            return None;
+        }
+        let (plugin_id, page_id) = self.active_plugin_page.as_ref()?;
+        if pages::builtin_page_plugin(plugin_id, page_id).is_some() {
+            return None;
+        }
+        Some((plugin_id.as_str(), page_id.as_str()))
+    }
+
     pub fn go_page(&mut self, page: Page) {
         self.page = page;
         self.nav_menu_open = false;
         self.plugin_select_open = None;
+        self.dock.close_drawer();
         if page != Page::Plugin {
             self.active_plugin_page = None;
         }
@@ -1775,9 +1818,10 @@ impl AppState {
         self.console.resize = None;
     }
 
-    /// 打开某个插件提供的顶级页面（与「控制台」「软件库」同级）。
+    /// 打开某个插件提供的顶级页面（与「控制台」同级）；内置插件页面（软件库）走原生渲染。
     pub fn open_plugin_page(&mut self, plugin_id: &str, page_id: &str) {
-        if self.plugins.enabled_page_def(plugin_id, page_id).is_none() {
+        let builtin = pages::builtin_page_plugin(plugin_id, page_id);
+        if builtin.is_none() && self.plugins.enabled_page_def(plugin_id, page_id).is_none() {
             self.dock.push_toast(
                 ToastKind::Warn,
                 ToastIcon::Info,
@@ -1791,10 +1835,35 @@ impl AppState {
         self.go_page(Page::Plugin);
         self.plugin_select_open = None;
         self.active_plugin_page = Some((plugin_id.to_string(), page_id.to_string()));
+        if builtin.is_some() {
+            return;
+        }
         let now = self.dock.clock;
         if self.plugins.page_state(plugin_id, page_id).is_none() {
             self.plugins.page_force_render(plugin_id, page_id, now);
         }
+    }
+
+    /// 打开内置「软件库」插件页面。
+    pub fn open_library_page(&mut self) {
+        self.open_plugin_page(pages::LIBRARY_PAGE.plugin_id, pages::LIBRARY_PAGE.page_id);
+    }
+
+    /// 打开更新中心：更新相关功能只属于软件库，非软件库页面先切换到软件库插件页。
+    pub fn open_update_center(&mut self) {
+        self.close_activity();
+        self.settings_open = false;
+        self.nav_menu_open = false;
+        self.market.open = false;
+        self.console.picker_open = false;
+        self.console.background_open = false;
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.folder_panel = None;
+        if !self.is_library_page() {
+            self.open_library_page();
+        }
+        self.dock.open_drawer();
     }
 
     pub fn plugin_select_is_open(&self, id: &str) -> bool {
@@ -1884,7 +1953,7 @@ impl AppState {
         self.plugins.page_force_render(plugin_id, page_id, now);
     }
 
-    /// 全部全局页面：内置页面（控制台 / 软件库）与插件页面统一注册。
+    /// 全部全局页面：控制台（内置页）、软件库（内置插件页）与外部插件页面统一注册。
     pub fn pages(&self) -> Vec<pages::PageEntry> {
         pages::available_pages(&self.plugins)
     }
@@ -1892,7 +1961,15 @@ impl AppState {
     pub fn is_page_active(&self, entry: &pages::PageEntry) -> bool {
         match &entry.source {
             pages::PageSource::Builtin(pages::BuiltinPage::Console) => self.page == Page::Console,
-            pages::PageSource::Builtin(pages::BuiltinPage::Library) => self.page == Page::Library,
+            pages::PageSource::BuiltinPlugin(plugin) => {
+                self.page == Page::Plugin
+                    && self
+                        .active_plugin_page
+                        .as_ref()
+                        .is_some_and(|(plugin_id, page_id)| {
+                            plugin_id == plugin.plugin_id && page_id == plugin.page_id
+                        })
+            }
             pages::PageSource::Plugin { plugin_id, page_id } => {
                 self.page == Page::Plugin
                     && self
@@ -1911,20 +1988,13 @@ impl AppState {
                 self.dock.close_drawer();
                 self.go_page(Page::Console);
             }
-            pages::PageSource::Builtin(pages::BuiltinPage::Library) => {
-                self.settings_open = false;
-                self.nav_menu_open = false;
-                self.dock.close_drawer();
-                self.go_page(Page::Library);
+            pages::PageSource::BuiltinPlugin(plugin) => {
+                self.open_plugin_page(plugin.plugin_id, plugin.page_id);
             }
             pages::PageSource::Plugin { plugin_id, page_id } => {
                 self.open_plugin_page(plugin_id, page_id);
             }
         }
-    }
-
-    pub fn close_console_picker(&mut self, _tx: &mut Tx) {
-        self.console.picker_open = false;
     }
 
     /// 扫描 / 卸载后若当前详情页的软件已不存在，自动退出详情页。
@@ -2285,12 +2355,6 @@ impl AppState {
             .iter()
             .filter(|id| self.dock.app(id).is_some())
             .count()
-    }
-
-    pub fn console_remove_app_from_folder(&mut self, folder_id: u64, app_id: &str) {
-        if self.console.remove_app_from_folder(folder_id, app_id) {
-            self.persist_console();
-        }
     }
 
     pub fn console_dissolve_folder(&mut self, folder_id: u64) {
@@ -3462,7 +3526,10 @@ impl AppState {
     }
 
     fn plugin_page_visible(&self) -> bool {
-        self.page == Page::Plugin && self.detail_app.is_none() && self.detail_modal.is_none()
+        self.page == Page::Plugin
+            && self.detail_app.is_none()
+            && self.detail_modal.is_none()
+            && self.active_external_plugin_page().is_some()
     }
 
     fn apply_plugin_activity_events(&mut self, events: Vec<plugins::PluginActivityEvent>) -> bool {
@@ -3614,6 +3681,29 @@ impl AppState {
                         changed |= self.activity.post_message(draft);
                     }
                 }
+                PluginActivityEvent::PreinstallFinished {
+                    plugin_id,
+                    plugin_name,
+                    error,
+                } => {
+                    let draft = match error {
+                        Some(err) => NewMessage::new(
+                            ActivitySource::host("插件管理"),
+                            ActivityLevel::Error,
+                            format!("预安装插件失败：{plugin_id}"),
+                            err,
+                        )
+                        .key(format!("plugin-preinstall-{plugin_id}")),
+                        None => NewMessage::new(
+                            ActivitySource::host("插件管理"),
+                            ActivityLevel::Success,
+                            format!("已预安装插件 {plugin_name}"),
+                            format!("已按内置预安装列表从官方插件仓库安装 {plugin_id}"),
+                        )
+                        .key(format!("plugin-preinstall-{plugin_id}")),
+                    };
+                    changed |= self.activity.post_message(draft);
+                }
             }
         }
         changed
@@ -3623,6 +3713,9 @@ impl AppState {
         let mut changed = self.sync_plugin_theme();
         let visible = self.plugins_visible();
         let (polled_changed, toasts) = self.plugins.poll_messages();
+        if polled_changed && self.clamp_console_plugin_sizes() {
+            self.persist_console();
+        }
         changed |= polled_changed;
         let events = self.plugins.drain_activity_events();
         changed |= self.apply_plugin_activity_events(events);
@@ -3695,10 +3788,6 @@ impl AppState {
             wait = Some(wait.map_or(delta, |cur: f64| cur.min(delta)));
         }
         wait
-    }
-
-    pub fn console_close_picker_with_cleanup(&mut self) {
-        self.console_close_picker();
     }
 
     pub fn console_add_plugin_widget(&mut self, plugin_id: &str, widget_id: &str) {
@@ -3955,7 +4044,7 @@ impl AppState {
             self.plugins
                 .prime_render_blocking(item_id, &plugin_id, &widget_id, now);
         }
-        if self.page == Page::Plugin
+        if self.plugin_page_visible()
             && let Some((plugin_id, page_id)) = self.active_plugin_page.clone()
         {
             self.plugins
@@ -4058,10 +4147,6 @@ impl AppState {
 
     pub fn plugin_market_fetch_repo(&mut self) {
         self.market.fetch_repo_input();
-    }
-
-    pub fn plugin_market_refresh_index(&mut self) {
-        self.market.refresh_index();
     }
 
     pub fn plugin_market_install(&mut self) {
@@ -4656,7 +4741,7 @@ impl AppState {
                     "app": "AppDock",
                     "page": match self.page {
                         Page::Console => "console",
-                        Page::Library => "library",
+                        Page::Plugin if self.is_library_page() => "library",
                         Page::Plugin => "plugin",
                     },
                     "scanning": dock.scanning,
@@ -6282,5 +6367,55 @@ mod preference_tests {
         assert_eq!(m, ThemeMode::Dark);
         m = m.cycle();
         assert_eq!(m, ThemeMode::System);
+    }
+
+    #[test]
+    fn library_is_registered_as_builtin_plugin_page() {
+        let mut s = AppState::default();
+        let pages = s.pages();
+        let console = pages
+            .iter()
+            .find(|entry| matches!(entry.source, pages::PageSource::Builtin(pages::BuiltinPage::Console)))
+            .expect("builtin console page");
+        assert_eq!(console.title, "控制台");
+
+        let library = pages
+            .iter()
+            .find(|entry| {
+                matches!(
+                    entry.source,
+                    pages::PageSource::BuiltinPlugin(plugin)
+                        if plugin.plugin_id == pages::LIBRARY_PAGE.plugin_id
+                            && plugin.page_id == pages::LIBRARY_PAGE.page_id
+                )
+            })
+            .expect("builtin library plugin page");
+        assert_eq!(library.title, "软件库");
+        assert!(library.is_builtin());
+        assert!(library.id.contains("core.library"));
+        assert!(pages::builtin_page_plugin("core.library", "library").is_some());
+        assert!(!s.is_library_page());
+
+        s.open_page_entry(library);
+        assert_eq!(s.page, Page::Plugin);
+        assert!(s.is_library_page());
+        assert!(s.is_page_active(library));
+        assert!(s.active_external_plugin_page().is_none());
+    }
+
+    #[test]
+    fn update_center_only_opens_in_library_plugin_page() {
+        let mut s = AppState::default();
+        s.page = Page::Console;
+        s.settings_open = true;
+        s.open_update_center();
+        assert!(s.is_library_page());
+        assert!(s.dock.drawer_open);
+        assert!(!s.settings_open);
+
+        // 离开软件库页面会关闭更新中心，避免更新功能泄漏到控制台等其它页面。
+        s.go_page(Page::Console);
+        assert!(!s.dock.drawer_open);
+        assert!(!s.is_library_page());
     }
 }

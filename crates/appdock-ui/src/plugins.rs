@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use appdock_core::github::GitHubSource;
+use appdock_core::github::{self, GitHubSource};
 use appdock_core::plugins::{
     self, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
     PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginThemeDef,
@@ -193,6 +193,11 @@ pub enum PluginActivityEvent {
         result: Result<PluginTaskOutcome, String>,
         cancelled: bool,
     },
+    PreinstallFinished {
+        plugin_id: String,
+        plugin_name: String,
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +250,11 @@ enum PluginMsg {
         result: Result<PluginTaskOutcome, String>,
         cancelled: bool,
     },
+    PreinstallResult {
+        plugin_id: String,
+        source: GitHubSource,
+        result: Result<PluginManifest, String>,
+    },
 }
 
 fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String)>) {
@@ -274,6 +284,10 @@ pub struct PluginState {
     /// 用户通过插件界面添加的本地插件目录（持久化在 plugin-local-dirs.ini）。
     pub local_dirs: Vec<PathBuf>,
     disabled: HashSet<String>,
+    /// 预安装列表是否已在本进程启动过，避免重复触发后台安装。
+    preinstall_started: bool,
+    /// 正在后台预安装的插件 ID（用于默认桌面组件显示准备中而非缺失错误）。
+    preinstall_pending: HashSet<String>,
     pub renders: HashMap<u64, WidgetRender>,
     /// 顶级插件页面的渲染 / 操作状态，key 为 `plugin_id:page_id`。
     pub page_renders: HashMap<String, WidgetRender>,
@@ -360,6 +374,72 @@ fn load_sources() -> HashMap<String, PluginSourceInfo> {
     out
 }
 
+fn preinstalled_config_path() -> PathBuf {
+    crate::config_dir().join("plugin-preinstalled.json")
+}
+
+fn load_preinstalled_ids() -> Result<HashSet<String>, String> {
+    let path = preinstalled_config_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) => return Err(format!("读取 {} 失败：{e}", path.display())),
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))?;
+    let arr = value
+        .get("plugins")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{} 缺少 plugins 数组", path.display()))?;
+    let mut out = HashSet::new();
+    for item in arr {
+        if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert(id.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn save_preinstalled_ids(ids: &HashSet<String>) -> Result<(), String> {
+    let dir = crate::config_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+    let mut sorted: Vec<&String> = ids.iter().collect();
+    sorted.sort();
+    let text = serde_json::to_string_pretty(&json!({
+        "schemaVersion": 1,
+        "plugins": sorted,
+    }))
+    .map_err(|e| format!("序列化预安装插件记录失败：{e}"))?;
+    let path = preinstalled_config_path();
+    std::fs::write(&path, text).map_err(|e| format!("无法写入 {}：{e}", path.display()))
+}
+
+fn mark_preinstalled(plugin_id: &str) -> Result<(), String> {
+    let mut ids = load_preinstalled_ids()?;
+    if ids.insert(plugin_id.to_string()) {
+        save_preinstalled_ids(&ids)?;
+    }
+    Ok(())
+}
+
+fn install_preinstall_entry(def: &plugins::PreinstallPlugin) -> Result<PluginManifest, String> {
+    let manifest = github::fetch_github_manifest(&def.source)
+        .map_err(|e| format!("获取预安装插件 {} 清单失败：{e}", def.id))?;
+    if manifest.id != def.id {
+        return Err(format!(
+            "预安装来源 plugin.json 的 id 为 {}，与列表中的 {} 不一致",
+            manifest.id, def.id
+        ));
+    }
+    github::install_github_plugin(
+        &def.source,
+        &PluginState::plugins_dir(),
+        Some(&manifest),
+    )
+    .map_err(|e| format!("安装预安装插件 {} 失败：{e}", def.id))
+}
+
 fn load_disabled() -> HashSet<String> {
     let mut set = HashSet::new();
     let Ok(text) = std::fs::read_to_string(disabled_config_path()) else {
@@ -391,6 +471,8 @@ impl PluginState {
             sources: load_sources(),
             local_dirs: Vec::new(),
             disabled,
+            preinstall_started: false,
+            preinstall_pending: HashSet::new(),
             renders: HashMap::new(),
             page_renders: HashMap::new(),
             inputs: HashMap::new(),
@@ -431,8 +513,76 @@ impl PluginState {
             .collect();
     }
 
+    /// 按内置 `preinstall-plugins.json` 列表在后台从 GitHub 安装尚未安装的官方插件。
+    /// 已安装、已禁用或已记录过的插件不会重复安装；失败会通过活动中心与 Toast 暴露。
+    pub fn start_preinstall_plugins(&mut self) -> Result<(), String> {
+        if self.preinstall_started {
+            return Ok(());
+        }
+        self.preinstall_started = true;
+        let defs = plugins::preinstall_plugins()?;
+        let mut done = load_preinstalled_ids()?;
+        let existing: HashSet<String> = self
+            .plugins
+            .iter()
+            .filter_map(|info| info.id().map(str::to_string))
+            .collect();
+        let mut pending = Vec::new();
+        let mut mark_done_changed = false;
+        for def in defs {
+            if done.contains(&def.id) {
+                continue;
+            }
+            if existing.contains(&def.id) {
+                done.insert(def.id);
+                mark_done_changed = true;
+            } else {
+                pending.push(def);
+            }
+        }
+        if mark_done_changed {
+            save_preinstalled_ids(&done)?;
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        for def in &pending {
+            self.preinstall_pending.insert(def.id.clone());
+        }
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            for def in pending {
+                let result = match install_preinstall_entry(&def) {
+                    Ok(manifest) => match mark_preinstalled(&def.id) {
+                        Ok(()) => Ok(manifest),
+                        Err(e) => Err(format!(
+                            "{} 已安装，但记录预安装状态失败：{e}",
+                            def.id
+                        )),
+                    },
+                    Err(e) => Err(e),
+                };
+                let _ = tx.send(PluginMsg::PreinstallResult {
+                    plugin_id: def.id,
+                    source: def.source,
+                    result,
+                });
+                if let Some(wake) = &wake {
+                    wake();
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
+    }
+
+    /// 该插件是否仍在后台预安装中。
+    pub fn preinstall_pending(&self, plugin_id: &str) -> bool {
+        self.preinstall_pending.contains(plugin_id)
     }
 
     pub fn drain_activity_events(&mut self) -> Vec<PluginActivityEvent> {
@@ -1705,6 +1855,50 @@ impl PluginState {
                             cancelled,
                         });
                     changed = true;
+                }
+                Ok(PluginMsg::PreinstallResult {
+                    plugin_id,
+                    source,
+                    result,
+                }) => {
+                    changed = true;
+                    self.preinstall_pending.remove(&plugin_id);
+                    match result {
+                        Ok(manifest) => {
+                            self.reload();
+                            let plugin_name = manifest.name.clone();
+                            if let Err(e) = self.record_source(&plugin_id, &source, &manifest) {
+                                toasts.push((
+                                    ToastKind::Warn,
+                                    ToastIcon::Info,
+                                    format!(
+                                        "预安装插件 {plugin_name} 已安装，但记录来源失败：{e}"
+                                    ),
+                                ));
+                            }
+                            self.pending_activity.push(
+                                PluginActivityEvent::PreinstallFinished {
+                                    plugin_id,
+                                    plugin_name,
+                                    error: None,
+                                },
+                            );
+                        }
+                        Err(error) => {
+                            toasts.push((
+                                ToastKind::Warn,
+                                ToastIcon::Info,
+                                format!("预安装插件 {plugin_id} 失败"),
+                            ));
+                            self.pending_activity.push(
+                                PluginActivityEvent::PreinstallFinished {
+                                    plugin_id: plugin_id.clone(),
+                                    plugin_name: plugin_id,
+                                    error: Some(error),
+                                },
+                            );
+                        }
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,

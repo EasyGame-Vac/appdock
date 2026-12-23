@@ -1,4 +1,4 @@
-//! 设置弹窗：外观主题、扫描/更新行为、运行中检测、Store 应用显示与关于信息。
+//! 设置弹窗：外观主题、扫描与运行行为、AI 接入、插件、AppDock 自身更新与关于信息。
 
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
@@ -20,7 +20,7 @@ const SETTINGS_H: f32 = 640.0;
 fn section_title(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::Appearance => "外观与桌面",
-        SettingsSection::Behavior => "扫描与更新",
+        SettingsSection::Behavior => "扫描与运行",
         SettingsSection::Ai => "AI 与助手",
         SettingsSection::Plugins => "插件",
         SettingsSection::About => "关于",
@@ -378,7 +378,7 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
     col()
         .w_full()
         .gap(8.0)
-        .child(section_label("AppDock 更新"))
+        .child(section_label("AppDock 自身更新"))
         .child(
             col()
                 .w_full()
@@ -534,7 +534,7 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                         .wrap(),
                 )
                 .child(
-                    text("内置组件（本地项目、音乐、系统媒体）随客户端提供，不需要安装。")
+                    text("内置插件（软件库、本地项目、音乐、系统媒体）随客户端提供，不需要安装。")
                         .font(T_MICRO)
                         .color(muted())
                         .wrap(),
@@ -957,14 +957,13 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 )
         });
 
-    /* ---------- 扫描与更新 ---------- */
-    let auto_check = s.prefs.auto_check_updates;
+    /* ---------- 扫描与运行 ---------- */
     let watch_running = s.prefs.watch_running;
     let show_store = s.prefs.show_store_apps;
     let behavior = col()
         .w_full()
         .gap(8.0)
-        .child(section_label("扫描与更新"))
+        .child(section_label("扫描与运行"))
         .child(
             col()
                 .w_full()
@@ -972,15 +971,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .radius(12.0)
                 .fill(panel_muted_bg())
                 .border(1.0, card_border())
-                .child(toggle_row(
-                    "pref-auto-check-updates",
-                    "自动检查更新",
-                    "扫描完成后自动通过 winget 检查可用更新",
-                    auto_check,
-                    accent,
-                    |s| s.set_auto_check_updates(!s.prefs.auto_check_updates),
-                ))
-                .child(el().w_full().h(1.0).fill(overlay(0.055)))
                 .child(toggle_row(
                     "pref-watch-running",
                     "检测运行中的软件",
@@ -1002,7 +992,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
 
     /* ---------- 立即操作 ---------- */
     let scanning = dock.scanning;
-    let checking = dock.updates_checking;
     let scan_btn = surface_button(
         "settings-scan",
         if scanning {
@@ -1016,20 +1005,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         scan_btn
     } else {
         scan_btn.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.scan())
-    };
-    let check_btn = surface_button(
-        "settings-check-updates",
-        if checking {
-            "检查中…"
-        } else {
-            "立即检查更新"
-        },
-        !checking,
-    );
-    let check_btn = if checking {
-        check_btn
-    } else {
-        check_btn.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.check_updates())
     };
     let big_picture_btn = surface_button(
         "settings-big-picture",
@@ -1051,7 +1026,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .flex_wrap()
                 .gap(8.0)
                 .child(scan_btn)
-                .child(check_btn)
                 .child(big_picture_btn),
         );
 
@@ -1149,7 +1123,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     let app_count = dock.active_count();
     let icon_count = dock.active().filter(|a| a.icon_image.is_some()).count();
     let running_count = dock.running_count();
-    let updates_count = dock.updates_count();
 
     let config_dir = crate::config_dir();
     let config_dir_label = config_dir.display().to_string();
@@ -1229,7 +1202,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         ),
                 )
                 .child(
-                    text("本机软件管理器：真实读取注册表、开始菜单与 Store 应用，真实图标与图标主色背景，更新由 winget 提供。")
+                    text("本机软件管理器：真实读取注册表、开始菜单与 Store 应用，真实图标与图标主色背景；软件扫描与 winget 更新由内置插件「软件库」提供。")
                         .font(T_U_NOTE)
                         .color(text2())
                         .wrap()
@@ -1242,8 +1215,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         .gap(6.0)
                         .child(stat_chip(format!("软件 {app_count}")))
                         .child(stat_chip(format!("真实图标 {icon_count}")))
-                        .child(stat_chip(format!("运行中 {running_count}")))
-                        .child(stat_chip(format!("可更新 {updates_count}"))),
+                        .child(stat_chip(format!("运行中 {running_count}"))),
                 )
                 .child(
                     row()

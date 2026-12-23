@@ -1376,7 +1376,7 @@ fn installed_tab(s: &AppState) -> El {
         }
     }
     list = list.child(
-        text("内置组件（本地项目、音乐、系统媒体）随客户端提供，不在此管理。")
+        text("内置插件（软件库、本地项目、音乐、系统媒体）随客户端提供，不在此管理。")
             .font(T_MICRO)
             .color(muted())
             .wrap(),

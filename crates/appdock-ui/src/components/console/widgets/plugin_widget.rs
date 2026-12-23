@@ -966,6 +966,9 @@ pub(crate) fn render_tree_at(
 
 pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> El {
     if let Some(reason) = s.plugins.widget_blocked_reason(plugin_id, widget_id) {
+        if s.plugins.preinstall_pending(plugin_id) {
+            return loading_card(item_id, "正在预安装插件组件…");
+        }
         return plugin_error_card(
             item_id,
             "插件组件不可用",

@@ -155,16 +155,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let content = if let Some(id) = detail_id {
         library_detail_page(s, id)
-    } else if s.page == Page::Plugin {
-        if let Some((plugin_id, page_id)) = &s.active_plugin_page {
-            plugin_page::plugin_page(s, plugin_id, page_id)
-        } else {
-            console_page(s, cx.is_reduced_motion())
-        }
-    } else if s.page == Page::Console {
-        console_page(s, cx.is_reduced_motion())
-    } else {
+    } else if s.is_library_page() {
         library_page(s)
+    } else if let Some((plugin_id, page_id)) = s.active_external_plugin_page() {
+        plugin_page::plugin_page(s, plugin_id, page_id)
+    } else {
+        console_page(s, cx.is_reduced_motion())
     };
 
     let main = col()
@@ -185,7 +181,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(topbar::nav_menu_backdrop());
         root = root.child(topbar::nav_menu(s));
     }
-    if s.dock.drawer_open {
+    if s.is_library_page() && s.dock.drawer_open {
         root = root.child(drawer::drawer_backdrop());
         root = root.child(drawer::drawer(s, viewport));
     }

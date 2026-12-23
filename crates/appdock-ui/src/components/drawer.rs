@@ -22,6 +22,28 @@ pub fn drawer_backdrop() -> El {
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
 }
 
+fn auto_check_switch(on: bool, accent: Color) -> El {
+    let mut track = el()
+        .w(40.0)
+        .h(22.0)
+        .radius(11.0)
+        .padding(2.5)
+        .items_center()
+        .fill(if on { accent } else { overlay(0.18) })
+        .border(1.0, if on { accent } else { overlay(0.10) });
+    track = if on {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    track.child(
+        el().size(17.0, 17.0)
+            .radius(8.5)
+            .fill(white(0.98))
+            .shadow(2.0, 5.0, black(0.24)),
+    )
+}
+
 pub fn drawer(s: &AppState, viewport: Viewport) -> El {
     let (dialog_w, dialog_h) = viewport.fit_dialog(UPDATE_MODAL_W, UPDATE_MODAL_H);
     let dock = &s.dock;
@@ -345,13 +367,44 @@ pub fn drawer(s: &AppState, viewport: Viewport) -> El {
         })
         .child(body);
 
-    /* ---------- 底部说明 ---------- */
+    /* ---------- 底部：自动检查开关与说明 ---------- */
+    let auto_check = s.prefs.auto_check_updates;
     let foot = col()
         .w_full()
         .px(22.0)
         .pt(12.0)
         .pb(14.0)
+        .gap(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.06))
+        .child(
+            el().key("update-auto-check")
+                .role("switch")
+                .label("自动检查更新")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap(12.0)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.set_auto_check_updates(!s.prefs.auto_check_updates)
+                })
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text("自动检查更新").font(T_SMALL).color(foreground()))
+                        .child(
+                            text("软件扫描完成后自动通过 winget 检查可用更新")
+                                .font(T_MICRO)
+                                .color(muted())
+                                .truncate(),
+                        ),
+                )
+                .child(auto_check_switch(auto_check, accent)),
+        )
         .child(
             text(
                 "更新由 winget 执行（winget upgrade），过程中可能弹出权限确认 · 完成后自动重新扫描",

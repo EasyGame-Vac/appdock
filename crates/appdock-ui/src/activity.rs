@@ -629,17 +629,6 @@ impl ActivityState {
         id
     }
 
-    pub fn has_task(&self, id: &str) -> bool {
-        self.tasks.iter().any(|task| task.id == id)
-    }
-
-    pub fn task_is_active(&self, id: &str) -> bool {
-        self.tasks
-            .iter()
-            .find(|task| task.id == id)
-            .is_some_and(ActivityTask::is_active)
-    }
-
     pub fn update_task(&mut self, id: &str, progress: Option<f32>, status_text: impl Into<String>) -> bool {
         let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) else {
             return false;

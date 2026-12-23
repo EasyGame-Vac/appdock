@@ -642,19 +642,13 @@ pub fn app_action_menu(s: &AppState) -> El {
             let app_id = app.id.clone();
             let running = s.dock.is_running(&app_id);
             let launching = s.dock.launching.as_deref() == Some(app_id.as_str());
-            let updating = s.dock.is_app_upgrading(&app_id) || s.dock.is_app_queued(&app_id);
             let uninstalling = s.dock.is_uninstalling(&app_id);
-            let updatable = s.dock.update_for_app(&app_id).is_some();
             let status = if uninstalling {
                 "卸载中"
-            } else if updating {
-                "更新中"
             } else if launching {
                 "启动中"
             } else if running {
                 "运行中"
-            } else if updatable {
-                "可更新"
             } else {
                 "已安装"
             };

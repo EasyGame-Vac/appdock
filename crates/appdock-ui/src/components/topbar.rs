@@ -3,7 +3,7 @@
 //! 顶栏高度与 `App::titlebar(Titlebar::new(TOPBAR_HEIGHT))` 保持一致：Windows 标题栏按钮由 Rune
 //! 绘制在右侧，视图通过 `ChromeInsets` 预留空间；空白区域调用 `.window_drag()` 支持拖动窗口与
 //! 双击最大化。搜索框只在软件库页面显示（页面内部其余区域不再重复放置）。
-//! 五个全局入口固定在右侧，悬停显示说明；控制台的「编辑桌面 / 添加小部件」放在固定入口左侧，中间以竖线分隔。
+//! 固定全局入口固定在右侧，悬停显示说明；控制台操作、软件库操作或当前插件页面的工具栏放在固定入口左侧，中间以竖线分隔。
 
 use rune::{
     Align, ChromeInsets, Color, Curve, Cursor, Easing, El, Icon, LoopSpec, Tx, col, el, icon,
@@ -26,8 +26,10 @@ const ROW_GAP: f32 = 10.0;
 /// 品牌区固定宽度（仅头像），页面切换菜单据此对齐到下拉按钮左侧。
 const BRAND_W: f32 = 28.0;
 const PAGE_SELECTOR_W: f32 = 154.0;
-const ACTIONS_W: f32 = 6.0 * 34.0 + 5.0 * 4.0;
-const LIBRARY_ACTIONS_W: f32 = 106.0;
+const ACTIONS_W: f32 = 5.0 * 34.0 + 4.0 * 4.0;
+const LIBRARY_SCAN_W: f32 = 106.0;
+const LIBRARY_UPDATE_W: f32 = 128.0;
+const LIBRARY_ACTIONS_W: f32 = LIBRARY_SCAN_W + 8.0 + LIBRARY_UPDATE_W;
 const ICON_SIZE: f32 = 18.0;
 const SEARCH_MAX_W: f32 = 420.0;
 const SEARCH_MIN_W: f32 = 200.0;
@@ -234,35 +236,6 @@ fn action_button(
 }
 
 fn actions(s: &AppState) -> El {
-    let updates = s.dock.updates_count();
-    let updates_label = if updates > 0 {
-        format!("更新中心，{updates} 个可用更新")
-    } else {
-        "更新中心".to_string()
-    };
-    let updates_btn = action_button(
-        "topbar-updates",
-        &icons::DOWNLOAD,
-        updates_label,
-        if updates > 0 {
-            format!("更新中心 · {updates} 个可用更新")
-        } else {
-            "更新中心".to_string()
-        },
-        s.dock.drawer_open,
-        Some(updates),
-        |s: &mut AppState, _tx: &mut Tx| {
-            s.nav_menu_open = false;
-            s.settings_open = false;
-            s.console.picker_open = false;
-            s.console.app_menu = None;
-            if s.dock.drawer_open {
-                s.dock.close_drawer();
-            } else {
-                s.dock.open_drawer();
-            }
-        },
-    );
     let plugins_btn = action_button(
         "topbar-plugins",
         &icons::PUZZLE,
@@ -367,7 +340,6 @@ fn actions(s: &AppState) -> El {
         .key("topbar-global-actions")
         .gap(4.0)
         .items_center()
-        .child(updates_btn)
         .child(plugins_btn)
         .child(activity_btn)
         .child(big_picture_btn)
@@ -412,7 +384,7 @@ fn console_actions() -> El {
 fn library_actions(s: &AppState) -> El {
     let accent = crate::theme::accent();
     let scanning = s.dock.scanning;
-    el()
+    let scan_btn = el()
         .key("topbar-scan-apps")
         .role("button")
         .label(if scanning { "扫描中" } else { "扫描软件" })
@@ -426,7 +398,7 @@ fn library_actions(s: &AppState) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .h(34.0)
-        .w(LIBRARY_ACTIONS_W)
+        .w(LIBRARY_SCAN_W)
         .radius(9.0)
         .gap(6.0)
         .center()
@@ -469,7 +441,84 @@ fn library_actions(s: &AppState) -> El {
                 } else {
                     Color::WHITE
                 }),
+        );
+
+    let updates = s.dock.updates_count();
+    let update_open = s.dock.drawer_open;
+    let mut update_btn = el()
+        .key("topbar-updates")
+        .role("button")
+        .label(if updates > 0 {
+            format!("更新中心，{updates} 个可用更新")
+        } else {
+            "更新中心".to_string()
+        })
+        .help(if updates > 0 {
+            format!("更新中心 · {updates} 个可用更新")
+        } else {
+            "更新中心".to_string()
+        })
+        .help_delay(0.35)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(34.0)
+        .w(LIBRARY_UPDATE_W)
+        .radius(9.0)
+        .gap(6.0)
+        .center()
+        .fill(if update_open {
+            accent.alpha(0.10)
+        } else {
+            overlay(0.05)
+        })
+        .border(
+            1.0,
+            if update_open {
+                accent.alpha(0.30)
+            } else {
+                overlay(0.09)
+            },
         )
+        .hover_fill(if update_open {
+            accent.alpha(0.14)
+        } else {
+            overlay(0.09)
+        })
+        .press_scale(0.97)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            if s.dock.drawer_open {
+                s.dock.close_drawer();
+            } else {
+                s.open_update_center();
+            }
+        })
+        .child(icon(&icons::DOWNLOAD, 14.0).color(accent_ink(accent)))
+        .child(text("更新中心").font(T_BTN).color(foreground()));
+    if updates > 0 {
+        let label = if updates > 99 {
+            "99+".to_string()
+        } else {
+            updates.to_string()
+        };
+        update_btn = update_btn.child(
+            el().h(18.0)
+                .min_w(18.0)
+                .px(5.0)
+                .radius(9.0)
+                .fill(accent)
+                .center()
+                .child(text(label).font(T_BADGE).color(Color::WHITE)),
+        );
+    }
+
+    row()
+        .key("topbar-library-actions")
+        .no_window_drag()
+        .gap(8.0)
+        .items_center()
+        .child(scan_btn)
+        .child(update_btn)
 }
 
 fn action_divider() -> El {
@@ -495,7 +544,7 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
         bar = bar.window_drag();
     }
     bar = bar.child(brand()).child(page_selector(s));
-    if s.page == crate::Page::Library {
+    if s.is_library_page() {
         // 窗口变窄时优先压缩搜索框，避免顶栏功能入口挤到窗口按钮下面。
         let fixed = TOPBAR_PAD * 2.0
             + insets.leading
@@ -509,18 +558,14 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
         let search_w = (window_width - fixed).clamp(SEARCH_MIN_W, SEARCH_MAX_W);
         bar = bar.child(search_box(s, search_w));
     }
-    // 固定全局入口靠右；控制台专属操作、软件库扫描或当前插件页面的工具栏位于固定入口左侧，中间用竖线分隔。
+    // 固定全局入口靠右；控制台专属操作、软件库操作或外部插件页面工具栏位于固定入口左侧，中间用竖线分隔。
     bar = bar.child(spacer());
     let dynamic_actions = if s.page == crate::Page::Console && !s.console.edit_mode {
         Some(console_actions())
-    } else if s.page == crate::Page::Library {
+    } else if s.is_library_page() {
         Some(library_actions(s))
-    } else if s.page == crate::Page::Plugin {
-        s.active_plugin_page
-            .as_ref()
-            .and_then(|(plugin_id, page_id)| {
-                crate::components::plugin_page::page_topbar(s, plugin_id, page_id)
-            })
+    } else if let Some((plugin_id, page_id)) = s.active_external_plugin_page() {
+        crate::components::plugin_page::page_topbar(s, plugin_id, page_id)
     } else {
         None
     };
@@ -624,22 +669,6 @@ pub fn nav_menu(s: &AppState) -> El {
             },
         ));
     }
-    list = list
-        .child(el().w_full().h(1.0).my(4.0).fill(overlay(0.08)))
-        .child(nav_menu_item(
-            "nav-menu-settings".into(),
-            &icons::GEAR,
-            "设置".into(),
-            Some("外观、更新与插件".into()),
-            s.settings_open,
-            |s: &mut AppState, _tx: &mut Tx| {
-                s.nav_menu_open = false;
-                s.console.picker_open = false;
-                s.dock.close_drawer();
-                s.settings_open = true;
-            },
-        ));
-
     col()
         .key("nav-menu")
         .role("dialog")
