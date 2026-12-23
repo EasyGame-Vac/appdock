@@ -2,11 +2,10 @@
 //! 坐标系以「容器右边缘 / 顶部」为锚点，因此在卡片、Hero 和缩略图上都能自然裁切。
 
 use appdock_core::{AppItem, Pattern};
-use rune::tok::TextStyle;
-use rune::{Color, El, SurfaceFit, el, icon, text};
+use rune::{Color, El, SurfaceFit, el, icon};
 
 use crate::icons::{self};
-use crate::theme::{self, a, hex, white};
+use crate::theme::{self, hex, white};
 
 fn at_box(content: El, cx: f32, cy: f32, w: f32, h: f32) -> El {
     content
@@ -711,17 +710,6 @@ pub fn cover_layers(s: &crate::AppState, app: &AppItem, height: f32, detail: boo
         ];
     }
     Vec::new()
-}
-
-/// 顶部 Hero 的水印文字（只在没有真实图标/官方宽图时作为兜底装饰）。
-
-pub fn hero_watermark(app: &AppItem, height: f32) -> El {
-    let s = height / 140.0;
-    el().pin(None, Some(34.0), Some(44.0), None).child(
-        text(app.watermark.clone())
-            .font(TextStyle::new(30.0 * s, 800.0).tracking(2.0))
-            .color(a(app.art.line, 0.15)),
-    )
 }
 
 /// 应用图标：有真实图标时直接绘制图标本身（不追加圆角裁切、底色或阴影）；

@@ -58,14 +58,6 @@ impl AppSource {
             AppSource::StoreApp => "Store 应用",
         }
     }
-
-    pub fn eyebrow(self) -> &'static str {
-        match self {
-            AppSource::Registry => "REGISTRY",
-            AppSource::StartMenu => "START MENU",
-            AppSource::StoreApp => "STORE APP",
-        }
-    }
 }
 
 /// 真实启动入口：普通可执行文件（带快捷方式参数）或 `shell:AppsFolder` 应用。

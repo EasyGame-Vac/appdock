@@ -1657,13 +1657,6 @@ impl ConsoleState {
         Some(id)
     }
 
-    pub fn pinned_active_count(&self, present: impl Fn(&str) -> bool) -> usize {
-        self.pinned_apps
-            .iter()
-            .filter(|id| present(id))
-            .count()
-    }
-
     pub fn add_widget(&mut self, kind: WidgetKind) -> u64 {
         self.freeze_slots();
         let id = self.alloc_id();
@@ -1802,10 +1795,6 @@ impl ConsoleState {
         true
     }
 
-    pub fn ensure_app_on_desktop(&mut self, app_id: &str) {
-        let _ = self.restore_app(app_id);
-    }
-
     /// 与 Dock 扫描结果同步：只移除已经卸载、不再存在的 App，不会自动添加新软件。
     /// 桌面 AppIcon 由用户从软件库详情或「添加小部件 → 添加应用」手动添加。
     pub fn sync_apps(&mut self, present: &[String]) -> bool {
@@ -1854,14 +1843,6 @@ impl ConsoleState {
             changed = true;
         }
         changed
-    }
-
-    /// 软件被卸载后，从桌面与文件夹中彻底移除。
-    pub fn remove_app_everywhere(&mut self, app_id: &str) {
-        let _ = self.hide_app(app_id);
-        if self.app_menu.as_ref().is_some_and(|m| matches!(&m.target, DeskMenuTarget::App { app_id: id } if id == app_id)) {
-            self.app_menu = None;
-        }
     }
 
     pub fn merge_apps_to_folder(&mut self, target_id: u64, dragged_id: u64) -> Option<u64> {

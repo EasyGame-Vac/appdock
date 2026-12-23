@@ -317,16 +317,6 @@ pub struct RepoDiscovery {
     pub errors: Vec<String>,
 }
 
-impl RepoDiscovery {
-    pub fn into_single(self) -> Option<DiscoveredPlugin> {
-        if self.errors.is_empty() && self.plugins.len() == 1 {
-            self.plugins.into_iter().next()
-        } else {
-            None
-        }
-    }
-}
-
 fn parse_index_tags(item: &Value, pos: usize) -> Result<Vec<String>, String> {
     let Some(raw) = item.get("tags") else {
         return Ok(Vec::new());
@@ -624,11 +614,6 @@ pub fn fetch_index_raw() -> Result<String, String> {
     fetch_text(&url, Duration::from_secs(20))
 }
 
-pub fn fetch_index() -> Result<Vec<IndexEntry>, String> {
-    let text = fetch_index_raw()?;
-    parse_index(&text)
-}
-
 /// 从 GitHub 仓库读取并校验 plugin.json。
 pub fn fetch_github_manifest(source: &GitHubSource) -> Result<PluginManifest, String> {
     let url = source.raw_url("plugin.json");
@@ -827,11 +812,6 @@ pub fn parse_plugin_search(text: &str) -> Result<GitHubPluginSearch, String> {
         incomplete_results,
         repos,
     })
-}
-
-pub fn fetch_plugin_search(page: u32, per_page: u32) -> Result<GitHubPluginSearch, String> {
-    let text = fetch_plugin_search_raw(page, per_page)?;
-    parse_plugin_search(&text)
 }
 
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {

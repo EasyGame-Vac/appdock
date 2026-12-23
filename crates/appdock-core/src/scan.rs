@@ -19,11 +19,6 @@ pub fn scan_installed() -> Result<Vec<AppItem>, String> {
     }
 }
 
-#[cfg(not(windows))]
-pub fn scan_installed_blocking() -> Result<Vec<AppItem>, String> {
-    scan_installed()
-}
-
 #[cfg(windows)]
 mod imp {
     use super::*;

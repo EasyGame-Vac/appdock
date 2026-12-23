@@ -525,10 +525,6 @@ fn panel_muted_bg_raw() -> Color {
     }
 }
 
-pub fn panel_muted_bg_solid() -> Color {
-    panel_muted_bg_raw()
-}
-
 pub fn panel_muted_bg() -> Color {
     ui_surface(panel_muted_bg_raw(), 1.0)
 }
@@ -569,10 +565,6 @@ pub fn card_bg() -> Color {
     panel_bg()
 }
 
-pub fn card_bg_solid() -> Color {
-    panel_bg_solid()
-}
-
 pub fn card_border() -> Color {
     overlay(0.10)
 }
@@ -584,10 +576,6 @@ pub fn card_shadow() -> Color {
 pub fn card_shadow_soft() -> Color {
     black(if is_dark() { 0.26 } else { 0.05 })
 }
-
-/// 兼容旧代码的默认主题别名（石墨）。
-pub const DARK: Palette = DARK_THEMES[0];
-pub const LIGHT: Palette = LIGHT_THEMES[0];
 
 /// 界面不透明度可调范围与默认值（由设置页「界面不透明度」控制）。
 pub const MIN_UI_OPACITY: f32 = 0.35;
@@ -830,12 +818,8 @@ pub fn danger_a(alpha: f32) -> Color {
 /* ---------------- 封面 / 卡片固定使用的深色系颜色 ---------------- */
 
 pub const ART_TEXT: u32 = 0xeef2f8;
-pub const ART_TEXT_2: u32 = 0xb3bdcd;
-pub const ART_MUTED: u32 = 0x8a96a8;
-pub const ART_INK: u32 = 0x06101a;
 pub const ART_WARN: u32 = 0xffb44a;
 pub const ART_WARN_SOFT: u32 = 0xffd08a;
-pub const ART_OK: u32 = 0x5be39b;
 pub const ART_OK_SOFT: u32 = 0x86efb4;
 pub const ART_DANGER: u32 = 0xff6178;
 pub const ART_DANGER_SOFT: u32 = 0xff9ba8;
@@ -915,8 +899,6 @@ pub const PRESS_IN: Curve = Curve::tween(0.06, Easing::EASE_OUT);
 /// 松手回弹曲线。
 pub const PRESS_OUT: Curve = Curve::tween(0.16, Easing::EASE_OUT);
 
-/// 默认状态切换弹簧（与 Rune 默认 token 一致）。
-pub const SPRING_SETTLE: SpringPair = motion_tok::pair::SETTLE;
 /// 小控件 / 页面切换的快速弹簧。
 pub const SPRING_SNAP: SpringPair = motion_tok::pair::SNAP;
 /// 大面板滑入（抽屉、设置、底部面板）。
@@ -935,11 +917,6 @@ pub fn modal_transition() -> Transition {
         .combined(Transition::scale(0.96))
         .combined(Transition::opacity())
         .springs(SPRING_POP)
-}
-
-/// 右侧滑入面板（更新中心 / 设置）：从右侧滑入，保持不透明，避免后面内容透出。
-pub fn side_panel_transition() -> Transition {
-    Transition::offset(34.0, 0.0).springs(SPRING_GLIDE)
 }
 
 /// 底部上滑面板（添加小部件）：从底部滑入，保持不透明。
@@ -1064,8 +1041,6 @@ pub fn mascot_peek_wake() -> Sequence {
 /* ---------------- 文字样式 ---------------- */
 
 pub const T_BRAND: TextStyle = TextStyle::new(19.0, 800.0).tracking(0.6);
-pub const T_BRAND_SUB: TextStyle = TextStyle::new(9.5, 700.0).tracking(2.4);
-pub const T_DEMO: TextStyle = TextStyle::new(9.5, 800.0).tracking(1.2);
 pub const T_NAV: TextStyle = TextStyle::new(13.0, 600.0);
 pub const T_BADGE: TextStyle = TextStyle::new(10.5, 700.0);
 pub const T_SEARCH: TextStyle = TextStyle::new(12.5, 500.0);
@@ -1073,53 +1048,37 @@ pub const T_KBD: TextStyle = TextStyle::new(10.0, 600.0);
 pub const T_BTN: TextStyle = TextStyle::new(12.5, 600.0);
 pub const T_SMALL: TextStyle = TextStyle::new(11.5, 600.0);
 pub const T_MICRO: TextStyle = TextStyle::new(10.5, 500.0);
-pub const T_AVATAR: TextStyle = TextStyle::new(14.0, 800.0);
 
 pub const T_SIDE_LABEL: TextStyle = TextStyle::new(10.5, 800.0).tracking(1.8);
 pub const T_SIDE_ITEM: TextStyle = TextStyle::new(13.5, 600.0);
 pub const T_SIDE_COUNT: TextStyle = TextStyle::new(11.0, 700.0);
-pub const T_STORAGE_LABEL: TextStyle = TextStyle::new(11.0, 700.0).tracking(0.5);
 pub const T_STORAGE_VALUE: TextStyle = TextStyle::new(15.0, 800.0);
 
-pub const T_HERO_TITLE: TextStyle = TextStyle::new(44.0, 800.0).tracking(-0.5);
-pub const T_HERO_SUB: TextStyle = TextStyle::new(10.5, 800.0).tracking(2.0);
 pub const T_VER: TextStyle = TextStyle::new(11.5, 700.0);
 pub const T_NOTE: TextStyle = TextStyle::new(11.5, 700.0);
-pub const T_HERO_DESC: TextStyle = TextStyle::new(14.0, 400.0).lh(24.5);
 pub const T_TAG: TextStyle = TextStyle::new(11.0, 600.0);
-pub const T_STAT_LABEL: TextStyle = TextStyle::new(10.0, 700.0).tracking(1.2);
-pub const T_STAT_VALUE: TextStyle = TextStyle::new(13.5, 600.0);
 pub const T_GHOST: TextStyle = TextStyle::new(12.0, 600.0);
-pub const T_CTA: TextStyle = TextStyle::new(18.0, 800.0).tracking(0.4);
-pub const T_CTA_SUB: TextStyle = TextStyle::new(11.5, 700.0);
-pub const T_LINK: TextStyle = TextStyle::new(11.5, 700.0);
 pub const T_CATEGORY_TAG: TextStyle = TextStyle::new(11.5, 600.0);
 
 pub const T_SECTION: TextStyle = TextStyle::new(20.0, 800.0).tracking(-0.2);
-pub const T_SECTION_SUB: TextStyle = TextStyle::new(12.0, 500.0);
 pub const T_CARD_NAME: TextStyle = TextStyle::new(13.5, 700.0);
-pub const T_CARD_SUB: TextStyle = TextStyle::new(10.5, 500.0);
 pub const T_HINT: TextStyle = TextStyle::new(11.5, 500.0);
 
 pub const T_DRAWER_EYEBROW: TextStyle = TextStyle::new(10.0, 800.0).tracking(2.4);
-pub const T_DRAWER_TITLE: TextStyle = TextStyle::new(24.0, 800.0).tracking(-0.2);
 pub const T_DRAWER_SUB: TextStyle = TextStyle::new(12.5, 500.0);
 pub const T_U_NAME: TextStyle = TextStyle::new(14.0, 700.0);
-pub const T_U_SIZE: TextStyle = TextStyle::new(10.5, 500.0);
 pub const T_U_VER: TextStyle = TextStyle::new(11.0, 500.0);
 pub const T_U_NOTE: TextStyle = TextStyle::new(11.5, 400.0).lh(17.5);
 pub const T_U_BTN: TextStyle = TextStyle::new(12.0, 800.0);
 pub const T_DONE_NAME: TextStyle = TextStyle::new(12.5, 700.0);
 pub const T_DONE_SUB: TextStyle = TextStyle::new(10.5, 500.0);
 pub const T_EMPTY_TITLE: TextStyle = TextStyle::new(16.0, 700.0);
-pub const T_FOOT: TextStyle = TextStyle::new(11.0, 500.0);
 
 pub const T_MODAL_TITLE: TextStyle = TextStyle::new(20.0, 800.0).tracking(-0.2);
 pub const T_MODAL_BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(22.0);
 pub const T_MODAL_NOTE: TextStyle = TextStyle::new(11.5, 500.0).lh(17.5);
 pub const T_TOAST: TextStyle = TextStyle::new(12.5, 600.0);
 pub const T_EMPTY_DESC: TextStyle = TextStyle::new(12.5, 500.0).lh(20.0);
-pub const T_WM: TextStyle = TextStyle::new(30.0, 800.0).tracking(2.0);
 
 #[cfg(test)]
 mod tests {

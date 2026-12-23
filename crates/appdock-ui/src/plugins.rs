@@ -662,12 +662,6 @@ impl PluginState {
         self.save_sources()
     }
 
-    pub fn remove_source(&mut self, plugin_id: &str) {
-        if self.sources.remove(plugin_id).is_some() {
-            let _ = self.save_sources();
-        }
-    }
-
     /// 只有位于受管插件目录（`%APPDATA%\AppDock\plugins`）内的插件才允许从这里卸载。
     pub fn can_uninstall(&self, plugin_id: &str) -> bool {
         let Some(info) = self.plugins.iter().find(|p| p.id() == Some(plugin_id)) else {

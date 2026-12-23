@@ -434,11 +434,6 @@ fn plugin_search_roots() -> Vec<PluginSearchRoot> {
     roots
 }
 
-/// 插件搜索目录：本地添加目录 + 环境变量 `APPDOCK_PLUGIN_DIRS` + 默认目录。
-pub fn plugin_search_dirs() -> Vec<PathBuf> {
-    plugin_search_roots().into_iter().map(|root| root.path).collect()
-}
-
 fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
