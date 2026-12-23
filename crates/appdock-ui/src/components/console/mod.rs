@@ -59,7 +59,11 @@ fn dock_bar(s: &AppState) -> El {
         let icon_shell = el()
             .key(format!("dock-icon-shell-{}", app.id))
             .size(52.0, 52.0)
+            .radius(13.0)
             .origin(0.5, 1.0)
+            .border(1.0, Color::TRANSPARENT)
+            .group_border(dock_accent.alpha(0.18))
+            .press_border(dock_accent.alpha(0.30))
             .group_scale(1.08)
             .group_press_scale(0.88)
             .press_brightness(0.94)
@@ -84,15 +88,10 @@ fn dock_bar(s: &AppState) -> El {
             .radius(13.0)
             .center()
             .fill(Color::TRANSPARENT)
-            .border(1.0, Color::TRANSPARENT)
             .hover_group()
             .press_group()
             .hover_motion(HOVER_IN, HOVER_OUT)
             .press_motion(PRESS_IN, PRESS_OUT)
-            .hover_fill(overlay(0.08))
-            .press_fill(overlay(0.12))
-            .hover_border(dock_accent.alpha(0.18))
-            .press_border(dock_accent.alpha(0.30))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 s.console_launch_app(&launch_id)
             })
@@ -227,6 +226,10 @@ pub fn console_view(s: &AppState) -> El {
         }
     }
     let drag_active = s.console.drag.as_ref().filter(|drag| drag.active);
+    let drop_snap_item = s
+        .console_drop_snap
+        .filter(|(_, until)| s.dock.clock <= *until)
+        .map(|(id, _)| id);
     // 拖拽可临时预览尚未落盘的新页（target_page == layout.page_count()）。
     let pages = layout
         .page_count()
@@ -248,13 +251,91 @@ pub fn console_view(s: &AppState) -> El {
         .scroll_x_wheel(true)
         .scroll_snap_type(ScrollSnapType::x_mandatory())
         .on_wheel(|s: &mut AppState, e: WheelEvent, tx: &mut Tx| {
-            // 触控板 / 高精度连续横滑交给原生 scroll_x，只把离散鼠标滚轮档位接到同一套翻页动画。
-            if e.touch || (e.precise && !e.notch) {
-                return false;
-            }
             if s.console.drag.as_ref().is_some_and(|drag| drag.active) {
                 return true;
             }
+            // 精确触控板 / 触摸双指滑动：累计手势位移，越阈值后走与圆点/滚轮相同的翻页 glide；
+            // 一次手势最多翻一页，松手、反向或空闲超过 0.28s 后重新武装。
+            if e.touch || (e.precise && !e.notch) {
+                let now = s.dock.clock;
+                let mut trigger_dir = 0isize;
+                {
+                    let st = &mut s.console_page_wheel;
+                    if now - st.last_event_at > 0.28 {
+                        st.accum_x = 0.0;
+                        st.accum_y = 0.0;
+                        st.axis = 0;
+                        st.triggered = false;
+                    }
+                    st.last_event_at = now;
+                    match e.phase {
+                        rune::GesturePhase::Began => {
+                            st.accum_x = 0.0;
+                            st.accum_y = 0.0;
+                            st.axis = 0;
+                            st.triggered = false;
+                        }
+                        rune::GesturePhase::Ended => {
+                            st.accum_x = 0.0;
+                            st.accum_y = 0.0;
+                            st.axis = 0;
+                            st.triggered = false;
+                            return true;
+                        }
+                        rune::GesturePhase::Moved => {}
+                    }
+                    if e.momentum {
+                        return true;
+                    }
+                    if st.axis == 0 {
+                        if e.dx.abs() >= e.dy.abs() && e.dx.abs() > 0.5 {
+                            st.axis = 1;
+                        } else if e.dy.abs() > 0.5 {
+                            st.axis = 2;
+                        }
+                    }
+                    let delta = if st.axis == 1 {
+                        e.dx
+                    } else if st.axis == 2 {
+                        e.dy
+                    } else {
+                        0.0
+                    };
+                    if delta != 0.0 {
+                        let acc = if st.axis == 1 {
+                            &mut st.accum_x
+                        } else {
+                            &mut st.accum_y
+                        };
+                        if *acc != 0.0 && acc.signum() != delta.signum() {
+                            *acc = 0.0;
+                        }
+                        *acc += delta;
+                    }
+                    if !st.triggered {
+                        let acc = if st.axis == 1 { st.accum_x } else { st.accum_y };
+                        if acc.abs() >= 40.0 {
+                            trigger_dir = if acc < 0.0 { 1 } else { -1 };
+                            st.triggered = true;
+                            st.accum_x = 0.0;
+                            st.accum_y = 0.0;
+                        }
+                    }
+                }
+                if trigger_dir != 0 {
+                    // 精确手势的 Moved 默认会瞬移提交；显式要求动画提交，翻页 glide 才会逐帧生效。
+                    tx.animated();
+                    let pages = s.console.page_count().max(1);
+                    let current = s.console.page.min(pages - 1) as isize;
+                    let target = (current + trigger_dir).clamp(0, pages as isize - 1) as usize;
+                    if target != s.console.page {
+                        s.console_go_page(target, tx);
+                    }
+                }
+                return true;
+            }
+            // 离散鼠标滚轮：一档翻一页，走同一套翻页 glide。
+            s.console_page_wheel = Default::default();
             let dir = if e.dy < -0.01 || (e.dy.abs() <= 0.01 && e.dx < -0.01) {
                 1isize
             } else if e.dy > 0.01 || (e.dy.abs() <= 0.01 && e.dx > 0.01) {
@@ -315,8 +396,12 @@ pub fn console_view(s: &AppState) -> El {
                     Curve::tween(0.18, Easing::EASE_OUT),
                     Curve::tween(0.13, Easing::EASE_IN),
                 )
-                // 拖拽落点由 ghost 跟手 + 蓝色目标框预览；松手直接落到目标槽位，避免从旧槽位滑行。
-                .frame_motion(Anim::INSTANT);
+                // 刚拖拽落位的项瞬时落位；其他布局变化（切网格档位 / 窗口变化等）保留 0.20s 平滑帧动画。
+                .frame_motion(if resizing.is_some() || drop_snap_item == Some(placed.item_id) {
+                    Anim::INSTANT
+                } else {
+                    Anim::from(Curve::tween(0.20, Easing::EASE_OUT))
+                });
             if editing && !is_resizing_item {
                 item_el = item_el
                     .scale(0.985)

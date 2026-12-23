@@ -692,6 +692,10 @@ pub struct AppState {
     /// 从控制台打开的软件详情弹窗（覆盖在控制台上，不切换到软件库）。
     pub detail_modal: Option<String>,
     pub console: ConsoleState,
+    /// 刚拖拽落位的桌面项 `(item_id, 截止时间)`：该帧瞬时落位，避免从旧槽位滑行，过期恢复布局动画。
+    pub(crate) console_drop_snap: Option<(u64, f64)>,
+    /// 分页精确触控板 / 触摸手势累计状态（避免与鼠标滚轮 notch 逻辑互相干扰）。
+    pub(crate) console_page_wheel: ConsolePageWheelState,
     /// 系统媒体控制（SMTC）桥接状态：最新快照、封面纹理与后台轮询句柄（懒启动）。
     pub media_session: MediaSessionState,
     /// 是否已用 Dock 的扫描结果初始化过控制台 AppIcon（避免扫描前误删配置里的软件）。
@@ -742,6 +746,17 @@ pub struct AppState {
     wallpaper: RefCell<Option<Option<Pixels>>>,
 }
 
+/// 精确触控板 / 触摸分页手势累计状态：一次手势最多翻一页，结束后 / 空闲后重新武装。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ConsolePageWheelState {
+    pub(crate) accum_x: f32,
+    pub(crate) accum_y: f32,
+    /// 0 未定轴，1 横向，2 纵向。
+    pub(crate) axis: i8,
+    pub(crate) triggered: bool,
+    pub(crate) last_event_at: f64,
+}
+
 impl Default for AppState {
     fn default() -> Self {
         let prefs = Preferences::load();
@@ -766,6 +781,8 @@ impl Default for AppState {
             detail_app: None,
             detail_modal: None,
             console: ConsoleState::load(),
+            console_drop_snap: None,
+            console_page_wheel: ConsolePageWheelState::default(),
             media_session: MediaSessionState::default(),
             console_apps_seeded: false,
             devctl: DevctlState::new(),
@@ -2748,6 +2765,9 @@ impl AppState {
             }
         }
         if changed {
+            if drag.snap_slot.is_some() && self.console.item(drag.item_id).is_some() {
+                self.console_drop_snap = Some((drag.item_id, self.dock.clock + 0.12));
+            }
             self.console.clamp_page();
             if let Some(page) = landed_page {
                 let page = page.min(self.console.page_count().saturating_sub(1));
