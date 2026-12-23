@@ -162,13 +162,32 @@ fn now_secs() -> f64 {
 
 fn looks_like_local_path(input: &str) -> bool {
     let trimmed = input.trim();
+    let bytes = trimmed.as_bytes();
+    let has_drive_prefix = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
     trimmed.starts_with("file://")
         || trimmed.starts_with('.')
         || trimmed.starts_with('/')
         || trimmed.starts_with('\\')
         || trimmed.starts_with("~/")
         || trimmed.contains(":\\")
-        || trimmed.contains(":/")
+        || has_drive_prefix
+}
+
+fn should_scan_local_source(input: &str) -> bool {
+    let trimmed = input.trim().trim_matches('"');
+    if trimmed.starts_with("file://") {
+        return true;
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("github.com/")
+    {
+        return false;
+    }
+    local_source_path(trimmed).exists() || looks_like_local_path(trimmed)
 }
 
 fn local_source_path(input: &str) -> PathBuf {
@@ -386,10 +405,7 @@ impl PluginMarketState {
         }
         self.add_input_error = None;
         let local_path = local_source_path(&cleaned);
-        let treat_local = cleaned.starts_with("file://")
-            || local_path.exists()
-            || looks_like_local_path(&cleaned);
-        if treat_local {
+        if should_scan_local_source(&cleaned) {
             match appdock_core::plugins::scan_local_plugin_dir(&local_path) {
                 Ok((_root, entries)) => {
                     let entries = entries
@@ -1242,6 +1258,25 @@ mod tests {
         assert_eq!(state.tab, MarketTab::Local);
         state.switch_tab(MarketTab::Installed);
         assert_eq!(state.tab, MarketTab::Installed);
+    }
+
+    #[test]
+    fn distinguishes_local_paths_from_github_urls() {
+        assert!(!should_scan_local_source(
+            "https://github.com/EasyGame-Vac/appdock-plugins"
+        ));
+        assert!(!should_scan_local_source(
+            "http://github.com/EasyGame-Vac/appdock-plugins"
+        ));
+        assert!(!should_scan_local_source(
+            "github.com/EasyGame-Vac/appdock-plugins"
+        ));
+        assert!(!should_scan_local_source("EasyGame-Vac/appdock-plugins"));
+        assert!(should_scan_local_source("file:///D:/Self/appdock-plugins"));
+        assert!(looks_like_local_path(r"D:\Self\appdock-plugins"));
+        assert!(looks_like_local_path("D:/Self/appdock-plugins"));
+        assert!(looks_like_local_path("./plugins"));
+        assert!(looks_like_local_path(r"\\server\share\plugins"));
     }
 
     #[test]
