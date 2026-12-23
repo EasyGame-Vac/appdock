@@ -1,7 +1,8 @@
 //! 活动中心居中弹窗：消息中心（未读提示、动作）与后台任务（进度、日志、取消）。
 
+use crate::i18n::text;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
 
 use crate::activity::{self, ActivityLevel, ActivityMessage, ActivityTab, ActivityTask, TaskStatus};
 use crate::components::common::accent_ink;
@@ -235,8 +236,7 @@ fn message_card(message: &ActivityMessage, now: f64) -> El {
             text(message.body.clone())
                 .font(TextStyle::new(12.0, 400.0).lh(18.0))
                 .color(text2())
-                .wrap()
-                .max_lines(6),
+                .wrap(),
         );
     }
     card = card.child(
@@ -258,8 +258,41 @@ fn message_card(message: &ActivityMessage, now: f64) -> El {
                     .color(muted()),
             ),
     );
-    if !message.actions.is_empty() {
+    if !message.actions.is_empty() || !message.body.trim().is_empty() {
         let mut actions = row().w_full().gap(6.0).items_center();
+        if !message.body.trim().is_empty() {
+            let body = message.body.clone();
+            let copy_id = message.id.clone();
+            actions = actions.child(small_action(
+                format!("activity-message-copy-{}", message.id),
+                "复制详情",
+                false,
+                false,
+                move |s: &mut AppState, _tx: &mut Tx| {
+                    s.activity.mark_message_read(&copy_id);
+                    match crate::copy_text_to_clipboard(&body) {
+                        Ok(()) => {
+                            let _ = s.notify(crate::notifications::Notice::success(
+                                crate::activity::ActivitySource::host("活动中心"),
+                                "已复制详情",
+                                "已复制详情",
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = s.notify(
+                                crate::notifications::Notice::error(
+                                    crate::activity::ActivitySource::host("活动中心"),
+                                    "复制详情失败",
+                                    "复制详情失败，详情见活动中心",
+                                    e,
+                                )
+                                .key("activity-copy-error"),
+                            );
+                        }
+                    }
+                },
+            ));
+        }
         for (index, action) in message.actions.iter().enumerate() {
             let label = truncate(&action.label, 18);
             let action_kind = action.action.clone();
@@ -503,7 +536,7 @@ pub fn activity_panel(s: &AppState, viewport: Viewport) -> El {
     let unread = s.activity.unread_count();
     let active_tasks = s.activity.active_task_count();
     let subtitle = if unread == 0 && active_tasks == 0 {
-        "消息提示与后台任务会集中显示在这里".to_string()
+        String::new()
     } else {
         format!("{unread} 条未读消息 · {active_tasks} 个任务运行中")
     };
@@ -648,15 +681,7 @@ pub fn activity_panel(s: &AppState, viewport: Viewport) -> El {
                             .center()
                             .child(icon(&icons::BELL, 22.0).color(accent_ink(accent))),
                     )
-                    .child(text("暂无消息").font(T_EMPTY_TITLE).color(foreground()))
-                    .child(
-                        text("软件扫描、更新、插件任务等重要提示会出现在这里")
-                            .font(T_EMPTY_DESC)
-                            .color(muted())
-                            .align(rune::Align::Center)
-                            .wrap()
-                            .max_w(280.0),
-                    ),
+                    .child(text("暂无消息").font(T_EMPTY_TITLE).color(foreground())),
             );
         } else {
             for message in &s.activity.messages {
@@ -693,15 +718,7 @@ pub fn activity_panel(s: &AppState, viewport: Viewport) -> El {
                             .center()
                             .child(icon(&icons::ACTIVITY, 22.0).color(accent_ink(accent))),
                     )
-                    .child(text("暂无任务").font(T_EMPTY_TITLE).color(foreground()))
-                    .child(
-                        text("插件或内置功能执行较长的操作时，进度和结果会显示在这里")
-                            .font(T_EMPTY_DESC)
-                            .color(muted())
-                            .align(rune::Align::Center)
-                            .wrap()
-                            .max_w(280.0),
-                    ),
+                    .child(text("暂无任务").font(T_EMPTY_TITLE).color(foreground())),
             );
         } else {
             let active: Vec<&ActivityTask> =

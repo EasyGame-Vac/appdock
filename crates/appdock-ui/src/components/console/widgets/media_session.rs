@@ -1,8 +1,9 @@
 //! 「系统媒体」组件：通过 Windows SMTC 桥接显示 QQ 音乐 / 汽水音乐等客户端的
 //! 当前曲目、歌手、播放状态、封面与进度，并提供播放 / 暂停 / 上一首 / 下一首控制。
 
+use crate::i18n::text;
 use appdock_media::MediaPlaybackState;
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer};
 
 use crate::AppState;
 use crate::icons;
@@ -145,12 +146,11 @@ pub fn render(s: &AppState, item_id: u64, _card_height: f32) -> El {
 
     if !snap.has_session || !snap.initialized {
         let hint = if !snap.initialized && snap.supported && snap.error.is_none() {
-            "正在读取 Windows 系统媒体会话…".to_string()
+            crate::i18n::tr("正在读取 Windows 系统媒体会话…")
         } else if !snap.supported {
-            "目前仅在 Windows 上通过系统媒体控制（SMTC）桥接第三方音乐客户端。".to_string()
+            crate::i18n::tr("当前平台不支持系统媒体控制桥接")
         } else {
-            "在 QQ 音乐 / 汽水音乐等客户端开始播放后，会自动显示曲目、封面与进度，并支持播放 / 暂停 / 切歌。"
-                .to_string()
+            crate::i18n::tr("未检测到正在播放的媒体会话")
         };
         let hint_color = if snap.error.is_some() {
             danger_soft()

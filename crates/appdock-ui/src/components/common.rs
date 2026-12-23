@@ -1,7 +1,8 @@
 //! 组件共用的小工具与设计系统级小组件。
 
+use crate::i18n::text;
 use appdock_core::AppItem;
-use rune::{Color, El, el, text};
+use rune::{Color, El, el};
 
 use crate::AppState;
 use crate::theme::*;

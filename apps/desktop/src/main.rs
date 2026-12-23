@@ -603,9 +603,9 @@ fn scene_toast(s: &mut AppState) {
 
 fn tray_menu() -> Vec<TrayItem> {
     vec![
-        TrayItem::action("toggle-window", "显示/隐藏窗口"),
+        TrayItem::action("toggle-window", appdock_i18n::tr("显示/隐藏窗口")),
         TrayItem::Separator,
-        TrayItem::action("quit", format!("退出 {}", app_update::APP_NAME)),
+        TrayItem::action("quit", appdock_i18n::tr("退出 AppDock")),
     ]
 }
 
@@ -632,9 +632,8 @@ fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
         }
     };
     let spec = TraySpec::new(app_update::APP_ID, app_update::APP_NAME, icon)
-        .tooltip(format!(
-            "{} — 左键显示/隐藏窗口，右键打开菜单",
-            app_update::APP_NAME
+        .tooltip(appdock_i18n::tr(
+            "AppDock — 左键显示/隐藏窗口，右键打开菜单",
         ))
         .menu(tray_menu());
     match Tray::new(spec, move |event| match event {
@@ -661,6 +660,7 @@ fn main() {
     }
     windows_update_hooks();
     rune::handoff::Handoff::new().init();
+    appdock_ui::init_i18n();
 
     let headless = rune::is_headless();
     rune::set_app_id(app_update::APP_ID);
@@ -716,7 +716,7 @@ fn main() {
         on_key: Some(on_key),
         setup: Some(setup),
         ..AppSpec::new(
-            "AppDock — 软件站台",
+            appdock_i18n::tr("AppDock — 软件站台"),
             (1440.0, 900.0),
             AppState::default,
             appdock_ui::view,

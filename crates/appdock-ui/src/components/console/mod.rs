@@ -6,16 +6,14 @@
 //!   右上角「完成」、单击空白或 Esc 退出。
 //! - 底部 Dock 只显示用户手动固定的软件（最多 4 个）；没有固定项时不占位。
 
+use crate::i18n::text;
 mod items;
 mod overlays;
 mod picker;
 pub mod widgets;
 
 use rune::tok::TextStyle;
-use rune::{
-    Anim, Color, Cursor, Curve, Easing, El, ScrollSnapAlign, ScrollSnapStop, ScrollSnapType,
-    Transition, Tx, WheelEvent, col, el, icon, row, text,
-};
+use rune::{Anim, Color, Cursor, Curve, Easing, El, ScrollSnapAlign, ScrollSnapStop, ScrollSnapType, Transition, Tx, WheelEvent, col, el, icon, row};
 
 use crate::AppState;
 use crate::icons;

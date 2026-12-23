@@ -1,8 +1,9 @@
 //! AI 高影响动作的 AppDock 原生确认弹窗（来自 OpenCode 的请求）。
 //! 外部 OpenCode 的自动授权不能绕过这里；只有用户点击「确认执行」后才真正执行。
 
+use crate::i18n::text;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::ai::AiPlan;

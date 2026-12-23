@@ -3,10 +3,11 @@
 
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, Drag, El, Phase, ScrollSpec, Transition, Tx, col, el, icon, row, text,
+    Align, Color, Cursor, Drag, El, Phase, ScrollSpec, Transition, Tx, col, el, icon, row,
 };
 
 use crate::AppState;
+use crate::i18n::text;
 use crate::components::common::accent_ink;
 use crate::console::{DeskItem, DeskItemKind, DeskMenuTarget};
 use crate::icons;
@@ -189,8 +190,7 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
         }
         grid = grid.child(line);
     }
-    let hint_text =
-        "点击应用直接启动 · 按住应用拖到桌面网格可移出文件夹 · 桌面右键 App 可查看详情 / 从桌面移除";
+
     let direct_on = s.console.folder_direct_icons;
     let mut direct_track = el()
         .w(40.0)
@@ -247,18 +247,10 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
                 .child(
                     text("直接操作预览图标")
                         .font(TextStyle::new(12.5, 650.0))
                         .color(foreground()),
-                )
-                .child(
-                    text("开启后，桌面文件夹卡片里的图标可直接点击启动、拖出到桌面；关闭后点击文件夹打开本面板")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap()
-                        .max_lines(2),
                 ),
         )
         .child(direct_track);
@@ -303,21 +295,7 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
                 .child(header),
         )
         .child(direct_row)
-        .child(body_scroll)
-        .child(
-            row()
-                .w_full()
-                .px(20.0)
-                .pb(16.0)
-                .child(
-                    text(hint_text)
-                        .font(T_MICRO)
-                        .color(muted())
-                        .align(Align::Center)
-                        .wrap()
-                        .w_full(),
-                ),
-        );
+        .child(body_scroll);
     el().key("folder-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
@@ -405,7 +383,7 @@ pub fn rename_dialog(s: &AppState, viewport: Viewport) -> El {
     let input = rune::text_input(&s.console.rename_input, TextStyle::new(13.5, 500.0))
         .key("folder-rename-input")
         .label("文件夹名称")
-        .placeholder("输入文件夹名称（最多 24 个字符）", muted())
+        .placeholder(crate::i18n::tr("输入文件夹名称（最多 24 个字符）"), muted())
         .color(foreground())
         .h(40.0)
         .w_full()
@@ -535,7 +513,6 @@ fn menu_row(
     ic: &'static rune::Icon,
     color: Color,
     title: String,
-    sub: String,
     enabled: bool,
     danger: bool,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -547,23 +524,22 @@ fn menu_row(
     } else {
         foreground()
     };
-    let sub_fg = if enabled { muted() } else { muted() };
     let base = row()
         .key(key)
         .role(if enabled { "button" } else { "row" })
-        .label(format!("{title}，{sub}"))
+        .label(title.clone())
         .focusable(enabled)
         .press_on_return()
         .cursor(if enabled { Cursor::Pointer } else { Cursor::Default })
         .w_full()
-        .h(46.0)
+        .h(38.0)
         .gap(10.0)
         .padding(5.0)
         .radius(10.0)
         .items_center()
         .child(
-            el().size(32.0, 32.0)
-                .radius(9.0)
+            el().size(28.0, 28.0)
+                .radius(8.0)
                 .fill(if danger {
                     danger_a(if enabled { 0.12 } else { 0.05 })
                 } else {
@@ -571,7 +547,7 @@ fn menu_row(
                 })
                 .center()
                 .child(
-                    icon(ic, 15.0).color(if !enabled {
+                    icon(ic, 14.0).color(if !enabled {
                         muted()
                     } else if danger {
                         crate::theme::danger()
@@ -580,11 +556,7 @@ fn menu_row(
                     }),
                 ),
         )
-        .child(
-            col().grow(1.0).min_w(0.0).gap(0.5)
-                .child(text(title).font(T_CARD_NAME).color(fg).truncate())
-                .child(text(sub).font(T_MICRO).color(sub_fg).truncate()),
-        );
+        .child(text(title).font(T_CARD_NAME).color(fg).grow(1.0).min_w(0.0).truncate());
     if enabled {
         base.hover_fill(if danger {
             danger_a(0.10)
@@ -666,7 +638,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                 &icons::INFO,
                 hex(0x0ea5e9),
                 "查看详情".into(),
-                "打开完整软件详情弹窗".into(),
                 true,
                 false,
                 move |s, _tx| {
@@ -681,7 +652,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::STOP,
                     hex(0xef4444),
                     "结束运行".into(),
-                    "结束当前运行中的软件".into(),
                     true,
                     false,
                     move |s, _tx| {
@@ -692,17 +662,15 @@ pub fn app_action_menu(s: &AppState) -> El {
             }
             let has_dir = !app.install_dir.trim().is_empty();
             let dir_id = app_id.clone();
-            let dir_sub = if has_dir {
-                app.install_dir.clone()
-            } else {
-                "未记录安装目录".into()
-            };
             rows.push(menu_row(
                 "app-menu-dir".into(),
                 &icons::FOLDER,
                 hex(0x10b981),
-                "打开安装目录".into(),
-                dir_sub,
+                if has_dir {
+                    "打开安装目录".to_string()
+                } else {
+                    "未记录安装目录".to_string()
+                },
                 has_dir,
                 false,
                 move |s, _tx| {
@@ -715,22 +683,16 @@ pub fn app_action_menu(s: &AppState) -> El {
             let pin_id = app_id.clone();
             let pin_title = if pinned {
                 "从 Dock 取消固定".to_string()
+            } else if dock_full {
+                "固定到 Dock（已满）".to_string()
             } else {
                 "固定到 Dock".to_string()
-            };
-            let pin_sub = if dock_full {
-                "Dock 已满（最多 4 个）".to_string()
-            } else if pinned {
-                "从控制台底部 Dock 移除".to_string()
-            } else {
-                "显示在控制台底部 Dock".to_string()
             };
             rows.push(menu_row(
                 "app-menu-pin".into(),
                 &icons::PIN,
                 accent_color(),
                 pin_title,
-                pin_sub,
                 pinned || !dock_full,
                 false,
                 move |s, _tx| {
@@ -746,7 +708,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::TRASH,
                     crate::theme::danger(),
                     "从桌面移除".into(),
-                    "仅移出桌面，可在添加面板重新添加".into(),
                     true,
                     true,
                     move |s, _tx| {
@@ -787,7 +748,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::FOLDER,
                     hex(0x10b981),
                     "打开文件夹".into(),
-                    "查看并启动文件夹内的应用".into(),
                     true,
                     false,
                     move |s, _tx| {
@@ -800,7 +760,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::NOTE,
                     hex(0xf59e0b),
                     "重命名".into(),
-                    "修改文件夹名称".into(),
                     true,
                     false,
                     move |s, _tx| {
@@ -814,7 +773,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::TRASH,
                     crate::theme::danger(),
                     "解散文件夹".into(),
-                    "把成员还原为桌面 App（可撤销）".into(),
                     true,
                     true,
                     move |s, _tx| {
@@ -857,7 +815,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::DESIGN,
                     hex(0x0ea5e9),
                     "编辑布局".into(),
-                    "进入编辑态调整位置与大小".into(),
                     true,
                     false,
                     move |s, _tx| {
@@ -872,7 +829,6 @@ pub fn app_action_menu(s: &AppState) -> El {
                     &icons::TRASH,
                     crate::theme::danger(),
                     "移除小组件".into(),
-                    "从桌面上移除（可撤销）".into(),
                     true,
                     true,
                     move |s, _tx| {
@@ -943,37 +899,32 @@ fn function_menu_row(
     ic: &'static rune::Icon,
     color: Color,
     title: &'static str,
-    sub: &'static str,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     row().key(key)
         .role("button")
-        .label(format!("{title}，{sub}"))
+        .label(title)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(52.0)
-        .gap(11.0)
-        .padding(6.0)
-        .radius(11.0)
+        .h(40.0)
+        .gap(10.0)
+        .padding(5.0)
+        .radius(10.0)
         .items_center()
         .hover_fill(overlay(0.06))
         .press_scale(0.985)
         .on_press(action)
         .child(
-            el().size(36.0, 36.0)
-                .radius(10.0)
+            el().size(30.0, 30.0)
+                .radius(8.0)
                 .fill(color.alpha(0.12))
                 .border(1.0, color.alpha(0.16))
                 .center()
-                .child(icon(ic, 17.0).color(accent_ink(color))),
+                .child(icon(ic, 15.0).color(accent_ink(color))),
         )
-        .child(
-            col().grow(1.0).min_w(0.0).gap(1.0)
-                .child(text(title).font(TextStyle::new(13.5, 650.0)).color(foreground()).truncate())
-                .child(text(sub).font(T_MICRO).color(muted()).truncate()),
-        )
+        .child(text(title).font(TextStyle::new(13.5, 650.0)).color(foreground()).grow(1.0).min_w(0.0).truncate())
 }
 
 pub fn desktop_context_menu(s: &AppState) -> El {
@@ -1018,7 +969,6 @@ pub fn desktop_context_menu(s: &AppState) -> El {
             &icons::GRID,
             hex(0x0ea5e9),
             "整理桌面",
-            "进入编辑态调整布局",
             |s, _tx| {
                 s.console_close_desktop_menu();
                 s.console_edit_enter();
@@ -1029,7 +979,6 @@ pub fn desktop_context_menu(s: &AppState) -> El {
             &icons::PLUS,
             hex(0xfb7185),
             "添加软件…",
-            "打开添加面板的应用页",
             |s, tx| {
                 s.console_close_desktop_menu();
                 s.console_open_picker_apps(tx);
@@ -1040,7 +989,6 @@ pub fn desktop_context_menu(s: &AppState) -> El {
             &icons::SPARKLE,
             hex(0xf59e0b),
             "添加小组件…",
-            "打开添加面板的小组件页",
             |s, _tx| {
                 s.console_close_desktop_menu();
                 s.console_open_picker();
@@ -1051,7 +999,6 @@ pub fn desktop_context_menu(s: &AppState) -> El {
             &icons::DESIGN,
             hex(0xa855f7),
             "更换背景…",
-            "壁纸与遮罩设置",
             |s, _tx| {
                 s.console_close_desktop_menu();
                 s.console_open_background();
@@ -1075,7 +1022,6 @@ fn option_row(
     title: &'static str,
     active: bool,
     enabled: bool,
-    note: &'static str,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let accent = accent_color();
@@ -1086,11 +1032,11 @@ fn option_row(
         .press_on_return()
         .cursor(if enabled { Cursor::Pointer } else { Cursor::Default })
         .w_full()
-        .h(46.0)
+        .h(38.0)
         .px(12.0)
         .gap(10.0)
         .items_center()
-        .radius(11.0)
+        .radius(10.0)
         .fill(if active { accent.alpha(0.14) } else { overlay(0.035) })
         .border(1.0, if active { accent.alpha(0.55) } else { overlay(0.08) })
         .child(
@@ -1106,13 +1052,12 @@ fn option_row(
                 }),
         )
         .child(
-            col().grow(1.0).min_w(0.0).gap(1.0)
-                .child(
-                    text(title)
-                        .font(TextStyle::new(13.0, 600.0))
-                        .color(if enabled { foreground() } else { muted() }),
-                )
-                .child(text(note).font(T_MICRO).color(muted()).truncate()),
+            text(title)
+                .font(TextStyle::new(13.0, 600.0))
+                .color(if enabled { foreground() } else { muted() })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
         );
     if enabled {
         base.hover_fill(overlay(0.06))
@@ -1165,7 +1110,6 @@ pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
                     "系统壁纸 · 标准",
                     variant == 0,
                     true,
-                    "使用当前 Windows 桌面壁纸",
                     |s, _tx| s.console_set_wallpaper_variant(0),
                 ))
                 .child(option_row(
@@ -1173,7 +1117,6 @@ pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
                     "系统壁纸 · 通透",
                     variant == 1,
                     true,
-                    "保留更多壁纸细节",
                     |s, _tx| s.console_set_wallpaper_variant(1),
                 ))
                 .child(option_row(
@@ -1181,7 +1124,6 @@ pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
                     "纯色背景",
                     variant == 2,
                     true,
-                    "使用主题背景色，不使用壁纸",
                     |s, _tx| s.console_set_wallpaper_variant(2),
                 ))
                 .child(
@@ -1196,11 +1138,6 @@ pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
                     "柔和",
                     soft,
                     mask_enabled,
-                    if mask_enabled {
-                        "提高背景遮罩不透明度"
-                    } else {
-                        "纯色背景不需要遮罩"
-                    },
                     |s, _tx| s.console_set_wallpaper_soft(true),
                 ))
                 .child(option_row(
@@ -1208,11 +1145,6 @@ pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
                     "清透",
                     !soft,
                     mask_enabled,
-                    if mask_enabled {
-                        "降低背景遮罩，更透出壁纸"
-                    } else {
-                        "纯色背景不需要遮罩"
-                    },
                     |s, _tx| s.console_set_wallpaper_soft(false),
                 )),
         );

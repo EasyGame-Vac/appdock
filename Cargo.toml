@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/desktop",
     "crates/appdock-core",
+    "crates/appdock-i18n",
     "crates/appdock-icons",
     "crates/appdock-media",
     "crates/appdock-procs",
@@ -16,6 +17,7 @@ license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 appdock-core = { path = "crates/appdock-core" }
+appdock-i18n = { path = "crates/appdock-i18n" }
 appdock-icons = { path = "crates/appdock-icons" }
 appdock-media = { path = "crates/appdock-media" }
 appdock-procs = { path = "crates/appdock-procs" }

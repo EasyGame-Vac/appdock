@@ -18,10 +18,11 @@
 - **软件库与真实管理**：软件库以内置插件页（`core.library`）随客户端提供并参与全局页面注册；扫描注册表、开始菜单与 Store/UWP 应用，读取真实图标；支持筛选搜索、详情页、启动、结束运行、卸载、检查更新、winget 升级与打开安装目录。
 - **更新中心与自更新**：winget 软件更新相关功能只属于软件库（列表/详情、更新中心与「自动检查更新」开关），控制台不显示更新角标与更新入口，设置面板不再放置 winget 更新项；更新中心支持队列与进度、停止当前更新并清空队列、取消排队中的单项，退出软件时自动终止 winget 更新进程；AppDock 自身更新保留在设置中，走 Ed25519 签名清单，退出后由 `--apply-update` 换包重启。
 - **内置小组件与笔记插件**：本地项目、音乐、系统媒体（Windows SMTC 桥接 QQ 音乐/汽水音乐等）为内置小组件；笔记为官方外部插件 `notes.notes`（源码位于官方插件仓库 [EasyGame-Vac/appdock-plugins](https://github.com/EasyGame-Vac/appdock-plugins) 的 `plugins/notes`，客户端按内置 `preinstall-plugins.json` 列表在后台从 GitHub 预安装，列表只保存插件 ID 与 Git 地址）；旧配置 `widget=notes` 自动迁移为 notes 插件组件并导入旧 `note-*.txt`，输入停止后防抖自动保存；系统功能卡片作为可选小组件，仅保留扫描软件、主题、配置目录与项目仓库入口。
-- **插件系统**：外部进程插件（stdin/stdout JSON + 声明式 UI），可作为全局页面或控制台小组件；声明式 UI 支持 `dialog` 弹窗、`select` 下拉框与 `input` 防抖变更 action；支持 `plugin.json` 的 `themes` 自定义配色主题（纯主题包可不需要入口进程）；客户端根目录 `preinstall-plugins.json` 声明随客户端预安装的官方插件（当前含 `notes.notes`、`theme.aurora`，仅指向 `appdock-plugins` Git 地址，启动时后台安装）；插件管理采用左侧已安装插件列表 + 右侧详情布局：点击插件查看信息与宿主级设置（启用/禁用、检查更新、卸载、打开目录、重新加载）；「添加插件」通过输入本地目录或 GitHub 地址自动扫描出待添加插件列表（显示未添加/已添加/可更新/来源冲突/无效等状态），本地来源添加到受管插件目录，不记录本地目录；设置中仅保留摘要与入口。
+- **插件系统**：外部进程插件（stdin/stdout JSON + 声明式 UI），可作为全局页面或控制台小组件；声明式 UI 支持 `dialog` 二级弹窗（插件页面与小组件均支持，由宿主渲染为遮罩 + 居中卡片并派发 `dismissAction` / Esc 关闭）、`select` 下拉框与 `input` 防抖变更 action；支持 `plugin.json` 的 `themes` 自定义配色主题（纯主题包可不需要入口进程）；客户端根目录 `preinstall-plugins.json` 声明随客户端预安装的官方插件（当前含 `notes.notes`、`theme.aurora`，仅指向 `appdock-plugins` Git 地址，启动时后台安装）；插件管理采用左侧已安装插件列表 + 右侧详情布局：点击插件查看信息与宿主级设置（启用/禁用、检查更新、卸载、打开目录、重新加载）；「添加插件」通过输入本地目录或 GitHub 地址自动扫描出待添加插件列表（显示未添加/已添加/可更新/来源冲突/无效等状态），本地来源添加到受管插件目录，不记录本地目录；设置中仅保留摘要与入口。
 - **AI 接入**：本地 MCP Server 接入 OpenCode（高影响动作走原生确认）；支持查看/启用停用/重载插件，以及通过计划确认安装、更新、卸载插件；内置助手「小坞」通过 ACP 启动 `opencode acp`，支持流式回复、权限确认、模型切换与会话恢复。
 - **活动中心**：统一收拢消息与后台任务（扫描、更新、卸载、自更新、插件任务等），带未读角标、去重、取消与持久化。
 - **外观与动效**：浅色/深色主题与多套配色、插件自定义配色主题、界面不透明度、弹窗磨砂模糊、系统壁纸背景（标准/通透/纯色）；统一动效并支持跟随系统「减少动画」。
+- **多语言**：设置 → 外观与桌面 →「语言」可跟随系统或切换内置简体中文 / English；外部数据型语言包可放入 `%APPDATA%\AppDock\locales\<locale>.json` 或插件目录 `locales/`（JSON，包含 `locale`、`name`、`messages`），不执行插件代码。语言选择保存为 `settings.ini` 的 `language=`。
 - **系统托盘**：托盘常驻小图标，左键显示/隐藏主窗口，右键菜单提供显示/隐藏窗口与退出；关闭窗口按钮会隐藏到托盘并保持后台运行，从托盘菜单「退出 AppDock」才完全退出进程。
 - **面向 Agent 的自检**：内置无头场景（`--scene`），支持截图、元素树导出、脚本回放与动效降级校验。
 
@@ -81,7 +82,7 @@ cargo run -p appdock-desktop -- --list-scenes
 - **顶栏工具栏与节点**：顶级插件页面可返回单行 `topbar`（row 节点），渲染在顶栏固定入口左侧；支持 `dialog` 弹窗与 `select` 下拉节点。
 - **来源扫描与安装**：添加插件时输入本地目录或 GitHub 地址（`owner/repo`、仓库 URL、`/tree/<ref>/<subdir>`），自动读取 `plugin.json` 或根目录 `appdock-plugins.json` 中的全部插件并加入待添加列表；列表按本机已安装版本显示未添加 / 已添加 / 可更新 / 来源冲突 / 无效。官方来源仍使用 `plugin-index-cache.json` 与 `plugin-sources.json` 记录下载安装来源以便检查更新。GitHub 请求优先遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 环境变量；未设置时 Windows 自动使用系统代理设置（暂不支持 PAC 自动配置脚本，TUN 模式可直接访问）。
 - **自定义主题**：`plugin.json` 声明 `themes` 数组（每套含 `id`、`name`、可选 `description`、`dark` 与 `light` 两套完整调色板；颜色为 `#RRGGBB`，`overlayGain` / `scrimGain` 为 `0..=2`），纯主题包可省略 `entry` / `widgets` / `pages`。启用后在 设置 → 配色主题 中选用，选择保存为 `settings.ini` 的 `plugin_theme=<plugin_id>:<theme_id>`；插件禁用、卸载或主题被移除时回退到内置配色并在设置与 Toast 中提示。完整字段示例见 [EasyGame-Vac/appdock-plugins](https://github.com/EasyGame-Vac/appdock-plugins) 仓库 `plugins/theme-aurora/plugin.json`。
-- **添加插件**：插件管理 →「添加插件」，输入本地目录（如 `D:\Self\appdock-plugins`）或 GitHub 地址（`owner/repo`、仓库 URL、`/tree/<ref>/<subdir>`），自动扫描该来源中的全部插件进入待添加列表，并根据本机已安装版本显示未添加 / 已添加 / 可更新 / 来源冲突 / 无效状态；确认添加时本地来源复制到受管目录 `%APPDATA%\AppDock\plugins`（不记录、不引用本地目录），GitHub 来源下载安装并记录来源以便检查更新。也继续支持手动放入 `%APPDATA%\AppDock\plugins` 或设置 `APPDOCK_PLUGIN_DIRS`。
+- **添加插件**：插件管理 →「添加插件」，输入本地目录（如 `D:\Self\appdock-plugins`）或 GitHub 地址（`owner/repo`、仓库 URL、`/tree/<ref>/<subdir>`），自动扫描该来源中的全部插件进入待添加列表，并根据本机已安装版本显示未添加 / 已添加 / 可更新 / 来源冲突 / 无效状态；所有输入过的来源（含扫描失败项）都会保存为扫描记录，下次打开时自动重新扫描（不等于登记本地插件目录）。确认添加时本地来源复制到受管目录 `%APPDATA%\AppDock\plugins`，GitHub 来源下载安装并记录来源以便检查更新。也继续支持手动放入 `%APPDATA%\AppDock\plugins` 或设置 `APPDOCK_PLUGIN_DIRS`。
 
 ## 当前状态与边界
 

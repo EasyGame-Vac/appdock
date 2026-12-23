@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 appdock-core.workspace = true
+appdock-i18n.workspace = true
 appdock-ui.workspace = true
 rune.workspace = true
 rune-notify.workspace = true

@@ -1,10 +1,8 @@
 //! 内置 AI 助手面板（ACP）：原生 Rune UI，按需呼出，不做默认常驻。
 
+use crate::i18n::text;
 use rune::tok::TextStyle;
-use rune::{
-    Align, Color, Cursor, Curve, Drag, Easing, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el,
-    icon, row, text, text_input,
-};
+use rune::{Align, Color, Cursor, Curve, Drag, Easing, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text_input};
 
 use crate::AppState;
 use crate::assistant::{AssistantRole, binary_status_label, opencode_default_model};
@@ -739,7 +737,7 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
                 text(if a.sessions_loading {
                     "正在读取 OpenCode 会话列表…"
                 } else {
-                    "没有历史会话；发送一条消息后会自动保存到 OpenCode 会话中"
+                    "没有历史会话"
                 })
                 .font(T_SMALL)
                 .color(muted())
@@ -839,7 +837,7 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
             let msg = if a.models_loading {
                 "正在读取 OpenCode 可用模型…"
             } else {
-                "没有读取到模型列表；请确认 OpenCode 已登录，或点击刷新"
+                "没有读取到模型列表"
             };
             list = list.child(
                 row().w_full().items_center().justify_between().gap(8.0).px(10.0).py(6.0)
@@ -898,13 +896,7 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
                     .child(models_col),
             );
         }
-        list = list.child(
-            text("模型修改将在下一次提问时应用到当前会话；填写的值需为 provider/model 或 provider/model#variant。")
-                .font(T_MICRO)
-                .color(muted())
-                .wrap()
-                .px(4.0),
-        );
+
         model_menu = Some(
             col().w_full().padding(10.0).gap(4.0).radius(12.0)
                 .backdrop_blur(10.0)
@@ -935,20 +927,9 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
                         .color(text2())
                         .align(Align::Center),
                 )
-                .child(
-                    text("小坞通过 ACP 复用 OpenCode 的模型与登录；可查询、启动软件和做可撤销的桌面整理。高影响动作仍会在 AppDock 弹原生确认。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .align(Align::Center)
-                        .wrap()
-                        .max_w(560.0),
-                ),
+
         );
-        body = body.child(
-            row().w_full().items_center().gap(7.0).pt(6.0)
-                .child(icon(&icons::SPARKLE, 13.0).color(accent_ink(accent_c)))
-                .child(text("猜你想问").font(T_MICRO).color(muted())),
-        );
+
         for sug in crate::assistant::suggestions_for_state(s) {
             body = body.child(suggestion_card(sug.label, sug.prompt));
         }
@@ -1053,7 +1034,7 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
     let input = text_input(&a.input, TextStyle::new(13.0, 500.0))
         .key("assistant-input")
         .label("给 AI 助手发消息")
-        .placeholder("让小坞帮你查看或管理 AppDock…（Enter 发送）", muted())
+        .placeholder(crate::i18n::tr("让小坞帮你查看或管理 AppDock…（Enter 发送）"), muted())
         .color(foreground())
         .h(44.0)
         .w_full()

@@ -1,8 +1,9 @@
 //! 软件库：简洁列表（小图标 + 名称 + 状态 + 启动按钮）+ 分页 + 空状态 + 页脚。
 //! 点击列表项直接打开该软件的独立详情页。
 
+use crate::i18n::text;
 use appdock_core::{AppItem, PAGE_SIZE, Scope, category_label};
-use rune::{Align, Color, Cursor, El, Icon, LoopSpec, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::art::app_icon_tile;
@@ -106,22 +107,18 @@ pub fn library(s: &AppState) -> El {
         None
     };
 
-    let footer = row().w_full().justify_center().pt(4.0).child(
-        text("数据来自本机注册表卸载项、开始菜单与 Store 应用 · 更新由 winget 提供 · 所有操作均在本机执行")
-            .font(T_MICRO)
-            .color(muted()),
-    );
+
 
     let mut root = col()
         .key("library")
         .w_full()
         .gap(14.0)
         .child(list);
-    if let Some(p) = pager {
-        root = root.child(p);
+        if let Some(p) = pager {
+            root = root.child(p);
+        }
+        root
     }
-    root.child(footer)
-}
 
 fn empty_state(s: &AppState) -> El {
     let dock = &s.dock;
@@ -132,21 +129,21 @@ fn empty_state(s: &AppState) -> El {
             (
                 &icons::SEARCH,
                 "正在扫描本机软件…",
-                "读取注册表卸载项、开始菜单快捷方式与 Store 应用，稍候即可。".into(),
+                String::new(),
             )
         } else if let Some(err) = &dock.last_error {
             action = Some(("重新扫描", EmptyAction::Rescan));
             (
                 &icons::SHIELD,
                 "扫描本机软件失败",
-                format!("{err}。请点击下方按钮重试。"),
+                err.clone(),
             )
         } else {
             action = Some(("重新扫描", EmptyAction::Rescan));
             (
                 &icons::GRID,
                 "没有发现已安装的软件",
-                "点击「重新扫描」重新读取本机软件列表。".into(),
+                String::new(),
             )
         }
     } else if !dock.query.trim().is_empty() {
@@ -154,14 +151,14 @@ fn empty_state(s: &AppState) -> El {
         (
             &icons::SEARCH,
             "没有找到匹配的软件",
-            format!("没有与“{}”匹配的结果，换个关键词试试。", dock.query.trim()),
+            String::new(),
         )
     } else if dock.scope == Scope::Updates {
         if dock.updates_checking {
             (
                 &icons::REFRESH,
                 "正在检查更新…",
-                "winget 正在查询本机已安装软件的可用更新。".into(),
+                String::new(),
             )
         } else if let Some(err) = &dock.updates_error
             && dock.updates_checked_at.is_none()
@@ -170,30 +167,27 @@ fn empty_state(s: &AppState) -> El {
             (
                 &icons::REFRESH,
                 "检查更新失败",
-                format!("{err}。请点击下方按钮重试。"),
+                err.clone(),
             )
         } else if dock.updates_checked_at.is_none() {
             action = Some(("检查更新", EmptyAction::Recheck));
             (
                 &icons::REFRESH,
                 "尚未检查更新",
-                "通过 winget 查询本机软件的可用更新。".into(),
+                String::new(),
             )
         } else if dock.updates.is_empty() {
             (
                 &icons::SHIELD,
                 "所有软件都是最新版本",
-                "winget 未报告可用的更新。".into(),
+                String::new(),
             )
         } else {
             action = Some(("打开更新中心", EmptyAction::OpenDrawer));
             (
                 &icons::DOWNLOAD,
                 "软件库里没有匹配到可更新的条目",
-                format!(
-                    "winget 报告 {} 个可用更新，但未能对应到软件库条目，请在更新中心查看。",
-                    dock.updates_count()
-                ),
+                format!("winget 报告 {} 个可用更新", dock.updates_count()),
             )
         }
     } else if dock.scope == Scope::Running {
@@ -201,14 +195,14 @@ fn empty_state(s: &AppState) -> El {
         (
             &icons::ACTIVITY,
             "当前没有由 AppDock 启动的软件",
-            "通过 AppDock 启动且仍在运行的程序会出现在这里。".into(),
+            String::new(),
         )
     } else {
         action = Some(("查看全部软件", EmptyAction::ResetFilters));
         (
             &icons::GRID,
             "这个分类里还没有软件",
-            "换个分类看看，或清空搜索词。".into(),
+            String::new(),
         )
     };
 
@@ -237,15 +231,17 @@ fn empty_state(s: &AppState) -> El {
                 .center()
                 .child(ic_el)
         })
-        .child(text(title).font(T_EMPTY_TITLE).color(foreground()))
-        .child(
-            text(desc)
-                .font(T_EMPTY_DESC)
-                .color(muted())
-                .align(Align::Center)
-                .wrap()
-                .max_w(440.0),
-        );
+            .child(text(title).font(T_EMPTY_TITLE).color(foreground()));
+        if !desc.trim().is_empty() {
+            card = card.child(
+                text(desc)
+                    .font(T_EMPTY_DESC)
+                    .color(muted())
+                    .align(Align::Center)
+                    .wrap()
+                    .max_w(440.0),
+            );
+        }
 
     if let Some((label, act)) = action {
         card = card.child(
@@ -386,7 +382,7 @@ fn app_row(s: &AppState, app: &AppItem) -> El {
     let (status_label, status_color) = app_status(s, app);
     let open_id = app.id.clone();
 
-    let mut meta_parts = vec![category_label(app.category).to_string()];
+    let mut meta_parts = vec![crate::i18n::tr(category_label(app.category)).to_string()];
     if !app.publisher.trim().is_empty() {
         meta_parts.push(app.publisher.trim().to_string());
     } else if !app.version.trim().is_empty() {

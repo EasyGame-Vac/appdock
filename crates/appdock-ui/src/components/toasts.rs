@@ -1,7 +1,8 @@
 //! 右下角 Toast 通知：最多同时展示 3 条，支持重复合并、错误常驻、悬停暂停、手动关闭与退场动效。
 
+use crate::i18n::text;
 use appdock_core::ToastKind;
-use rune::{Cursor, El, Transition, col, el, icon, row, text};
+use rune::{Cursor, El, Transition, col, el, icon, row};
 
 use crate::AppState;
 use crate::components::common::{accent_ink, selected_accent};
@@ -68,7 +69,8 @@ pub fn toasts_overlay(s: &AppState) -> El {
                 text(t.text.clone())
                     .font(T_TOAST)
                     .color(foreground())
-                    .max_w(if t.count > 1 { 296.0 } else { 330.0 }),
+                    .max_w(if t.count > 1 { 296.0 } else { 330.0 })
+                    .truncate(),
             );
         if t.count > 1 {
             toast = toast.child(

@@ -12,7 +12,7 @@ use appdock_core::github::{
 };
 use appdock_core::plugins::{PLUGIN_API_VERSION, PluginManifest};
 use rune::{TextEdit, Waker};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::plugins::PluginState;
 
@@ -158,6 +158,53 @@ enum MarketMsg {
 
 fn now_secs() -> f64 {
     crate::activity::now_secs()
+}
+
+fn add_sources_history_path() -> PathBuf {
+    crate::config_dir().join("plugin-add-sources.json")
+}
+
+fn parse_add_source_history(text: &str) -> Result<Vec<String>, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("不是合法 JSON：{e}"))?;
+    let arr = value
+        .get("sources")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "缺少 sources 数组".to_string())?;
+    let mut out = Vec::new();
+    for item in arr {
+        let input = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "sources 数组只能包含非空字符串".to_string())?;
+        if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(input)) {
+            out.push(input.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn load_add_sources_history() -> Result<Vec<String>, String> {
+    let path = add_sources_history_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse_add_source_history(&text)
+            .map_err(|e| format!("{} 内容无效：{e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("读取 {} 失败：{e}", path.display())),
+    }
+}
+
+fn save_add_sources_history(inputs: &[String]) -> Result<(), String> {
+    let dir = crate::config_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+    let text = serde_json::to_string_pretty(&json!({
+        "schemaVersion": 1,
+        "sources": inputs,
+    }))
+    .map_err(|e| format!("序列化扫描记录失败：{e}"))?;
+    std::fs::write(add_sources_history_path(), text)
+        .map_err(|e| format!("无法写入扫描记录：{e}"))
 }
 
 fn looks_like_local_path(input: &str) -> bool {
@@ -321,7 +368,13 @@ pub struct PluginMarketState {
     /// 添加插件的来源输入框。
     pub add_input: TextEdit,
     pub add_input_error: Option<String>,
-    /// 所有用户输入并扫描过的来源（仅当前弹窗会话内保留，不落盘）。
+    /// 扫描来源历史的读写错误（不静默忽略）。
+    pub add_history_error: Option<String>,
+    /// 用户输入过的全部来源（含扫描失败/无效输入，去重有序），用于持久化扫描记录。
+    add_source_history: Vec<String>,
+    /// 单元测试可关闭落盘，避免污染真实 `%APPDATA%`。
+    history_persistence: bool,
+    /// 当前待添加插件列表对应的来源卡片；关闭弹窗后清空，下次打开时从历史自动重新扫描。
     pub add_sources: Vec<AddPluginSource>,
     pub preview: Option<InstallPreview>,
     pub preview_loading: bool,
@@ -371,6 +424,9 @@ impl PluginMarketState {
             repo_input: TextEdit::default(),
             add_input: TextEdit::default(),
             add_input_error: None,
+            add_history_error: None,
+            add_source_history: Vec::new(),
+            history_persistence: true,
             add_sources: Vec::new(),
             preview: None,
             preview_loading: false,
@@ -395,71 +451,118 @@ impl PluginMarketState {
             self.add_input_error = Some("请输入本地目录或 GitHub 地址".into());
             return;
         }
+        self.add_input_error = None;
+        if !self
+            .add_source_history
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&cleaned))
+        {
+            self.add_source_history.push(cleaned.clone());
+        }
+        self.persist_add_sources_history();
+        match self.scan_add_source(&cleaned, false) {
+            Ok(()) => {
+                self.add_input = TextEdit::default();
+            }
+            Err(e) => {
+                self.add_input_error = Some(e);
+            }
+        }
+    }
+
+    fn scan_add_source(&mut self, cleaned: &str, persist_history: bool) -> Result<(), String> {
         if self
             .add_sources
             .iter()
-            .any(|source| source.input.eq_ignore_ascii_case(&cleaned))
+            .any(|source| source.input.eq_ignore_ascii_case(cleaned))
         {
-            self.add_input_error = Some("该来源已在待添加列表中".into());
-            return;
+            return Err("该来源已在待添加列表中".into());
         }
-        self.add_input_error = None;
-        let local_path = local_source_path(&cleaned);
-        if should_scan_local_source(&cleaned) {
-            match appdock_core::plugins::scan_local_plugin_dir(&local_path) {
-                Ok((_root, entries)) => {
-                    let entries = entries
-                        .into_iter()
-                        .map(|entry| PendingPluginEntry {
-                            origin: PendingPluginOrigin::Local { dir: entry.dir },
-                            manifest: entry.manifest,
-                            error: entry.error,
-                        })
-                        .collect();
-                    self.add_source_next_id = self.add_source_next_id.saturating_add(1);
-                    self.add_sources.push(AddPluginSource {
-                        id: self.add_source_next_id,
-                        input: cleaned,
-                        loading: false,
-                        error: None,
-                        errors: Vec::new(),
-                        entries,
-                    });
-                    self.add_input = TextEdit::default();
-                }
-                Err(e) => {
-                    self.add_input_error = Some(format!("无法扫描本地目录：{e}"));
-                }
+        let local_path = local_source_path(cleaned);
+        if should_scan_local_source(cleaned) {
+            let (_root, entries) = appdock_core::plugins::scan_local_plugin_dir(&local_path)
+                .map_err(|e| format!("无法扫描本地目录：{e}"))?;
+            let entries = entries
+                .into_iter()
+                .map(|entry| PendingPluginEntry {
+                    origin: PendingPluginOrigin::Local { dir: entry.dir },
+                    manifest: entry.manifest,
+                    error: entry.error,
+                })
+                .collect();
+            self.add_source_next_id = self.add_source_next_id.saturating_add(1);
+            self.add_sources.push(AddPluginSource {
+                id: self.add_source_next_id,
+                input: cleaned.to_string(),
+                loading: false,
+                error: None,
+                errors: Vec::new(),
+                entries,
+            });
+            if persist_history {
+                self.persist_add_sources_history();
             }
-            return;
+            return Ok(());
         }
-        match GitHubSource::parse(&cleaned) {
-            Ok(source) => {
-                self.add_source_next_id = self.add_source_next_id.saturating_add(1);
-                let source_id = self.add_source_next_id;
-                self.add_sources.push(AddPluginSource {
-                    id: source_id,
-                    input: cleaned,
-                    loading: true,
-                    error: None,
-                    errors: Vec::new(),
-                    entries: Vec::new(),
-                });
-                self.add_input = TextEdit::default();
-                let tx = self.tx.clone();
-                let wake = self.waker.clone();
-                thread::spawn(move || {
-                    let result = github::discover_repo_plugins(&source);
-                    let _ = tx.send(MarketMsg::AddSourceScanned { source_id, result });
-                    if let Some(wake) = &wake {
-                        wake();
+        let source = GitHubSource::parse(cleaned)
+            .map_err(|e| format!("无法识别为本地目录或 GitHub 地址：{e}"))?;
+        self.add_source_next_id = self.add_source_next_id.saturating_add(1);
+        let source_id = self.add_source_next_id;
+        self.add_sources.push(AddPluginSource {
+            id: source_id,
+            input: cleaned.to_string(),
+            loading: true,
+            error: None,
+            errors: Vec::new(),
+            entries: Vec::new(),
+        });
+        if persist_history {
+            self.persist_add_sources_history();
+        }
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = github::discover_repo_plugins(&source);
+            let _ = tx.send(MarketMsg::AddSourceScanned { source_id, result });
+            if let Some(wake) = &wake {
+                wake();
+            }
+        });
+        Ok(())
+    }
+
+    fn restore_add_sources_history(&mut self) {
+        match load_add_sources_history() {
+            Ok(inputs) => {
+                self.add_source_history = inputs.clone();
+                for input in inputs {
+                    if let Err(error) = self.scan_add_source(&input, false) {
+                        self.add_source_next_id = self.add_source_next_id.saturating_add(1);
+                        self.add_sources.push(AddPluginSource {
+                            id: self.add_source_next_id,
+                            input,
+                            loading: false,
+                            error: Some(error),
+                            errors: Vec::new(),
+                            entries: Vec::new(),
+                        });
                     }
-                });
+                }
             }
             Err(e) => {
-                self.add_input_error =
-                    Some(format!("无法识别为本地目录或 GitHub 地址：{e}"));
+                self.add_history_error = Some(format!("读取扫描记录失败：{e}"));
             }
+        }
+    }
+
+    fn persist_add_sources_history(&mut self) {
+        if !self.history_persistence {
+            return;
+        }
+        let inputs = self.add_source_history.clone();
+        match save_add_sources_history(&inputs) {
+            Ok(()) => self.add_history_error = None,
+            Err(e) => self.add_history_error = Some(format!("保存扫描记录失败：{e}")),
         }
     }
 
@@ -471,8 +574,18 @@ impl PluginMarketState {
     }
 
     pub fn remove_add_source(&mut self, source_id: u64) {
+        let removed_input = self
+            .add_sources
+            .iter()
+            .find(|source| source.id == source_id)
+            .map(|source| source.input.clone());
         self.add_sources.retain(|source| source.id != source_id);
+        if let Some(input) = removed_input {
+            self.add_source_history
+                .retain(|existing| !existing.eq_ignore_ascii_case(&input));
+        }
         self.install_error = None;
+        self.persist_add_sources_history();
     }
 
     /// 安装待添加列表中的一个插件（本地来源复制到受管目录，GitHub 来源下载安装）。
@@ -557,6 +670,8 @@ impl PluginMarketState {
         self.detail_dir = None;
         self.add_input = TextEdit::default();
         self.add_input_error = None;
+        self.add_history_error = None;
+        self.add_source_history.clear();
         self.add_sources.clear();
         self.preview = None;
         self.preview_loading = false;
@@ -583,6 +698,9 @@ impl PluginMarketState {
         self.confirm_uninstall = None;
         self.add_input_error = None;
         self.tab = MarketTab::Local;
+        if self.add_sources.is_empty() {
+            self.restore_add_sources_history();
+        }
     }
 
     pub fn switch_tab(&mut self, tab: MarketTab) {
@@ -600,6 +718,8 @@ impl PluginMarketState {
         self.detail_dir = None;
         self.add_input = TextEdit::default();
         self.add_input_error = None;
+        self.add_history_error = None;
+        self.add_source_history.clear();
         self.add_sources.clear();
         self.preview = None;
         self.preview_loading = false;
@@ -1329,6 +1449,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_add_source_history_and_dedupes() {
+        let inputs = parse_add_source_history(
+            r#"{"schemaVersion":1,"sources":["D:\\plugins","https://github.com/o/r"," D:\\plugins ",""]}"#,
+        );
+        assert!(inputs.is_err(), "empty source should be rejected");
+        let inputs = parse_add_source_history(
+            r#"{"schemaVersion":1,"sources":["D:\\plugins","https://github.com/o/r","D:\\PLUGINS"]}"#,
+        )
+        .unwrap();
+        assert_eq!(inputs, vec!["D:\\plugins", "https://github.com/o/r"]);
+        assert!(parse_add_source_history("{}").is_err());
+    }
+
+    #[test]
     fn scans_local_source_into_pending_list_and_removes_it() {
         let base = std::env::temp_dir().join(format!(
             "appdock-pending-source-test-{}-{}",
@@ -1352,7 +1486,10 @@ mod tests {
         .unwrap();
 
         let mut state = PluginMarketState::new();
-        state.queue_add_source(&base.display().to_string());
+        state.history_persistence = false;
+        state
+            .scan_add_source(&base.display().to_string(), false)
+            .unwrap();
         assert_eq!(state.add_sources.len(), 1);
         let source = &state.add_sources[0];
         assert_eq!(source.entries.len(), 1);

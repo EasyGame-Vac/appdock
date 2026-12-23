@@ -5,10 +5,8 @@
 //! 双击最大化。搜索框只在软件库页面显示（页面内部其余区域不再重复放置）。
 //! 固定全局入口固定在右侧，悬停显示说明；控制台操作、软件库操作或当前插件页面的工具栏放在固定入口左侧，中间以竖线分隔。
 
-use rune::{
-    Align, ChromeInsets, Color, Curve, Cursor, Easing, El, Icon, LoopSpec, Tx, col, el, icon,
-    row, spacer, text, text_input,
-};
+use crate::i18n::text;
+use rune::{Align, ChromeInsets, Color, Curve, Cursor, Easing, El, Icon, LoopSpec, Tx, col, el, icon, row, spacer, text_input};
 
 use crate::activity::ActivityTab;
 use crate::components::common::accent_ink;
@@ -25,7 +23,7 @@ const TOPBAR_PAD: f32 = 14.0;
 const ROW_GAP: f32 = 10.0;
 /// 品牌区固定宽度（仅头像），页面切换菜单据此对齐到下拉按钮左侧。
 const BRAND_W: f32 = 28.0;
-const PAGE_SELECTOR_W: f32 = 154.0;
+const PAGE_SELECTOR_W: f32 = 184.0;
 const ACTIONS_W: f32 = 5.0 * 34.0 + 4.0 * 4.0;
 const LIBRARY_SCAN_W: f32 = 106.0;
 const LIBRARY_UPDATE_W: f32 = 128.0;
@@ -139,7 +137,7 @@ fn search_box(s: &AppState, width: f32) -> El {
             text_input(&s.search, T_SEARCH)
                 .key("search")
                 .label("搜索软件")
-                .placeholder("搜索软件、发布者或目录", muted())
+                .placeholder(crate::i18n::tr("搜索软件、发布者或目录"), muted())
                 .color(foreground())
                 .px(0.0)
                 .grow(1.0)

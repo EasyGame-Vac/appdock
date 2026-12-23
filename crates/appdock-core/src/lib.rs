@@ -18,7 +18,7 @@ pub use data::{
     category_label, fmt_mb, format_size_mb,
 };
 pub use dock::{
-    Dock, MAX_VISIBLE_TOASTS, PAGE_SIZE, Scope, Toast, ToastIcon, ToastKind, UninstallOutcome,
-    UninstallRecord, UpdatedEntry,
+    Dock, MAX_VISIBLE_TOASTS, PAGE_SIZE, Scope, Toast, ToastIcon, ToastKind, ToastOptions,
+    UninstallOutcome, UninstallRecord, UpdatedEntry,
 };
 pub use winget::UpdateInfo;

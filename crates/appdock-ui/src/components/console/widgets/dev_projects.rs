@@ -1,7 +1,8 @@
 //! 「本地项目」组件：展示 devctl 登记的项目，支持启动 / 停止 / 重启、打开地址、查看日志。
 
+use crate::i18n::text;
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::components::common::{accent_ink, dot};
@@ -356,15 +357,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                         .max_lines(3)
                         .max_w(390.0),
                 )
-                .child(
-                    text("首次使用需在 devctl 目录执行 npm install，并运行 devctl init 初始化配置。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .align(Align::Center)
-                        .wrap()
-                        .max_lines(2)
-                        .max_w(360.0),
-                )
+
                 .child(super::observe_card_press(
                     item_id,
                     el().key("devctl-retry")
@@ -399,14 +392,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                         .font(rune::tok::TextStyle::new(14.0, 700.0))
                         .color(foreground()),
                 )
-                .child(
-                    text("在项目目录执行 devctl up 登记并启动项目，或用 devctl add 添加后点击刷新。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .align(Align::Center)
-                        .wrap()
-                        .max_w(320.0),
-                )
+
                 .child(super::observe_card_press(
                     item_id,
                     el().key("devctl-empty-refresh")

@@ -1,10 +1,11 @@
 //! 独立软件详情页：点击软件库 / 控制台里的软件后打开，包含完整信息与全部操作。
 
+use crate::i18n::text;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use appdock_core::category_label;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::art::{app_icon_tile, cover_layers};

@@ -1,7 +1,8 @@
 //! 设置弹窗：外观主题、扫描与运行行为、AI 接入、插件、AppDock 自身更新与关于信息。
 
+use crate::i18n::text;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::MotionPref;
@@ -24,16 +25,6 @@ fn section_title(section: SettingsSection) -> &'static str {
         SettingsSection::Ai => "AI 与助手",
         SettingsSection::Plugins => "插件",
         SettingsSection::About => "关于",
-    }
-}
-
-fn section_desc(section: SettingsSection) -> &'static str {
-    match section {
-        SettingsSection::Appearance => "主题、配色、桌面网格、界面透明度与动效",
-        SettingsSection::Behavior => "软件扫描、运行检测、立即操作与 AppDock 自身更新",
-        SettingsSection::Ai => "本地 MCP 服务、OpenCode 接入与小坞助手",
-        SettingsSection::Plugins => "插件中心入口与插件目录管理",
-        SettingsSection::About => "版本、运行统计与配置目录",
     }
 }
 
@@ -89,7 +80,6 @@ fn toggle_switch(on: bool, accent: Color) -> El {
 fn toggle_row(
     key: &'static str,
     title: &'static str,
-    desc: &'static str,
     on: bool,
     accent: Color,
     action: impl Fn(&mut AppState) + 'static,
@@ -122,13 +112,6 @@ fn toggle_row(
                                 .font(rune::tok::TextStyle::new(12.5, 650.0))
                                 .color(foreground()),
                         )
-                        .child(
-                            text(desc)
-                                .font(T_SMALL)
-                                .color(muted())
-                                .wrap()
-                                .max_lines(2),
-                        ),
                 )
                 .child(toggle_switch(on, accent)),
         )
@@ -197,16 +180,7 @@ fn grid_size_control(s: &AppState, accent: Color) -> El {
                 ),
         );
     }
-    col().w_full().gap(5.0)
-        .child(buttons)
-        .child(
-            text("网格大小是全局标准：图标、文件夹预览、小组件和拖拽吸附一起缩放；切换不会自动整理已有布局。")
-                .font(T_MICRO)
-                .color(muted())
-                .px(2.0)
-                .wrap()
-                .max_lines(2),
-        )
+    col().w_full().gap(5.0).child(buttons)
 }
 
 fn ui_opacity_control(s: &AppState, accent: Color) -> El {
@@ -279,13 +253,6 @@ fn ui_opacity_control(s: &AppState, accent: Color) -> El {
                                 .font(T_SMALL)
                                 .color(foreground()),
                         )
-                        .child(
-                            text("顶栏、面板与小组件背景越透越能看见壁纸；100% 为不透明")
-                                .font(T_MICRO)
-                                .color(muted())
-                                .wrap()
-                                .max_lines(2),
-                        ),
                 )
                 .child(
                     text(format!("{pct}%"))
@@ -412,13 +379,6 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
                         )
                         .child(action_btn),
                 )
-                .child(
-                    text("自动检查 GitHub Releases 上经 Ed25519 签名的更新清单，下载校验后在退出时换包并重启。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap()
-                        .max_lines(2),
-                ),
         )
 }
 
@@ -469,6 +429,56 @@ fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: 
     } else {
         base.hover_fill(overlay(0.08))
     }
+}
+
+fn language_control(s: &AppState, _accent: Color) -> El {
+    let current = s.prefs.language.trim();
+    let system_mode = current.is_empty() || current.eq_ignore_ascii_case("system");
+    let mut options: Vec<(String, String, bool)> = vec![(
+        "system".to_string(),
+        crate::i18n::tr("跟随系统"),
+        system_mode,
+    )];
+    for info in crate::i18n::available_locales() {
+        let selected = !system_mode && current.eq_ignore_ascii_case(&info.code);
+        options.push((info.code, info.name, selected));
+    }
+    let mut buttons = row()
+        .w_full()
+        .gap(3.0)
+        .padding(3.0)
+        .radius(11.0)
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.06));
+    for (code, label, selected) in options {
+        let press_code = code.clone();
+        buttons = buttons.child(
+            el().key(format!("language-option-{code}"))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(34.0)
+                .px(8.0)
+                .radius(8.0)
+                .center()
+                .fill(if selected { panel_bg() } else { Color::TRANSPARENT })
+                .border(1.0, if selected { overlay(0.08) } else { Color::TRANSPARENT })
+                .hover_fill(if selected { panel_bg() } else { overlay(0.04) })
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.set_language(press_code.clone(), tx);
+                })
+                .child(
+                    text(label)
+                        .font(T_SMALL)
+                        .color(if selected { foreground() } else { text2() }),
+                ),
+        );
+    }
+    col().w_full().gap(5.0).child(buttons)
 }
 
 fn plugins_section(s: &AppState, accent: Color) -> El {
@@ -526,18 +536,7 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                         .child(open_btn)
                         .child(dir_btn),
                 )
-                .child(
-                    text("添加本地 / GitHub 插件、查看详情、启停、更新与卸载都在「插件中心」统一管理。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
-                )
-                .child(
-                    text("内置插件（软件库、本地项目、音乐、系统媒体）随客户端提供，不需要安装。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
-                ),
+                ,
         )
 }
 
@@ -583,21 +582,11 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         .font(rune::tok::TextStyle::new(22.0, 750.0).tracking(-0.3))
                         .color(foreground()),
                 )
-                .child(
-                    text("修改后立即生效，并自动保存到本机配置")
-                        .font(T_DRAWER_SUB)
-                        .color(muted()),
-                ),
         )
         .child(close_btn);
 
     /* ---------- 外观主题 ---------- */
     let current = s.prefs.theme;
-    let effective = if current == ThemeMode::System {
-        format!("跟随系统（当前{}）", if dark { "深色" } else { "浅色" })
-    } else {
-        current.label().to_string()
-    };
 
     let mut theme_buttons = row()
         .w_full()
@@ -820,10 +809,11 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         );
     }
 
-    let mut plugin_theme_ui = col()
-        .w_full()
-        .gap(8.0)
-        .child(section_label("插件主题"));
+    let mut plugin_theme_ui = if plugin_themes.is_empty() && plugin_theme_error.is_none() {
+        col().w_full()
+    } else {
+        col().w_full().gap(8.0).child(section_label("插件主题"))
+    };
     if let Some(err) = &plugin_theme_error {
         let fallback_palette = current_palette;
         plugin_theme_ui = plugin_theme_ui.child(
@@ -863,29 +853,10 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 ),
         );
     }
-    if plugin_themes.is_empty() {
-        plugin_theme_ui = plugin_theme_ui.child(
-            text("暂无插件主题：在插件的 plugin.json 中声明 themes 后，可在这里选用。")
-                .font(T_MICRO)
-                .color(muted())
-                .px(2.0)
-                .wrap(),
-        );
-    } else {
+    if !plugin_themes.is_empty() {
         plugin_theme_ui = plugin_theme_ui.child(plugin_theme_cards);
     }
 
-    let (palette_label, palette_desc) = if let Some((theme, manifest)) = s.active_plugin_theme() {
-        (
-            format!("{} · 插件「{}」", theme.name, manifest.name),
-            theme.description.clone(),
-        )
-    } else {
-        (
-            current_palette.label().to_string(),
-            current_palette.desc().to_string(),
-        )
-    };
     let appearance = col()
         .w_full()
         .gap(8.0)
@@ -894,20 +865,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .child(section_label("配色主题"))
         .child(palette_cards)
         .child(plugin_theme_ui)
-        .child(
-            text(format!(
-                "当前生效：{effective} · 配色：{}",
-                if palette_desc.trim().is_empty() {
-                    palette_label.clone()
-                } else {
-                    format!("{} · {}", palette_label, palette_desc.trim())
-                }
-            ))
-                .font(T_MICRO)
-                .color(muted())
-                .px(2.0)
-                .wrap(),
-        )
         .child(section_label("桌面网格"))
         .child(grid_size_control(s, accent))
         .child(section_label("界面透明度"))
@@ -946,15 +903,10 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         ),
                 );
             }
-            col().w_full().gap(5.0)
-                .child(motion_buttons)
-                .child(
-                    text("默认跟随系统「减少动画」；开启减少动效后移除位移、缩放与弹性。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .px(2.0),
-                )
-        });
+            col().w_full().gap(5.0).child(motion_buttons)
+        })
+        .child(section_label("语言"))
+        .child(language_control(s, accent));
 
     /* ---------- 扫描与运行 ---------- */
     let watch_running = s.prefs.watch_running;
@@ -973,7 +925,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .child(toggle_row(
                     "pref-watch-running",
                     "检测运行中的软件",
-                    "每 1.5 秒枚举系统进程，在软件列表与控制台显示运行状态",
                     watch_running,
                     accent,
                     |s| s.set_watch_running(!s.prefs.watch_running),
@@ -982,7 +933,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .child(toggle_row(
                     "pref-show-store-apps",
                     "显示 Store / UWP 应用",
-                    "在软件库中显示计算器、记事本、终端等 Store 应用",
                     show_store,
                     accent,
                     |s| s.set_show_store_apps(!s.prefs.show_store_apps),
@@ -1062,7 +1012,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .child(toggle_row(
                     "pref-ai-enabled",
                     "允许本地 MCP 服务",
-                    "关闭后外部 OpenCode 的查询与动作一律拒绝；服务只监听本机回环地址并需要随机令牌",
                     ai_enabled,
                     accent,
                     |s| s.set_ai_enabled(!s.prefs.ai_enabled),
@@ -1078,12 +1027,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                             ))
                             .font(T_SMALL)
                             .color(if ai_linked { ok_soft() } else { muted() }),
-                        )
-                        .child(
-                            text("接入后在现有 OpenCode 中即可查询软件、启动软件、查看错误与进行可撤销的桌面整理；更新/卸载等高影响动作由 AppDock 原生确认弹窗二次确认。")
-                                .font(T_MICRO)
-                                .color(muted())
-                                .wrap(),
                         )
                         .child(
                             text(format!(
@@ -1168,7 +1111,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     let about = col()
         .w_full()
         .gap(8.0)
-        .child(section_label("关于"))
         .child(
             col()
                 .w_full()
@@ -1192,20 +1134,13 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                                 )
                                 .child(
                                     text(format!(
-                                        "版本 {} · Rust + Rune 原生界面",
+                                        "版本 {}",
                                         update::CURRENT_VERSION
                                     ))
                                         .font(T_SMALL)
                                         .color(muted()),
                                 ),
                         ),
-                )
-                .child(
-                    text("本机软件管理器：真实读取注册表、开始菜单与 Store 应用，真实图标与图标主色背景；软件扫描与 winget 更新由内置插件「软件库」提供。")
-                        .font(T_U_NOTE)
-                        .color(text2())
-                        .wrap()
-                        .max_lines(3),
                 )
                 .child(
                     row()
@@ -1236,7 +1171,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     let selected_section = s.settings_section;
     let mut sidebar = col()
         .key("settings-nav")
-        .w(184.0)
+        .w(220.0)
         .h_full()
         .min_h(0.0)
         .padding(12.0)
@@ -1317,12 +1252,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                                         })
                                         .truncate(),
                                 )
-                                .child(
-                                    text(section_desc(section))
-                                        .font(TextStyle::new(9.5, 500.0))
-                                        .color(muted())
-                                        .truncate(),
-                                ),
                         ),
                 ),
         );
@@ -1362,12 +1291,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         .font(TextStyle::new(17.0, 720.0).tracking(-0.2))
                         .color(foreground()),
                 )
-                .child(
-                    text(section_desc(selected_section))
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
-                ),
         );
     let content_body = col()
         .key("settings-content")

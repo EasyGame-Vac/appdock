@@ -1,7 +1,8 @@
 //! Debug 调试面板：显示运行环境信息，并提供一键重新构建 / 重启入口。
 
+use crate::i18n::text;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::components::common::accent_ink;
@@ -71,11 +72,7 @@ pub fn debug_panel(s: &AppState, viewport: Viewport) -> El {
                         .font(TextStyle::new(21.0, 750.0).tracking(-0.3))
                         .color(foreground()),
                 )
-                .child(
-                    text("用于开发与排障；重启时会先退出当前窗口，再启动新实例。")
-                        .font(T_MICRO)
-                        .color(muted()),
-                ),
+
         )
         .child(close_btn);
 
@@ -170,12 +167,7 @@ pub fn debug_panel(s: &AppState, viewport: Viewport) -> El {
                 .color(foreground()),
         );
 
-    let note = text(
-        "开发构建（位于工作区 target 下的程序）会在当前进程退出后执行 cargo build -p appdock-desktop，再启动新版本；发布版直接重启当前程序。若编译失败会自动重新打开旧版本，失败详情写入 restart.log。",
-    )
-    .font(T_MICRO)
-    .color(muted())
-    .wrap();
+
 
     let mut body = col()
         .w_full()
@@ -200,7 +192,7 @@ pub fn debug_panel(s: &AppState, viewport: Viewport) -> El {
         );
     }
     body = body.child(row().w_full().justify_start().child(config_btn));
-    body = body.child(note);
+
 
     let card = col()
         .key("debug-panel")

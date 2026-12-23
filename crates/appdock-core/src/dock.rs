@@ -25,6 +25,8 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 const LAUNCH_DELAY: f64 = 0.55;
 /// 普通操作反馈的自动消失时间（秒）。
 const TOAST_TTL: f64 = 3.2;
+/// 警告/错误类提示的默认自动消失时间（秒）；完整信息应同时写入活动中心。
+const TOAST_WARN_TTL: f64 = 6.5;
 /// 右下角同时展示的最大 Toast 数；超出时优先淘汰过期的普通提示。
 pub const MAX_VISIBLE_TOASTS: usize = 3;
 
@@ -55,16 +57,50 @@ pub enum ToastIcon {
     Refresh,
 }
 
+/// Toast 推送选项：统一通知入口用它传递业务 key、显式常驻和自定义时长。
+#[derive(Clone, Debug, Default)]
+pub struct ToastOptions {
+    /// 业务标识；同一 key 在有效期内的提示合并，并可用于成功后的精确清理。
+    pub key: Option<String>,
+    /// 是否常驻直到手动关闭；默认 false，警告/错误也按 TTL 自动消失。
+    pub sticky: bool,
+    /// 自定义自动消失秒数；sticky 时忽略。
+    pub ttl: Option<f64>,
+}
+
+impl ToastOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn sticky(mut self, sticky: bool) -> Self {
+        self.sticky = sticky;
+        self
+    }
+
+    pub fn ttl(mut self, ttl: f64) -> Self {
+        self.ttl = Some(ttl);
+        self
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub id: u64,
     pub kind: ToastKind,
     pub icon: ToastIcon,
     pub text: String,
+    /// 业务标识（可选），用于精确去重与清理。
+    pub key: Option<String>,
     pub created: f64,
-    /// 相同内容的提示在过期前重复出现时累加，界面显示 ×N。
+    /// 相同内容/同一 key 的提示在过期前重复出现时累加，界面显示 ×N。
     pub count: u32,
-    /// 错误/警告类提示常驻，直到用户手动关闭。
+    /// 显式设置的常驻提示，直到用户手动关闭；普通警告/错误默认不常驻。
     pub sticky: bool,
     /// 指针悬停时暂停自动消失计时。
     pub paused: bool,
@@ -566,18 +602,57 @@ impl Dock {
 
     /* ---------------- Toast ---------------- */
 
-    /// 推送一条 Toast：相同类型/文案在过期前合并为 ×N；错误提示常驻直到手动关闭；
-    /// 最多同时显示 [`MAX_VISIBLE_TOASTS`] 条，优先淘汰可自动消失的旧提示。
+    /// 推送一条普通 Toast：默认不常驻，成功/信息 3.2 秒、警告 6.5 秒自动消失；
+    /// 相同类型/文案在过期前合并为 ×N；最多同时显示 [`MAX_VISIBLE_TOASTS`] 条。
     pub fn push_toast(&mut self, kind: ToastKind, icon: ToastIcon, text: impl Into<String>) {
+        self.push_toast_with_options(kind, icon, text, ToastOptions::default());
+    }
+
+    /// 推送一条显式常驻 Toast，直到用户手动关闭。
+    pub fn push_sticky_toast(&mut self, kind: ToastKind, icon: ToastIcon, text: impl Into<String>) {
+        self.push_toast_with_options(
+            kind,
+            icon,
+            text,
+            ToastOptions::default().sticky(true),
+        );
+    }
+
+    /// 带选项的 Toast 推送：支持业务 key 去重/清理、显式常驻和自定义 TTL。
+    pub fn push_toast_with_options(
+        &mut self,
+        kind: ToastKind,
+        icon: ToastIcon,
+        text: impl Into<String>,
+        options: ToastOptions,
+    ) {
         let text = text.into();
-        let sticky = matches!(kind, ToastKind::Warn);
-        let ttl = if sticky { f64::INFINITY } else { TOAST_TTL };
-        if let Some(toast) = self
-            .toasts
-            .iter_mut()
-            .find(|toast| toast.kind == kind && toast.text == text)
-        {
+        let sticky = options.sticky;
+        let default_ttl = match kind {
+            ToastKind::Warn => TOAST_WARN_TTL,
+            ToastKind::Info | ToastKind::Ok => TOAST_TTL,
+        };
+        let ttl = if sticky {
+            f64::INFINITY
+        } else {
+            options.ttl.unwrap_or(default_ttl).max(0.5)
+        };
+        let key = options.key;
+        let existing = if let Some(key) = key.as_deref() {
+            self.toasts
+                .iter_mut()
+                .find(|toast| toast.key.as_deref() == Some(key))
+        } else {
+            self.toasts
+                .iter_mut()
+                .find(|toast| toast.kind == kind && toast.text == text)
+        };
+        if let Some(toast) = existing {
+            toast.kind = kind;
             toast.icon = icon;
+            toast.text = text;
+            toast.key = key;
+            toast.sticky = sticky;
             toast.count = toast.count.saturating_add(1);
             toast.remaining = ttl;
             if !toast.paused {
@@ -599,6 +674,7 @@ impl Dock {
             kind,
             icon,
             text,
+            key,
             created: self.clock,
             count: 1,
             sticky,
@@ -613,6 +689,21 @@ impl Dock {
         let before = self.toasts.len();
         self.toasts.retain(|toast| toast.id != id);
         self.toasts.len() != before
+    }
+
+    /// 按业务 key 关闭 Toast（成功/状态恢复后精确清理旧失败提示）。
+    pub fn dismiss_toasts_by_key(&mut self, key: &str) -> usize {
+        let before = self.toasts.len();
+        self.toasts
+            .retain(|toast| toast.key.as_deref() != Some(key));
+        before - self.toasts.len()
+    }
+
+    /// 关闭文案以 `prefix` 开头的 Toast（兼容没有 key 的旧提示）。
+    pub fn dismiss_toasts_with_prefix(&mut self, prefix: &str) -> usize {
+        let before = self.toasts.len();
+        self.toasts.retain(|toast| !toast.text.starts_with(prefix));
+        before - self.toasts.len()
     }
 
     /// 指针进入/离开 Toast 时暂停或恢复自动消失计时（错误提示本身常驻，不需暂停）。
@@ -1724,16 +1815,16 @@ mod tests {
     }
 
     #[test]
-    fn toasts_dedupe_cap_sticky_and_hover_pause() {
+    fn toasts_dedupe_cap_ttl_sticky_and_hover_pause() {
         let mut d = Dock::with_items(vec![test_item("reg-a", "Alpha", "system")]);
         d.push_toast(ToastKind::Info, ToastIcon::Info, "same");
         d.push_toast(ToastKind::Info, ToastIcon::Info, "same");
         assert_eq!(d.toasts.len(), 1);
         assert_eq!(d.toasts[0].count, 2);
 
-        // 错误提示常驻，不会随普通提示一起过期。
+        // 警告默认不常驻，按较长 TTL 自动消失；完整信息由活动中心持久保存。
         d.push_toast(ToastKind::Warn, ToastIcon::Info, "boom");
-        assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn && t.sticky));
+        assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn && !t.sticky));
         d.tick(0.1);
         let hovered_id = d
             .toasts
@@ -1743,21 +1834,76 @@ mod tests {
             .unwrap();
         d.set_toast_hover(hovered_id, true);
         assert!(d.toasts.iter().any(|t| t.id == hovered_id && t.paused));
-        d.tick(10.0);
+        d.tick(3.0);
+        // 悬停暂停普通提示，但警告提示不暂停。
         assert!(d.toasts.iter().any(|t| t.id == hovered_id));
         assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn));
+        d.tick(7.0);
+        // 警告提示在 6.5s 后自动消失，而悬停中的普通提示仍保留。
+        assert!(d.toasts.iter().any(|t| t.id == hovered_id));
+        assert!(!d.toasts.iter().any(|t| t.kind == ToastKind::Warn));
         d.set_toast_hover(hovered_id, false);
         d.tick(20.0);
         assert!(!d.toasts.iter().any(|t| t.id == hovered_id));
-        assert!(d.toasts.iter().any(|t| t.kind == ToastKind::Warn));
 
-        // 超出上限时淘汰旧的普通提示/旧错误，不无限堆叠。
+        // 显式 sticky 才常驻；相同 key 合并并可按 key 精确清理。
+        d.push_sticky_toast(ToastKind::Warn, ToastIcon::Info, "sticky");
+        assert!(d.toasts.iter().any(|t| t.sticky));
+        d.push_toast_with_options(
+            ToastKind::Warn,
+            ToastIcon::Info,
+            "failed once",
+            ToastOptions::new().key("plugin-op"),
+        );
+        d.push_toast_with_options(
+            ToastKind::Warn,
+            ToastIcon::Info,
+            "failed twice",
+            ToastOptions::new().key("plugin-op"),
+        );
+        assert_eq!(
+            d.toasts
+                .iter()
+                .filter(|t| t.key.as_deref() == Some("plugin-op"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            d.toasts
+                .iter()
+                .find(|t| t.key.as_deref() == Some("plugin-op"))
+                .unwrap()
+                .count,
+            2
+        );
+        d.tick(100.0);
+        assert!(d.toasts.iter().any(|t| t.sticky));
+        assert!(d.toasts.iter().all(|t| t.key.as_deref() != Some("plugin-op")));
+
+        // 相同 key 的未过期提示可以被精确清理。
+        d.push_toast_with_options(
+            ToastKind::Warn,
+            ToastIcon::Info,
+            "failed again",
+            ToastOptions::new().key("plugin-op"),
+        );
+        assert_eq!(d.dismiss_toasts_by_key("plugin-op"), 1);
+        assert!(d.toasts.iter().all(|t| t.key.as_deref() != Some("plugin-op")));
+
+        // 超出上限时淘汰旧的普通提示；全部常驻时淘汰最早一条。
         for i in 0..6 {
             d.push_toast(ToastKind::Warn, ToastIcon::Info, format!("err-{i}"));
         }
         assert_eq!(d.toasts.len(), MAX_VISIBLE_TOASTS);
         assert!(d.dismiss_toast(d.toasts[0].id));
         assert_eq!(d.toasts.len(), MAX_VISIBLE_TOASTS - 1);
+
+        d.toasts.clear();
+        d.push_toast(ToastKind::Warn, ToastIcon::Info, "uninstall failed: locked");
+        d.push_toast(ToastKind::Info, ToastIcon::Info, "unrelated");
+        assert_eq!(d.dismiss_toasts_with_prefix("uninstall failed:"), 1);
+        assert!(d.toasts.iter().all(|t| !t.text.starts_with("uninstall failed:")));
+        assert!(d.toasts.iter().any(|t| t.text == "unrelated"));
     }
 
     #[test]

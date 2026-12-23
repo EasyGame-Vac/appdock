@@ -1,8 +1,9 @@
 //! 左侧栏：软件分类、快捷筛选、存储占用与扫描状态。
 
+use crate::i18n::text;
 use appdock_core::{CATEGORIES, Scope, category_color};
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, Tx, col, el, icon, row, spacer};
 
 use crate::AppState;
 use crate::components::common::{accent_ink, dot, micro, selected_accent};
@@ -193,9 +194,9 @@ pub fn sidebar(s: &AppState) -> El {
 
     let unknown = dock.size_unknown_count();
     let right_micro = if unknown > 0 {
-        format!("{unknown} 个大小未知")
+        crate::i18n::trf("{} 个大小未知", &[&unknown.to_string()])
     } else {
-        "大小均已知".to_string()
+        crate::i18n::tr("大小均已知")
     };
 
     let storage = col()
@@ -226,7 +227,10 @@ pub fn sidebar(s: &AppState) -> El {
             row()
                 .w_full()
                 .justify_between()
-                .child(micro(format!("{} 个软件", dock.active_count()), muted()))
+                .child(micro(
+                    crate::i18n::trf("{} 个软件", &[&dock.active_count().to_string()]),
+                    muted(),
+                ))
                 .child(micro(right_micro, muted())),
         );
 
@@ -235,24 +239,26 @@ pub fn sidebar(s: &AppState) -> El {
         (
             accent,
             if dock.items.is_empty() {
-                "正在扫描本机软件…".to_string()
+                crate::i18n::tr("正在扫描本机软件…")
             } else {
-                format!("正在重新扫描… 当前 {} 个软件", dock.active_count())
+                crate::i18n::trf(
+                    "正在重新扫描… 当前 {} 个软件",
+                    &[&dock.active_count().to_string()],
+                )
             },
         )
     } else {
-        (
-            if dock.last_error.is_some() && dock.items.is_empty() {
-                warn()
-            } else {
-                ok()
-            },
-            format!(
-                "上次扫描：{} · {} 个软件",
-                dock.last_scan_label(),
-                dock.active_count()
-            ),
-        )
+        let color = if dock.last_error.is_some() && dock.items.is_empty() {
+            warn()
+        } else {
+            ok()
+        };
+        let last_scan = crate::i18n::tr(&dock.last_scan_label());
+        let note = crate::i18n::trf(
+            "上次扫描：{} · {} 个软件",
+            &[&last_scan, &dock.active_count().to_string()],
+        );
+        (color, note)
     };
 
     let scan_note = row()

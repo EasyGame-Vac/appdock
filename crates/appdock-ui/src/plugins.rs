@@ -198,6 +198,13 @@ pub enum PluginActivityEvent {
         plugin_name: String,
         error: Option<String>,
     },
+    /// 插件 action 失败：页面/组件内联展示错误，同时由宿主写入活动中心完整详情。
+    ActionFailed {
+        plugin_id: String,
+        plugin_name: String,
+        action: String,
+        error: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -224,6 +231,7 @@ enum PluginMsg {
     Action {
         item_id: u64,
         seq: u64,
+        action: String,
         result: Result<PluginActionResponse, String>,
     },
     PageRender {
@@ -234,6 +242,7 @@ enum PluginMsg {
     PageAction {
         key: String,
         seq: u64,
+        action: String,
         result: Result<PluginActionResponse, String>,
     },
     TaskProgress {
@@ -1608,6 +1617,7 @@ impl PluginState {
             let _ = tx.send(PluginMsg::Action {
                 item_id,
                 seq,
+                action,
                 result,
             });
             if let Some(wake) = wake {
@@ -1662,6 +1672,7 @@ impl PluginState {
                 Ok(PluginMsg::Action {
                     item_id,
                     seq,
+                    action,
                     result,
                 }) => {
                     let accepted = match self.renders.get_mut(&item_id) {
@@ -1741,7 +1752,16 @@ impl PluginState {
                         }
                         Err(e) => {
                             if let Some(entry) = self.renders.get_mut(&item_id) {
-                                entry.action_error = Some(e);
+                                entry.action_error = Some(e.clone());
+                            }
+                            let ctx = self.widget_context.get(&item_id).cloned();
+                            if let Some(ctx) = ctx {
+                                self.pending_activity.push(PluginActivityEvent::ActionFailed {
+                                    plugin_id: ctx.plugin_id,
+                                    plugin_name: ctx.plugin_name,
+                                    action,
+                                    error: e,
+                                });
                             }
                         }
                     }
@@ -1779,7 +1799,12 @@ impl PluginState {
                         }
                     }
                 }
-                Ok(PluginMsg::PageAction { key, seq, result }) => {
+                Ok(PluginMsg::PageAction {
+                    key,
+                    seq,
+                    action,
+                    result,
+                }) => {
                     let accepted = match self.page_renders.get_mut(&key) {
                         Some(entry) if entry.seq == seq => {
                             entry.pending_action = None;
@@ -1862,7 +1887,16 @@ impl PluginState {
                                 if let Some(previous) = entry.optimistic_ui.take() {
                                     entry.ui = Some(previous);
                                 }
-                                entry.action_error = Some(e);
+                                entry.action_error = Some(e.clone());
+                            }
+                            let ctx = self.page_context.get(&key).cloned();
+                            if let Some(ctx) = ctx {
+                                self.pending_activity.push(PluginActivityEvent::ActionFailed {
+                                    plugin_id: ctx.plugin_id,
+                                    plugin_name: ctx.plugin_name,
+                                    action,
+                                    error: e,
+                                });
                             }
                         }
                     }
@@ -2285,7 +2319,12 @@ impl PluginState {
                 &host_context,
                 Duration::from_secs(30),
             );
-            let _ = tx.send(PluginMsg::PageAction { key, seq, result });
+            let _ = tx.send(PluginMsg::PageAction {
+                key,
+                seq,
+                action,
+                result,
+            });
             if let Some(wake) = wake {
                 wake();
             }
@@ -2618,6 +2657,16 @@ impl PluginState {
 }
 
 #[cfg(test)]
+impl PluginState {
+    pub(crate) fn test_insert_widget_render(&mut self, item_id: u64, ui: PluginUiNode) {
+        let mut entry = WidgetRender::new(0.0);
+        entry.loading = false;
+        entry.ui = Some(ui);
+        self.renders.insert(item_id, entry);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use appdock_core::plugins::{PluginAlign, PluginDialog, PluginLayout, PluginSurface};
@@ -2733,6 +2782,7 @@ mod tests {
         let _ = state.tx.send(PluginMsg::Action {
             item_id: 7,
             seq: 3,
+            action: "test".into(),
             result: Ok(PluginActionResponse {
                 toast: Some("已提交".into()),
                 ui: Some(input_ui("commitMessage")),
@@ -2766,6 +2816,7 @@ mod tests {
         let _ = state.tx.send(PluginMsg::Action {
             item_id: 7,
             seq: 2,
+            action: "test".into(),
             result: Ok(PluginActionResponse {
                 toast: Some("过期".into()),
                 ui: None,
@@ -2798,6 +2849,7 @@ mod tests {
         let _ = state.tx.send(PluginMsg::PageAction {
             key: key.clone(),
             seq: 5,
+            action: "test".into(),
             result: Ok(PluginActionResponse {
                 toast: Some("已提交".into()),
                 ui: Some(input_ui("commitMessage")),
@@ -2876,6 +2928,7 @@ mod tests {
         let _ = state.tx.send(PluginMsg::PageAction {
             key: key.clone(),
             seq: 2,
+            action: "test".into(),
             result: Ok(action),
         });
         let (changed, _) = state.poll_messages();
@@ -3154,6 +3207,7 @@ mod tests {
         let _ = state.tx.send(PluginMsg::PageAction {
             key,
             seq: 7,
+            action: "test".into(),
             result: Err("git 操作失败".into()),
         });
         let (changed, _) = state.poll_messages();
@@ -3176,6 +3230,7 @@ mod tests {
         let _ = state.tx.send(PluginMsg::PageAction {
             key,
             seq: 9,
+            action: "test".into(),
             result: Ok(PluginActionResponse {
                 toast: None,
                 ui: Some(checkbox_ui(true)),

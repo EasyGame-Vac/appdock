@@ -1,6 +1,7 @@
 //! 卸载确认弹窗：调用软件自带的卸载程序。
 
-use rune::{Align, Color, Cursor, El, Tx, col, el, row, text};
+use crate::i18n::text;
+use rune::{Align, Color, Cursor, El, Tx, col, el, row};
 
 use crate::AppState;
 use crate::art::app_icon_tile;

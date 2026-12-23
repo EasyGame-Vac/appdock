@@ -1,7 +1,8 @@
 //! 「音乐」组件：本地音频播放（MP3 / FLAC / WAV / M4A / OGG 等），带播放列表与音量控制。
 
+use crate::i18n::text;
 use appdock_core::{ToastIcon, ToastKind};
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, spacer};
 
 use crate::AppState;
 use crate::icons;

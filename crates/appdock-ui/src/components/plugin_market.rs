@@ -1,9 +1,10 @@
 //! 插件管理弹窗：左侧已安装插件列表 + 右侧详情 / 待添加插件来源扫描列表。
 
+use crate::i18n::text;
 use std::collections::HashMap;
 
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text_input};
 
 use crate::AppState;
 use crate::plugin_market::{MarketTab, PluginMarketState};
@@ -548,21 +549,9 @@ fn plugin_detail_view(s: &AppState) -> El {
                 .font(T_CARD_NAME)
                 .color(foreground()),
         )
-        .child(
-            text("宿主级设置：启用/禁用、检查更新、打开目录与卸载。")
-                .font(T_MICRO)
-                .color(muted())
-                .wrap(),
-        )
+
         .child(actions);
-    if !has_source {
-        settings = settings.child(
-            text("该插件没有记录 GitHub 来源（例如从本地来源添加），无法检查更新。")
-                .font(T_MICRO)
-                .color(muted())
-                .wrap(),
-        );
-    }
+
     if let Some(pid) = pid.as_deref()
         && s.market.confirm_uninstall.as_deref() == Some(pid)
     {
@@ -679,25 +668,14 @@ fn installed_sidebar(s: &AppState) -> El {
                 .w_full()
                 .padding(10.0)
                 .gap(4.0)
-                .child(text("还没有插件").font(T_SIDE_ITEM).color(foreground()))
-                .child(
-                    text("点击上方「添加插件」从本地目录或 GitHub 安装。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
-                ),
+                .child(text("还没有插件").font(T_SIDE_ITEM).color(foreground())),
         );
     } else {
         for info in &s.plugins.plugins {
             list = list.child(installed_plugin_row(s, info));
         }
     }
-    list = list.child(
-        text("内置插件（软件库、本地项目、音乐、系统媒体）随客户端提供，不在此管理。")
-            .font(T_MICRO)
-            .color(muted())
-            .wrap(),
-    );
+
 
     col()
         .key("market-installed")
@@ -725,14 +703,7 @@ fn detail_empty_state() -> El {
                 .font(T_EMPTY_TITLE)
                 .color(foreground()),
         )
-        .child(
-            text("插件详情会显示插件信息与宿主级设置，也可以点击左侧「添加插件」安装新插件。")
-                .font(T_SMALL)
-                .color(muted())
-                .align(Align::Center)
-                .wrap()
-                .max_w(420.0),
-        )
+
 }
 
 fn pending_origin_label(origin: &crate::plugin_market::PendingPluginOrigin) -> String {
@@ -936,7 +907,7 @@ fn add_plugin_panel(s: &AppState) -> El {
     let input = text_input(&s.market.add_input, TextStyle::new(12.5, 500.0))
         .key("market-add-source-input")
         .label("插件来源")
-        .placeholder("输入本地目录或 GitHub 地址，例如 D:\\Self\\appdock-plugins 或 https://github.com/EasyGame-Vac/appdock-plugins", muted())
+        .placeholder(crate::i18n::tr("本地目录或 GitHub 地址"), muted())
         .color(foreground())
         .h(36.0)
         .px(12.0)
@@ -972,12 +943,7 @@ fn add_plugin_panel(s: &AppState) -> El {
                                 .font(T_SECTION)
                                 .color(foreground()),
                         )
-                        .child(
-                            text("输入本地目录或 GitHub 地址，自动扫描该来源里的所有插件并加入待添加列表")
-                                .font(T_MICRO)
-                                .color(muted())
-                                .truncate(),
-                        ),
+
                 )
                 .child(small_button(
                     "market-add-back",
@@ -1025,17 +991,20 @@ fn add_plugin_panel(s: &AppState) -> El {
                         );
                     },
                 ))
-                .child(
-                    text("来源仅用于本次扫描，不会记录为本地插件目录。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
-                ),
+
         );
     if let Some(err) = &s.market.add_input_error {
         root = root.child(notice_row(
             "market-add-input-error",
             "来源无效",
+            err,
+            true,
+        ));
+    }
+    if let Some(err) = &s.market.add_history_error {
+        root = root.child(notice_row(
+            "market-add-history-error",
+            "扫描记录读写失败",
             err,
             true,
         ));
@@ -1085,14 +1054,7 @@ fn add_plugin_panel(s: &AppState) -> El {
                         .font(T_EMPTY_TITLE)
                         .color(foreground()),
                 )
-                .child(
-                    text("在上方输入本地目录或 GitHub 地址后点击「扫描」，发现的插件会显示在这里，并根据是否已安装标记状态。")
-                        .font(T_SMALL)
-                        .color(muted())
-                        .align(Align::Center)
-                        .wrap()
-                        .max_w(460.0),
-                ),
+
         );
     }
     for source in &s.market.add_sources {
@@ -1233,11 +1195,7 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
                         .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
                         .color(foreground()),
                 )
-                .child(
-                    text("左侧选择已安装插件查看详情与设置，或添加本地 / GitHub 插件")
-                        .font(T_SMALL)
-                        .color(muted()),
-                ),
+
         )
         .child(close_btn);
 
@@ -1290,7 +1248,7 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
         .items_start()
         .child(icon(&crate::icons::SHIELD, 13.0).color(muted()))
         .child(
-            text("插件会在本机以当前用户权限执行任意代码，请只安装你信任的来源；安装前会展示 plugin.json 预览。GitHub 探索结果未经过官方审核。")
+            text("插件以当前用户权限执行任意代码，请只安装可信来源。")
                 .font(T_MICRO)
                 .color(muted())
                 .wrap()

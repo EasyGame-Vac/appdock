@@ -1,12 +1,10 @@
 //! 控制台桌面元素渲染：系统功能 / 小组件 / AppIcon / 文件夹，以及编辑态控件与拖拽回调。
 
+use crate::i18n::text;
 use std::time::Duration;
 
 use rune::tok::TextStyle;
-use rune::{
-    Align, Color, Cursor, Curve, Drag, Easing, El, Icon, LoopSpec, Phase, Tx, col, el, icon, row,
-    text,
-};
+use rune::{Align, Color, Cursor, Curve, Drag, Easing, El, Icon, LoopSpec, Phase, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::components::common::accent_ink;

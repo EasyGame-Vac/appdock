@@ -2,9 +2,10 @@
 //! - 小组件页：内置小组件、可选「系统功能」卡片、插件小组件；点击添加后关闭面板。
 //! - 应用页：搜索已安装软件，点击「添加」后条目变为「已添加」禁用态，面板保持打开可连续添加。
 
+use crate::i18n::text;
 use appdock_core::AppItem;
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text_input};
 
 use crate::AppState;
 use crate::components::common::accent_ink;
@@ -100,13 +101,12 @@ fn widget_row(
     ic: &'static rune::Icon,
     color: Color,
     title: String,
-    desc: String,
     sub: String,
     button: El,
 ) -> El {
     row().key(key)
         .w_full()
-        .h(84.0)
+        .h(64.0)
         .px(14.0)
         .gap(12.0)
         .items_center()
@@ -114,17 +114,16 @@ fn widget_row(
         .fill(overlay(0.025))
         .border(1.0, overlay(0.07))
         .child(
-            el().size(44.0, 44.0)
-                .radius(12.0)
+            el().size(40.0, 40.0)
+                .radius(11.0)
                 .fill(color.alpha(0.12))
                 .border(1.0, color.alpha(0.18))
                 .center()
-                .child(icon(ic, 21.0).color(accent_ink(color))),
+                .child(icon(ic, 19.0).color(accent_ink(color))),
         )
         .child(
             col().grow(1.0).min_w(0.0).gap(2.0)
                 .child(text(title).font(T_CARD_NAME).color(foreground()).truncate())
-                .child(text(desc).font(T_MICRO).color(muted()).truncate())
                 .child(text(sub).font(T_MICRO).color(muted()).truncate()),
         )
         .child(button)
@@ -185,7 +184,6 @@ fn widgets_tab(s: &AppState) -> El {
             ic,
             color,
             kind.title().to_string(),
-            kind.description().to_string(),
             sub,
             add_pill(if count > 0 { "再添加" } else { "+ 添加" }, true, move |s, _tx| {
                 s.console_add_widget(kind);
@@ -200,11 +198,10 @@ fn widgets_tab(s: &AppState) -> El {
         &icons::GRID,
         hex(0x0ea5e9),
         "系统功能".into(),
-        "扫描软件、主题、配置目录与项目仓库快捷入口".into(),
         if system_present {
             "已添加".into()
         } else {
-            "可选小组件，不再默认预置".into()
+            "尚未添加".into()
         },
         add_pill(
             if system_present { "已添加" } else { "+ 添加" },
@@ -237,15 +234,7 @@ fn widgets_tab(s: &AppState) -> El {
             let sub = if count > 0 {
                 format!("已添加 {count} 个 · 来自 {}", manifest.name)
             } else {
-                format!(
-                    "{} · 来自 {}",
-                    if widget.description.trim().is_empty() {
-                        "插件组件"
-                    } else {
-                        widget.description.as_str()
-                    },
-                    manifest.name
-                )
+                format!("来自 {}", manifest.name)
             };
             let plugin_id = manifest.id.clone();
             let widget_id = widget.id.clone();
@@ -254,7 +243,6 @@ fn widgets_tab(s: &AppState) -> El {
                 plugin_icon(&widget.icon),
                 accent,
                 widget.title.clone(),
-                widget.description.clone(),
                 sub,
                 add_pill("+ 添加", true, move |s, _tx| {
                     s.console_add_plugin_widget(&plugin_id, &widget_id);
@@ -366,10 +354,6 @@ fn apps_tab(s: &AppState) -> El {
     let mut apps: Vec<&AppItem> = dock.active().collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
     let total = apps.len();
-    let on_desktop_count = apps
-        .iter()
-        .filter(|a| s.console.app_on_desktop(&a.id))
-        .count();
     let filtered: Vec<&AppItem> = apps
         .into_iter()
         .filter(|a| {
@@ -384,7 +368,7 @@ fn apps_tab(s: &AppState) -> El {
     let search = text_input(&s.console.picker_search, TextStyle::new(13.0, 500.0))
         .key("picker-app-search")
         .label("搜索已安装软件")
-        .placeholder("搜索软件名称、发布者或 ID…", muted())
+        .placeholder(crate::i18n::tr("搜索软件名称、发布者或 ID…"), muted())
         .color(foreground())
         .h(40.0)
         .w_full()
@@ -434,13 +418,7 @@ fn apps_tab(s: &AppState) -> El {
         }
     }
 
-    let note = if total > 0 && on_desktop_count >= total && query.is_empty() {
-        "所有已安装软件都在桌面上了"
-    } else if query.is_empty() {
-        "点击「添加」后条目变为「已添加」，可连续添加；关闭面板用 Esc 或右上角 ×"
-    } else {
-        "清除搜索可回到全部软件"
-    };
+
 
     col().key("picker-apps-tab")
         .w_full()
@@ -448,13 +426,9 @@ fn apps_tab(s: &AppState) -> El {
         .transition(rise_transition())
         .child(search)
         .child(
-            row().w_full().items_center().justify_between()
-                .child(
-                    text(format!("显示 {} / {} 个软件", filtered.len(), total))
-                        .font(T_MICRO)
-                        .color(muted()),
-                )
-                .child(text(note).font(T_MICRO).color(muted())),
+            text(format!("显示 {} / {} 个软件", filtered.len(), total))
+                .font(T_MICRO)
+                .color(muted()),
         )
         .child(list)
 }

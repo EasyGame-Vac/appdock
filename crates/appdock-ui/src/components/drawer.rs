@@ -1,8 +1,9 @@
 //! 更新中心弹窗：winget 可用更新列表、单个/全部更新进度与本次已更新记录。
 
+use crate::i18n::text;
 use appdock_core::{AppItem, AppSource, UpdateInfo};
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::art::art_layers;
@@ -191,7 +192,6 @@ pub fn drawer(s: &AppState, viewport: Viewport) -> El {
             el().key("drawer-stop-updates")
                 .role("button")
                 .label("停止更新并清空队列")
-                .help("终止正在执行的 winget 更新并清空剩余队列")
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
@@ -229,21 +229,21 @@ pub fn drawer(s: &AppState, viewport: Viewport) -> El {
                     &icons::REFRESH,
                     accent,
                     "正在检查更新…",
-                    "winget 正在查询本机已安装软件的可用更新。".into(),
+                    String::new(),
                 )
             } else if let Some(err) = &dock.updates_error {
                 (
                     &icons::REFRESH,
                     danger_soft(),
                     "检查更新失败",
-                    format!("{err}\n请点击上方「检查更新」重试。"),
+                    err.clone(),
                 )
             } else if dock.updates_checked_at.is_none() {
                 (
                     &icons::REFRESH,
                     accent,
                     "尚未检查更新",
-                    "点击上方「检查更新」，通过 winget 查询可用更新。".into(),
+                    String::new(),
                 )
             } else {
                 (
@@ -396,22 +396,9 @@ pub fn drawer(s: &AppState, viewport: Viewport) -> El {
                         .min_w(0.0)
                         .gap(2.0)
                         .child(text("自动检查更新").font(T_SMALL).color(foreground()))
-                        .child(
-                            text("软件扫描完成后自动通过 winget 检查可用更新")
-                                .font(T_MICRO)
-                                .color(muted())
-                                .truncate(),
-                        ),
+
                 )
                 .child(auto_check_switch(auto_check, accent)),
-        )
-        .child(
-            text(
-                "更新由 winget 执行（winget upgrade），过程中可能弹出权限确认 · 完成后自动重新扫描",
-            )
-            .font(T_MICRO)
-            .color(muted())
-            .wrap(),
         );
 
     let dialog = col()

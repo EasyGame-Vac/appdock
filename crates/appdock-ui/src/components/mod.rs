@@ -10,6 +10,7 @@ pub mod detail;
 pub mod drawer;
 pub mod library;
 pub mod modal;
+pub mod plugin_dialog;
 pub mod plugin_market;
 pub mod plugin_page;
 pub mod settings;
@@ -180,6 +181,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // 右下角小坞全身像入口：所有页面（含全屏大屏模式）显示，仅助手面板打开时隐藏。
     if !s.assistant.open {
         root = root.child(assistant::mascot_button(s));
+    }
+
+    // 插件小组件的声明式二级弹窗（dialog 节点）：挂在控制台内容区上方、顶栏下方，
+    // 与应用弹窗共用同一套层级（应用弹窗在其上方，顶栏始终最上）。
+    for overlay in plugin_dialog::widget_dialog_overlays(s) {
+        root = root.child(overlay);
     }
 
     // 所有遮罩与弹窗分层挂载：弹窗遮罩只覆盖顶栏以下的内容区（顶栏保持清晰），

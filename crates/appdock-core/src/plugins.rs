@@ -1235,7 +1235,7 @@ impl HostContext {
     pub fn current(dark: bool) -> Self {
         Self {
             host_version: env!("CARGO_PKG_VERSION").to_string(),
-            locale: system_locale(),
+            locale: appdock_i18n::current_locale(),
             theme_mode: if dark { "dark" } else { "light" }.to_string(),
         }
     }
@@ -1248,34 +1248,6 @@ impl HostContext {
             theme_mode: "dark".to_string(),
         }
     }
-}
-
-fn system_locale() -> String {
-    #[cfg(windows)]
-    {
-        use winreg::RegKey;
-        use winreg::enums::HKEY_CURRENT_USER;
-
-        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(r"Control Panel\International")
-            && let Ok(name) = key.get_value::<String, _>("LocaleName")
-        {
-            let name = name.trim();
-            if !name.is_empty() {
-                return name.to_string();
-            }
-        }
-    }
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Some(value) = std::env::var_os(key) {
-            let value = value.to_string_lossy();
-            let first = value.split('.').next().unwrap_or("").trim();
-            if !first.is_empty() {
-                return first.replace('_', "-");
-            }
-        }
-    }
-    "und".to_string()
 }
 
 fn attach_host_context(request: &mut Value, context: &HostContext) {

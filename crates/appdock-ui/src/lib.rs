@@ -8,12 +8,14 @@
 pub mod activity;
 pub mod ai;
 pub mod art;
+pub mod i18n;
 pub mod assistant;
 pub mod components;
 pub mod console;
 pub mod devctl;
 pub mod icons;
 pub mod media_session;
+pub mod notifications;
 pub mod pages;
 pub mod plugin_market;
 pub mod plugins;
@@ -37,6 +39,7 @@ use console::{
 };
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
+use notifications::Notice;
 use plugin_market::{MarketEffect, MarketTab, PendingInstallTarget, PluginMarketState};
 use plugins::PluginState;
 use rune::{Pixels, TextEdit, Tx, Waker};
@@ -314,6 +317,8 @@ pub struct Preferences {
     pub motion: MotionPref,
     /// 顶栏 / 侧边栏 / 面板 / 小组件等界面表面的不透明度（0.35~1.0）。
     pub ui_opacity: f32,
+    /// 界面语言：`system` 跟随系统，或 locale 标签（如 `zh-CN`、`en-US`）。
+    pub language: String,
     /// 允许本地 MCP 服务执行 AppDock 工具（只读与可撤销动作）。
     pub ai_enabled: bool,
     /// 内置助手使用的模型（provider/model#variant）；空字符串表示跟随 OpenCode 默认。
@@ -331,6 +336,7 @@ impl Default for Preferences {
             show_store_apps: true,
             motion: MotionPref::System,
             ui_opacity: theme::DEFAULT_UI_OPACITY,
+            language: "system".to_string(),
             ai_enabled: true,
             assistant_model: String::new(),
         }
@@ -353,6 +359,18 @@ pub fn config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// 初始化界面语言：加载内置/外部语言包并按 `settings.ini` 的 `language` 应用。
+/// 需要在窗口/托盘创建前调用；`AppState::default` 也会再次调用以支持测试。
+pub fn init_i18n() {
+    let config = config_dir();
+    crate::i18n::init_i18n(&config.join("locales"));
+    crate::i18n::load_plugin_locale_packs(&config.join("plugins"));
+    let prefs = Preferences::load();
+    if let Err(e) = crate::i18n::apply_language_pref(&prefs.language) {
+        eprintln!("AppDock: 应用界面语言失败：{e}");
+    }
+}
+
 impl Preferences {
     pub fn load() -> Self {
         match std::fs::read_to_string(prefs_path()) {
@@ -373,7 +391,7 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         format!(
-            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nai_enabled={}\nassistant_model={}\n",
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\n",
             self.theme.key(),
             self.color_theme.key(),
             self.plugin_theme
@@ -385,6 +403,7 @@ impl Preferences {
             u8::from(self.show_store_apps),
             self.motion.key(),
             self.ui_opacity,
+            self.language,
             u8::from(self.ai_enabled),
             self.assistant_model,
         )
@@ -450,6 +469,12 @@ impl Preferences {
                         && v.is_finite()
                     {
                         prefs.ui_opacity = v.clamp(theme::MIN_UI_OPACITY, 1.0);
+                    }
+                }
+                "language" => {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        prefs.language = value.to_string();
                     }
                 }
                 "ai_enabled" => {
@@ -698,6 +723,10 @@ pub(crate) struct ConsoleDropLanding {
 impl Default for AppState {
     fn default() -> Self {
         let prefs = Preferences::load();
+        crate::i18n::init_i18n(&config_dir().join("locales"));
+        if let Err(e) = crate::i18n::apply_language_pref(&prefs.language) {
+            eprintln!("AppDock: 应用界面语言失败：{e}");
+        }
         let mut dock = Dock::new();
         dock.set_auto_check_updates(prefs.auto_check_updates);
         dock.set_watch_running(prefs.watch_running);
@@ -757,6 +786,40 @@ impl Default for AppState {
     }
 }
 
+/// 复制文本到系统剪贴板（Windows 使用系统自带 `clip.exe`）。
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("clip.exe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("无法启动剪贴板命令：{e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("写入剪贴板失败：{e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("等待剪贴板命令失败：{e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("剪贴板命令退出码 {}", status.code().unwrap_or(-1)))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("当前平台不支持复制到剪贴板".into())
+    }
+}
+
 impl AppState {
     /// 启动 AppDock 自更新服务（由 `AppSpec::setup` 在拿到 Rune `Waker` 后调用）。
     pub fn start_updater(&mut self, waker: Waker) {
@@ -767,16 +830,11 @@ impl AppState {
     pub fn start_plugin_preinstall(&mut self) {
         self.repair_plugin_sources();
         if let Err(e) = self.plugins.start_preinstall_plugins() {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("预安装插件准备失败：{e}"),
-            );
-            let _ = self.activity.post_message(
-                NewMessage::new(
+            let _ = self.notify(
+                Notice::error(
                     ActivitySource::host("插件管理"),
-                    ActivityLevel::Error,
                     "预安装插件准备失败",
+                    "预安装插件准备失败，详情见活动中心",
                     e,
                 )
                 .key("plugin-preinstall-list-error"),
@@ -787,28 +845,42 @@ impl AppState {
     /// 为已安装但缺少来源记录的官方插件补全 `plugin-sources.json`，避免「检查更新」丢失。
     fn repair_plugin_sources(&mut self) {
         if let Err(e) = self.plugins.repair_sources_from_preinstall() {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("补全插件来源记录失败：{e}"),
+            let _ = self.notify(
+                Notice::error(
+                    ActivitySource::host("插件管理"),
+                    "补全插件来源记录失败",
+                    "补全插件来源记录失败，详情见活动中心",
+                    e,
+                )
+                .key("plugin-source-repair"),
             );
         }
         match crate::plugin_market::PluginMarketState::cached_index_entries() {
             Ok(Some(entries)) => {
                 if let Err(e) = self.plugins.repair_sources_from_entries(&entries) {
-                    self.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        format!("补全插件来源记录失败：{e}"),
+                    let _ = self.notify(
+                        Notice::error(
+                            ActivitySource::host("插件管理"),
+                            "补全插件来源记录失败",
+                            "补全插件来源记录失败，详情见活动中心",
+                            e,
+                        )
+                        .key("plugin-source-repair"),
                     );
                 }
             }
             Ok(None) => {}
-            Err(e) => self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("读取官方目录缓存失败：{e}"),
-            ),
+            Err(e) => {
+                let _ = self.notify(
+                    Notice::error(
+                        ActivitySource::host("插件管理"),
+                        "读取官方目录缓存失败",
+                        "读取官方目录缓存失败，详情见活动中心",
+                        e,
+                    )
+                    .key("plugin-index-cache-error"),
+                );
+            }
         }
     }
 
@@ -1531,6 +1603,19 @@ impl AppState {
                 format!("无法打开配置目录：{e}"),
             );
         }
+    }
+
+    pub fn set_language(&mut self, language: String, _tx: &mut Tx) {
+        let next = language.trim();
+        self.prefs.language = if next.is_empty() {
+            "system".to_string()
+        } else {
+            next.to_string()
+        };
+        if let Err(e) = crate::i18n::apply_language_pref(&self.prefs.language) {
+            eprintln!("AppDock: 应用界面语言失败：{e}");
+        }
+        self.save_prefs();
     }
 
     pub fn set_theme(&mut self, mode: ThemeMode, tx: &mut Tx) {
@@ -3630,6 +3715,23 @@ impl AppState {
                         changed |= self.activity.post_message(draft);
                     }
                 }
+                PluginActivityEvent::ActionFailed {
+                    plugin_id,
+                    plugin_name,
+                    action,
+                    error,
+                } => {
+                    changed |= self.notify(
+                        Notice::error(
+                            ActivitySource::plugin(&plugin_id, &plugin_name, false),
+                            format!("插件操作失败：{plugin_name}"),
+                            "插件操作失败，详情见活动中心",
+                            format!("操作：{action}\n错误：{error}"),
+                        )
+                        .key(format!("plugin-action-error-{plugin_id}-{action}"))
+                        .toast(false),
+                    );
+                }
                 PluginActivityEvent::PreinstallFinished {
                     plugin_id,
                     plugin_name,
@@ -3843,12 +3945,20 @@ impl AppState {
 
     pub fn plugin_set_enabled(&mut self, plugin_id: &str, on: bool) {
         match self.plugins.set_enabled(plugin_id, on) {
-            Ok(()) => {}
-            Err(e) => self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("设置插件状态失败：{e}"),
-            ),
+            Ok(()) => {
+                self.resolve_notification(&format!("plugin-set-enabled-{plugin_id}"));
+            }
+            Err(e) => {
+                let _ = self.notify(
+                    Notice::error(
+                        ActivitySource::host("插件管理"),
+                        format!("设置插件状态失败：{plugin_id}"),
+                        "设置插件状态失败，详情见活动中心",
+                        e,
+                    )
+                    .key(format!("plugin-set-enabled-{plugin_id}")),
+                );
+            }
         }
     }
 
@@ -3931,43 +4041,50 @@ impl AppState {
                         self.persist_console();
                     }
                     if let Err(e) = self.plugins.record_source(&id, &source, &manifest) {
-                        self.dock.push_toast(
-                            ToastKind::Warn,
-                            ToastIcon::Info,
-                            format!("插件已安装，但保存来源记录失败：{e}"),
+                        changed |= self.notify(
+                            Notice::error(
+                                ActivitySource::host("插件管理"),
+                                format!("插件 {} 来源记录保存失败", manifest.name),
+                                "插件已安装，但保存来源记录失败，详情见活动中心",
+                                e,
+                            )
+                            .key(format!("plugin-source-save-{id}")),
                         );
                     }
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    changed |= self.notify(
+                        Notice::success(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Success,
                             format!("已安装插件 {}", manifest.name),
-                            format!("版本 v{}", manifest.version),
+                            format!("已安装插件 {}", manifest.name),
                         )
-                        .key(format!("plugin-installed-{id}")),
+                        .detail(format!("版本 v{}", manifest.version))
+                        .key(format!("plugin-installed-{id}"))
+                        .toast(false)
+                        .activity(true),
                     );
                 }
                 MarketEffect::InstallFailed { error } => {
-                    // 具体失败原因在插件市场安装区已内联展示，这里只写入活动中心历史。
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    // 具体失败原因在插件市场安装区已内联展示，同时保留活动中心完整记录。
+                    changed |= self.notify(
+                        Notice::error(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Error,
                             "插件安装失败",
+                            "插件安装失败，详情见插件市场与活动中心",
                             error,
                         )
                         .key("plugin-install-result"),
                     );
                 }
                 MarketEffect::UpdateCheckFailed { plugin_id, error } => {
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    changed |= self.notify(
+                        Notice::error(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Error,
                             format!("检查插件 {plugin_id} 更新失败"),
+                            format!("检查插件 {plugin_id} 更新失败，详情见活动中心"),
                             error,
                         )
                         .key(format!("plugin-update-check-{plugin_id}"))
+                        .toast(false)
                         .action(ActivityAction::new(
                             "打开插件设置",
                             ActivityActionKind::OpenSettings,
@@ -3975,25 +4092,29 @@ impl AppState {
                     );
                 }
                 MarketEffect::UpdateAvailable { plugin_id, version } => {
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    changed |= self.notify(
+                        Notice::info(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Info,
                             format!("发现插件 {plugin_id} 新版本"),
-                            format!("版本 v{version} 已打开安装预览。"),
+                            format!("发现插件 {plugin_id} 新版本"),
                         )
-                        .key(format!("plugin-update-check-{plugin_id}")),
+                        .detail(format!("版本 v{version} 已打开安装预览。"))
+                        .key(format!("plugin-update-check-{plugin_id}"))
+                        .toast(false)
+                        .activity(true),
                     );
                 }
                 MarketEffect::UpdateUpToDate { plugin_id, version } => {
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    changed |= self.notify(
+                        Notice::success(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Success,
                             format!("插件 {plugin_id} 已是最新版"),
-                            format!("当前版本 v{version}。"),
+                            format!("插件 {plugin_id} 已是最新版"),
                         )
-                        .key(format!("plugin-update-check-{plugin_id}")),
+                        .detail(format!("当前版本 v{version}。"))
+                        .key(format!("plugin-update-check-{plugin_id}"))
+                        .toast(false)
+                        .activity(true),
                     );
                 }
                 MarketEffect::PendingInstalled { target, manifest } => {
@@ -4005,44 +4126,49 @@ impl AppState {
                     match target {
                         PendingInstallTarget::GitHub { source } => {
                             if let Err(e) = self.plugins.record_source(&id, &source, &manifest) {
-                                self.dock.push_toast(
-                                    ToastKind::Warn,
-                                    ToastIcon::Info,
-                                    format!("插件已添加，但保存来源记录失败：{e}"),
+                                changed |= self.notify(
+                                    Notice::error(
+                                        ActivitySource::host("插件管理"),
+                                        format!("插件 {} 来源记录保存失败", manifest.name),
+                                        "插件已添加，但保存来源记录失败，详情见活动中心",
+                                        e,
+                                    )
+                                    .key(format!("plugin-source-save-{id}")),
                                 );
                             }
                         }
                         PendingInstallTarget::Local { .. } => {
                             if let Err(e) = self.plugins.mark_local_installed(&id) {
-                                self.dock.push_toast(
-                                    ToastKind::Warn,
-                                    ToastIcon::Info,
-                                    format!("插件已添加，但保存本地来源记录失败：{e}"),
+                                changed |= self.notify(
+                                    Notice::error(
+                                        ActivitySource::host("插件管理"),
+                                        format!("插件 {} 本地来源记录保存失败", manifest.name),
+                                        "插件已添加，但保存本地来源记录失败，详情见活动中心",
+                                        e,
+                                    )
+                                    .key(format!("plugin-source-save-{id}")),
                                 );
                             }
                         }
                     }
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    changed |= self.notify(
+                        Notice::success(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Success,
                             format!("已添加插件 {}", manifest.name),
-                            format!("版本 v{}", manifest.version),
+                            format!("已添加插件 {}", manifest.name),
                         )
-                        .key(format!("plugin-installed-{id}")),
+                        .detail(format!("版本 v{}", manifest.version))
+                        .key(format!("plugin-installed-{id}"))
+                        .toast(false)
+                        .activity(true),
                     );
                 }
                 MarketEffect::PendingInstallFailed { error } => {
-                    self.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        "添加插件失败，详情见添加插件页面与活动中心",
-                    );
-                    changed |= self.activity.post_message(
-                        NewMessage::new(
+                    changed |= self.notify(
+                        Notice::error(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Error,
                             "插件添加失败",
+                            "添加插件失败，详情见添加插件页面与活动中心",
                             error,
                         )
                         .key("plugin-install-result"),
@@ -4053,10 +4179,14 @@ impl AppState {
         if changed && self.market.index_loaded {
             let entries = self.market.index_entries.clone();
             if let Err(e) = self.plugins.repair_sources_from_entries(&entries) {
-                self.dock.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Info,
-                    format!("补全插件来源记录失败：{e}"),
+                changed |= self.notify(
+                    Notice::error(
+                        ActivitySource::host("插件管理"),
+                        "补全插件来源记录失败",
+                        "补全插件来源记录失败，详情见活动中心",
+                        e,
+                    )
+                    .key("plugin-source-repair"),
                 );
             }
         }
@@ -4101,10 +4231,14 @@ impl AppState {
 
     pub fn plugin_check_update(&mut self, plugin_id: &str) {
         let Some(source) = self.plugins.source_as_github(plugin_id) else {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                "该插件没有记录 GitHub 来源，无法检查更新",
+            let _ = self.notify(
+                Notice::warning(
+                    ActivitySource::host("插件管理"),
+                    "无法检查插件更新",
+                    "该插件没有记录 GitHub 来源，无法检查更新",
+                    "该插件没有记录 GitHub 来源，无法检查更新",
+                )
+                .activity(false),
             );
             return;
         };
@@ -4115,18 +4249,26 @@ impl AppState {
             .find(|p| p.id() == Some(plugin_id))
             .cloned()
         else {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("找不到插件 {plugin_id}"),
+            let _ = self.notify(
+                Notice::warning(
+                    ActivitySource::host("插件管理"),
+                    "无法检查插件更新",
+                    format!("找不到插件 {plugin_id}"),
+                    format!("找不到插件 {plugin_id}"),
+                )
+                .activity(false),
             );
             return;
         };
         let Some(manifest) = info.manifest else {
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                "插件清单无效，无法检查更新",
+            let _ = self.notify(
+                Notice::warning(
+                    ActivitySource::host("插件管理"),
+                    "无法检查插件更新",
+                    "插件清单无效，无法检查更新",
+                    "插件清单无效，无法检查更新",
+                )
+                .activity(false),
             );
             return;
         };
@@ -4142,22 +4284,28 @@ impl AppState {
                 self.market.close_detail();
                 self.select_first_plugin_if_none();
                 self.market.preview = None;
-                self.activity.post_message(
-                    NewMessage::new(
+                let _ = self.notify(
+                    Notice::success(
                         ActivitySource::host("插件管理"),
-                        ActivityLevel::Success,
                         format!("已卸载插件 {plugin_id}"),
-                        "插件目录与来源记录已移除。",
+                        format!("已卸载插件 {plugin_id}"),
                     )
-                    .key(format!("plugin-uninstalled-{plugin_id}")),
+                    .detail("插件目录与来源记录已移除。")
+                    .key(format!("plugin-uninstall-{plugin_id}"))
+                    .toast(false)
+                    .activity(true),
                 );
             }
             Err(e) => {
                 self.market.confirm_uninstall = None;
-                self.dock.push_toast(
-                    ToastKind::Warn,
-                    ToastIcon::Info,
-                    format!("卸载插件失败：{e}"),
+                let _ = self.notify(
+                    Notice::error(
+                        ActivitySource::host("插件管理"),
+                        format!("卸载插件失败：{plugin_id}"),
+                        "卸载插件失败，详情见活动中心",
+                        e,
+                    )
+                    .key(format!("plugin-uninstall-{plugin_id}")),
                 );
             }
         }
@@ -4585,33 +4733,37 @@ impl AppState {
                             if let Err(e) =
                                 self.plugins.mark_local_installed(&installed.id)
                             {
-                                self.dock.push_toast(
-                                    ToastKind::Warn,
-                                    ToastIcon::Info,
-                                    format!("插件已添加，但保存本地来源记录失败：{e}"),
+                                let _ = self.notify(
+                                    Notice::error(
+                                        ActivitySource::host("插件管理"),
+                                        format!("插件 {} 本地来源记录保存失败", installed.name),
+                                        "插件已添加，但保存本地来源记录失败，详情见活动中心",
+                                        e,
+                                    )
+                                    .key(format!("plugin-source-save-{}", installed.id)),
                                 );
                             }
-                            let _ = self.activity.post_message(
-                                NewMessage::new(
+                            let _ = self.notify(
+                                Notice::success(
                                     ActivitySource::host("插件管理"),
-                                    ActivityLevel::Success,
                                     format!("已添加插件 {}", installed.name),
-                                    format!("版本 v{} · 来源：本地", installed.version),
+                                    format!("已添加插件 {}", installed.name),
                                 )
-                                .key(format!("plugin-installed-{}", installed.id)),
+                                .detail(format!(
+                                    "版本 v{} · 来源：本地",
+                                    installed.version
+                                ))
+                                .key(format!("plugin-installed-{}", installed.id))
+                                .toast(false)
+                                .activity(true),
                             );
                         }
                         Err(e) => {
-                            self.dock.push_toast(
-                                ToastKind::Warn,
-                                ToastIcon::Info,
-                                format!("插件安装失败：{e}"),
-                            );
-                            let _ = self.activity.post_message(
-                                NewMessage::new(
+                            let _ = self.notify(
+                                Notice::error(
                                     ActivitySource::host("插件管理"),
-                                    ActivityLevel::Error,
                                     "插件安装失败",
+                                    "插件安装失败，详情见活动中心",
                                     e,
                                 )
                                 .key("plugin-install-result"),
@@ -4623,16 +4775,11 @@ impl AppState {
                     if let Err(e) =
                         self.market.start_direct_install(source.clone(), manifest.clone())
                     {
-                        self.dock.push_toast(
-                            ToastKind::Warn,
-                            ToastIcon::Info,
-                            format!("插件安装失败：{e}"),
-                        );
-                        let _ = self.activity.post_message(
-                            NewMessage::new(
+                        let _ = self.notify(
+                            Notice::error(
                                 ActivitySource::host("插件管理"),
-                                ActivityLevel::Error,
                                 "插件安装失败",
+                                "插件安装失败，详情见活动中心",
                                 e,
                             )
                             .key("plugin-install-result"),
@@ -4648,16 +4795,11 @@ impl AppState {
                 if let Err(e) =
                     self.market.start_direct_install(source.clone(), manifest.clone())
                 {
-                    self.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        format!("插件更新失败：{e}"),
-                    );
-                    let _ = self.activity.post_message(
-                        NewMessage::new(
+                    let _ = self.notify(
+                        Notice::error(
                             ActivitySource::host("插件管理"),
-                            ActivityLevel::Error,
                             "插件更新失败",
+                            "插件更新失败，详情见活动中心",
                             e,
                         )
                         .key("plugin-install-result"),
@@ -6402,6 +6544,7 @@ mod preference_tests {
             show_store_apps: false,
             motion: MotionPref::Reduce,
             ui_opacity: 0.65,
+            language: "en-US".to_string(),
             ai_enabled: false,
             assistant_model: String::new(),
         };
@@ -6451,7 +6594,7 @@ mod preference_tests {
             .iter()
             .find(|t| t.text == "插件主题不可用，已回退内置配色")
             .expect("fallback toast");
-        assert!(toast.sticky);
+        assert!(!toast.sticky, "警告提示默认按 TTL 自动消失");
         // 同一个错误不重复提示，但错误清除时状态会变化且移除旧提示。
         assert!(!s.sync_plugin_theme());
         assert_eq!(s.dock.toasts.len(), 1);

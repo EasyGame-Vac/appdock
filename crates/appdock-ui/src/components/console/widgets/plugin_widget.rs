@@ -1,11 +1,12 @@
 //! 插件组件通用渲染器：把插件返回的声明式 UI 树渲染为 AppDock 原生 Rune 组件。
 
+use crate::i18n::text;
 use appdock_core::plugins::{
     PluginAlign, PluginLayout, PluginSelect, PluginSurface, PluginTextSize, PluginTone,
     PluginUiNode,
 };
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer};
 use serde_json::Value;
 
 use crate::AppState;
@@ -1005,7 +1006,9 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
     };
 
     let ui_pending = render.pending_action.is_some() && !render.pending_background;
-    let ui_el = render_tree(s, &PluginTarget::Widget(item_id), ui_pending, ui);
+    let body_ui = crate::components::plugin_dialog::strip_dialogs(ui, &mut Vec::new())
+        .unwrap_or(PluginUiNode::Spacer);
+    let ui_el = render_tree(s, &PluginTarget::Widget(item_id), ui_pending, &body_ui);
     let mut root = col()
         .key(format!("plugin-widget-{item_id}"))
         .w_full()
