@@ -182,6 +182,111 @@ fn edit_bar(_s: &AppState) -> El {
     )
 }
 
+/// 控制台桌面滚轮翻页：挂在桌面分页器与控制台根节点上，鼠标位于桌面、分页圆点或底部 Dock 时都能翻页。
+/// 精确触控板 / 触摸双指滑动累计手势位移，越阈值后走与圆点 / 滚轮相同的翻页 glide；
+/// 一次手势最多翻一页，松手、反向或空闲超过 0.28s 后重新武装。离散鼠标滚轮一档翻一页。
+fn console_page_wheel(s: &mut AppState, e: WheelEvent, tx: &mut Tx) -> bool {
+    if s.console.drag.as_ref().is_some_and(|drag| drag.active) {
+        return true;
+    }
+    if e.touch || (e.precise && !e.notch) {
+        let now = s.dock.clock;
+        let mut trigger_dir = 0isize;
+        {
+            let st = &mut s.console_page_wheel;
+            if now - st.last_event_at > 0.28 {
+                st.accum_x = 0.0;
+                st.accum_y = 0.0;
+                st.axis = 0;
+                st.triggered = false;
+            }
+            st.last_event_at = now;
+            match e.phase {
+                rune::GesturePhase::Began => {
+                    st.accum_x = 0.0;
+                    st.accum_y = 0.0;
+                    st.axis = 0;
+                    st.triggered = false;
+                }
+                rune::GesturePhase::Ended => {
+                    st.accum_x = 0.0;
+                    st.accum_y = 0.0;
+                    st.axis = 0;
+                    st.triggered = false;
+                    return true;
+                }
+                rune::GesturePhase::Moved => {}
+            }
+            if e.momentum {
+                return true;
+            }
+            if st.axis == 0 {
+                if e.dx.abs() >= e.dy.abs() && e.dx.abs() > 0.5 {
+                    st.axis = 1;
+                } else if e.dy.abs() > 0.5 {
+                    st.axis = 2;
+                }
+            }
+            let delta = if st.axis == 1 {
+                e.dx
+            } else if st.axis == 2 {
+                e.dy
+            } else {
+                0.0
+            };
+            if delta != 0.0 {
+                let acc = if st.axis == 1 {
+                    &mut st.accum_x
+                } else {
+                    &mut st.accum_y
+                };
+                if *acc != 0.0 && acc.signum() != delta.signum() {
+                    *acc = 0.0;
+                }
+                *acc += delta;
+            }
+            if !st.triggered {
+                let acc = if st.axis == 1 { st.accum_x } else { st.accum_y };
+                if acc.abs() >= 40.0 {
+                    trigger_dir = if acc < 0.0 { 1 } else { -1 };
+                    st.triggered = true;
+                    st.accum_x = 0.0;
+                    st.accum_y = 0.0;
+                }
+            }
+        }
+        if trigger_dir != 0 {
+            // 精确手势的 Moved 默认会瞬移提交；显式要求动画提交，翻页 glide 才会逐帧生效。
+            tx.animated();
+            let pages = s.console.page_count().max(1);
+            let current = s.console.page.min(pages - 1) as isize;
+            let target = (current + trigger_dir).clamp(0, pages as isize - 1) as usize;
+            if target != s.console.page {
+                s.console_go_page(target, tx);
+            }
+        }
+        return true;
+    }
+    s.console_page_wheel = Default::default();
+    let dir = if e.dy < -0.01 || (e.dy.abs() <= 0.01 && e.dx < -0.01) {
+        1isize
+    } else if e.dy > 0.01 || (e.dy.abs() <= 0.01 && e.dx > 0.01) {
+        -1isize
+    } else {
+        0
+    };
+    if dir == 0 {
+        return false;
+    }
+    let pages = s.console.page_count().max(1);
+    let current = s.console.page.min(pages - 1) as isize;
+    let target = (current + dir).clamp(0, pages as isize - 1) as usize;
+    if target != s.console.page {
+        s.console_go_page(target, tx);
+    }
+    true
+}
+
 pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
     let live_layout = s.console.layout();
     let mut layout = live_layout.clone();
@@ -227,110 +332,7 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
         .min_h(0.0)
         .scroll_x()
         .scroll_snap_type(ScrollSnapType::x_mandatory())
-        .on_wheel(|s: &mut AppState, e: WheelEvent, tx: &mut Tx| {
-            if s.console.drag.as_ref().is_some_and(|drag| drag.active) {
-                return true;
-            }
-            // 精确触控板 / 触摸双指滑动：累计手势位移，越阈值后走与圆点/滚轮相同的翻页 glide；
-            // 一次手势最多翻一页，松手、反向或空闲超过 0.28s 后重新武装。
-            if e.touch || (e.precise && !e.notch) {
-                let now = s.dock.clock;
-                let mut trigger_dir = 0isize;
-                {
-                    let st = &mut s.console_page_wheel;
-                    if now - st.last_event_at > 0.28 {
-                        st.accum_x = 0.0;
-                        st.accum_y = 0.0;
-                        st.axis = 0;
-                        st.triggered = false;
-                    }
-                    st.last_event_at = now;
-                    match e.phase {
-                        rune::GesturePhase::Began => {
-                            st.accum_x = 0.0;
-                            st.accum_y = 0.0;
-                            st.axis = 0;
-                            st.triggered = false;
-                        }
-                        rune::GesturePhase::Ended => {
-                            st.accum_x = 0.0;
-                            st.accum_y = 0.0;
-                            st.axis = 0;
-                            st.triggered = false;
-                            return true;
-                        }
-                        rune::GesturePhase::Moved => {}
-                    }
-                    if e.momentum {
-                        return true;
-                    }
-                    if st.axis == 0 {
-                        if e.dx.abs() >= e.dy.abs() && e.dx.abs() > 0.5 {
-                            st.axis = 1;
-                        } else if e.dy.abs() > 0.5 {
-                            st.axis = 2;
-                        }
-                    }
-                    let delta = if st.axis == 1 {
-                        e.dx
-                    } else if st.axis == 2 {
-                        e.dy
-                    } else {
-                        0.0
-                    };
-                    if delta != 0.0 {
-                        let acc = if st.axis == 1 {
-                            &mut st.accum_x
-                        } else {
-                            &mut st.accum_y
-                        };
-                        if *acc != 0.0 && acc.signum() != delta.signum() {
-                            *acc = 0.0;
-                        }
-                        *acc += delta;
-                    }
-                    if !st.triggered {
-                        let acc = if st.axis == 1 { st.accum_x } else { st.accum_y };
-                        if acc.abs() >= 40.0 {
-                            trigger_dir = if acc < 0.0 { 1 } else { -1 };
-                            st.triggered = true;
-                            st.accum_x = 0.0;
-                            st.accum_y = 0.0;
-                        }
-                    }
-                }
-                if trigger_dir != 0 {
-                    // 精确手势的 Moved 默认会瞬移提交；显式要求动画提交，翻页 glide 才会逐帧生效。
-                    tx.animated();
-                    let pages = s.console.page_count().max(1);
-                    let current = s.console.page.min(pages - 1) as isize;
-                    let target = (current + trigger_dir).clamp(0, pages as isize - 1) as usize;
-                    if target != s.console.page {
-                        s.console_go_page(target, tx);
-                    }
-                }
-                return true;
-            }
-            // 离散鼠标滚轮：一档翻一页，走同一套翻页 glide。
-            s.console_page_wheel = Default::default();
-            let dir = if e.dy < -0.01 || (e.dy.abs() <= 0.01 && e.dx < -0.01) {
-                1isize
-            } else if e.dy > 0.01 || (e.dy.abs() <= 0.01 && e.dx > 0.01) {
-                -1isize
-            } else {
-                0
-            };
-            if dir == 0 {
-                return false;
-            }
-            let pages = s.console.page_count().max(1);
-            let current = s.console.page.min(pages - 1) as isize;
-            let target = (current + dir).clamp(0, pages as isize - 1) as usize;
-            if target != s.console.page {
-                s.console_go_page(target, tx);
-            }
-            true
-        })
+        .on_wheel(console_page_wheel)
         .on_scroll_snap(|s: &mut AppState, key: Option<&str>| {
             if let Some(page) = key
                 .and_then(|k| k.strip_prefix("console-page-"))
@@ -550,7 +552,9 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             .justify_center()
             .fill(black(0.32))
             .border(1.0, white(0.16))
-            .shadow(4.0, 10.0, black(0.28));
+            .shadow(4.0, 10.0, black(0.28))
+            .group_opacity(0.45, 1.0)
+            .group_motion(HOVER_IN, HOVER_OUT);
         for i in 0..pages {
             let active = i == active_page;
             pills = pills.child(
@@ -578,7 +582,17 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                     ),
             );
         }
-        dots = dots.child(pills);
+        dots = dots.child(
+            row()
+                .key("console-pager-hover")
+                .w(12.0 + pages as f32 * 28.0)
+                .h(24.0)
+                .items_center()
+                .justify_center()
+                .hover_group()
+                .hover_motion(HOVER_IN, HOVER_OUT)
+                .child(pills),
+        );
     }
 
     /* ---------- 根布局 ---------- */
@@ -598,7 +612,8 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
         })
         .on_secondary_press(|s: &mut AppState, p: rune::PointerPress, tx: &mut Tx| {
             s.console_desktop_secondary_press(p.x, p.y, tx);
-        });
+        })
+        .on_wheel(console_page_wheel);
     if editing {
         root = root.child(
             el().key("console-edit-scrim")

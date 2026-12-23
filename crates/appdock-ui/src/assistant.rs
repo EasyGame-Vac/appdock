@@ -5,6 +5,7 @@
 //! 通过 AppDock 原生选项按钮回复；取消时终止子进程。工作目录固定为
 //! `%APPDATA%\AppDock\ai-workspace`（绝对路径），避免默认落进用户主目录。
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ use std::thread;
 
 use rune::{TextEdit, Waker};
 use serde_json::{Value, json};
+
+use crate::theme::Viewport;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssistantRole {
@@ -71,6 +74,103 @@ pub struct MascotDrag {
     pub start_bottom: f32,
 }
 
+#[derive(Clone, Debug)]
+pub struct PanelDrag {
+    pub start_pointer: [f32; 2],
+    pub start_pos: [f32; 2],
+}
+
+/// 小坞面板首选尺寸（按窗口可用空间夹取）。
+pub fn panel_size(viewport: Viewport) -> [f32; 2] {
+    [
+        viewport.fit_width(760.0),
+        viewport.fit_height(780.0),
+    ]
+}
+
+/// 面板默认位置：在顶栏下方的内容区居中。
+pub fn panel_center_pos(viewport: Viewport, size: [f32; 2]) -> [f32; 2] {
+    let content_h = (viewport.height - crate::components::topbar::TOPBAR_HEIGHT).max(0.0);
+    [
+        ((viewport.width - size[0]) * 0.5).max(0.0),
+        ((content_h - size[1]) * 0.5).max(0.0),
+    ]
+}
+
+/// 自由拖动时把面板左上角限制在内容区可见范围内，避免拖出窗口丢失。
+pub fn clamp_panel_pos(viewport: Viewport, size: [f32; 2], pos: [f32; 2]) -> [f32; 2] {
+    let content_h = (viewport.height - crate::components::topbar::TOPBAR_HEIGHT).max(0.0);
+    let max_x = (viewport.width - size[0]).max(0.0);
+    let max_y = (content_h - size[1]).max(0.0);
+    let x = if pos[0].is_finite() { pos[0] } else { 0.0 };
+    let y = if pos[1].is_finite() { pos[1] } else { 0.0 };
+    [x.clamp(0.0, max_x), y.clamp(0.0, max_y)]
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    use crate::components::topbar::TOPBAR_HEIGHT;
+
+    fn vp(width: f32, height: f32) -> Viewport {
+        Viewport::new(width, height)
+    }
+
+    #[test]
+    fn panel_center_pos_is_inside_content_area() {
+        let viewport = vp(1440.0, 900.0);
+        let size = [760.0, 780.0];
+        let pos = panel_center_pos(viewport, size);
+        assert_eq!(pos, [340.0, 34.0]);
+        assert_eq!(TOPBAR_HEIGHT, 52.0);
+        assert!(pos[1] + size[1] <= viewport.height - TOPBAR_HEIGHT);
+    }
+
+    #[test]
+    fn clamp_panel_pos_keeps_panel_inside_content_area() {
+        let viewport = vp(1440.0, 900.0);
+        let size = [760.0, 780.0];
+        assert_eq!(clamp_panel_pos(viewport, size, [-50.0, -80.0]), [0.0, 0.0]);
+        assert_eq!(
+            clamp_panel_pos(viewport, size, [9999.0, 9999.0]),
+            [680.0, 68.0]
+        );
+        assert_eq!(
+            clamp_panel_pos(viewport, size, [f32::NAN, f32::INFINITY]),
+            [0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn clamp_panel_pos_allows_tall_panel_to_touch_content_top() {
+        let viewport = vp(600.0, 400.0);
+        let size = panel_size(viewport);
+        let pos = clamp_panel_pos(viewport, size, [80.0, 80.0]);
+        assert_eq!(pos, [24.0, 0.0]);
+        assert_eq!(pos[0] + size[0], viewport.width);
+    }
+
+    #[test]
+    fn drag_callbacks_move_and_clamp_panel_position() {
+        let mut s = crate::AppState::default();
+        s.assistant.panel_viewport.set([1440.0, 900.0]);
+        s.assistant.panel_pos = Some([120.0, 20.0]);
+        s.assistant_panel_drag_start([300.0, 100.0]);
+        s.assistant_panel_drag_move([340.0, 130.0]);
+        assert_eq!(s.assistant.panel_pos, Some([160.0, 50.0]));
+        s.assistant_panel_drag_move([9999.0, 9999.0]);
+        let viewport = Viewport::new(1440.0, 900.0);
+        let size = panel_size(viewport);
+        assert_eq!(
+            s.assistant.panel_pos,
+            Some(clamp_panel_pos(viewport, size, [9999.0, 9999.0]))
+        );
+        s.assistant_panel_drag_end(true);
+        assert_eq!(s.assistant.panel_pos, Some([120.0, 20.0]));
+        assert!(s.assistant.panel_drag.is_none());
+    }
+}
+
 pub struct AssistantState {
     /// 右下角小坞形象：距离窗口右边 / 下边的边距、是否贴右边隐藏、是否临时展开、拖拽状态。
     pub mascot_right: f32,
@@ -85,6 +185,11 @@ pub struct AssistantState {
     /// 拖动时的倾斜角度（弧度）。
     pub mascot_tilt: f32,
     pub mascot_drag: Option<MascotDrag>,
+    /// 小坞面板左上角相对内容区（顶栏下方）的坐标；None 表示尚未拖动过，按窗口居中显示。
+    pub panel_pos: Option<[f32; 2]>,
+    pub panel_drag: Option<PanelDrag>,
+    /// 最近一帧渲染时的窗口逻辑尺寸，供拖动边界夹取使用。
+    pub panel_viewport: Cell<[f32; 2]>,
     pub open: bool,
     pub input: TextEdit,
     pub messages: Vec<AssistantMessage>,
@@ -153,6 +258,35 @@ pub fn save_mascot_layout(right: f32, bottom: f32, docked: bool) {
     let _ = std::fs::write(path, text);
 }
 
+fn panel_layout_path() -> PathBuf {
+    crate::config_dir().join("assistant-panel.ini")
+}
+
+fn load_panel_pos() -> Option<[f32; 2]> {
+    let text = std::fs::read_to_string(panel_layout_path()).ok()?;
+    let mut x = None;
+    let mut y = None;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "x" => x = v.trim().parse::<f32>().ok().filter(|v| v.is_finite()),
+                "y" => y = v.trim().parse::<f32>().ok().filter(|v| v.is_finite()),
+                _ => {}
+            }
+        }
+    }
+    Some([x?.max(0.0), y?.max(0.0)])
+}
+
+pub fn save_panel_pos(pos: [f32; 2]) {
+    let path = panel_layout_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let text = format!("x={:.1}\ny={:.1}\n", pos[0].max(0.0), pos[1].max(0.0));
+    let _ = std::fs::write(path, text);
+}
+
 fn load_last_session() -> Option<String> {
     let text = std::fs::read_to_string(last_session_path()).ok()?;
     for line in text.lines() {
@@ -189,6 +323,7 @@ impl Default for AssistantState {
         let (tx, rx) = channel();
         let session_id = load_last_session();
         let (mascot_right, mascot_bottom, mascot_docked) = load_mascot_layout();
+        let panel_pos = load_panel_pos();
         Self {
             mascot_right,
             mascot_bottom,
@@ -199,6 +334,9 @@ impl Default for AssistantState {
             mascot_hovering: false,
             mascot_tilt: 0.0,
             mascot_drag: None,
+            panel_pos,
+            panel_drag: None,
+            panel_viewport: Cell::new([1440.0, 900.0]),
             open: false,
             input: TextEdit::default(),
             messages: Vec::new(),

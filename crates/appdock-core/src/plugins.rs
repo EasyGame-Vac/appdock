@@ -92,6 +92,8 @@ pub struct PluginWidgetDef {
     pub default_w: u8,
     pub default_h: u8,
     pub refresh_secs: f64,
+    /// `true` 时宿主不绘制卡片默认标题栏（图标 + 组件名），由插件自行渲染可编辑标题等内容。
+    pub hide_header: bool,
 }
 
 /// 插件提供的独立页面（与「控制台」「软件库」同级的顶级导航入口）。
@@ -610,6 +612,12 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
                 n
             }
         };
+        let hide_header = match item.get("hideHeader") {
+            None | Some(Value::Null) => false,
+            Some(x) => x
+                .as_bool()
+                .ok_or_else(|| format!("widget {wid} 的 hideHeader 必须是布尔值"))?,
+        };
         widgets.push(PluginWidgetDef {
             id: wid,
             title,
@@ -620,6 +628,7 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
             default_w,
             default_h,
             refresh_secs,
+            hide_header,
         });
     }
 
@@ -1856,6 +1865,13 @@ pub struct PluginDrag {
     pub args: Value,
 }
 
+/// 声明式布局的点击动作：点击整个布局区域时向插件派发 action。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginClick {
+    pub action: String,
+    pub args: Value,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginLayout {
     pub gap: f32,
@@ -1870,6 +1886,7 @@ pub struct PluginLayout {
     pub scroll: bool,
     pub surface: PluginSurface,
     pub drag: Option<PluginDrag>,
+    pub click: Option<PluginClick>,
     pub children: Vec<PluginUiNode>,
 }
 
@@ -1889,6 +1906,8 @@ pub enum PluginUiNode {
         max_lines: Option<u32>,
         mono: bool,
         background: Option<PluginTone>,
+        /// `true` 时按轻量 Markdown 渲染（标题、列表、粗体、行内代码、代码块等）。
+        markdown: bool,
     },
     Input {
         key: String,
@@ -2243,6 +2262,7 @@ fn parse_layout(obj: &Value, is_row: bool, depth: usize, count: &mut usize) -> R
     let scroll = obj.get("scroll").and_then(Value::as_bool).unwrap_or(false);
     let surface = PluginSurface::parse(obj.get("surface").and_then(Value::as_str))?;
     let drag = parse_layout_drag(obj)?;
+    let click = parse_layout_click(obj)?;
     let children = parse_children(obj, depth, count)?;
     Ok(PluginLayout {
         gap,
@@ -2257,8 +2277,37 @@ fn parse_layout(obj: &Value, is_row: bool, depth: usize, count: &mut usize) -> R
         scroll,
         surface,
         drag,
+        click,
         children,
     })
+}
+
+fn parse_layout_click(obj: &Value) -> Result<Option<PluginClick>, String> {
+    let action = match obj.get("action") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 128 {
+                return Err("布局 action 必须是非空字符串（最多 128 字符）".into());
+            }
+            Some(trimmed.to_string())
+        }
+        Some(_) => return Err("布局 action 必须是字符串".into()),
+    };
+    let args = match obj.get("args") {
+        None | Some(Value::Null) => json!({}),
+        Some(v @ Value::Object(_)) => v.clone(),
+        Some(_) => return Err("布局 args 必须是对象".into()),
+    };
+    match action {
+        Some(action) => Ok(Some(PluginClick { action, args })),
+        None => {
+            if obj.get("args").is_some() {
+                return Err("布局 args 需要同时提供 action".into());
+            }
+            Ok(None)
+        }
+    }
 }
 
 fn parse_drag_id(obj: &Value, key: &str) -> Result<Option<String>, String> {
@@ -2371,6 +2420,12 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 Some(Value::String(s)) => Some(PluginTone::parse(Some(s))?),
                 Some(_) => return Err("text background 必须是 tone 字符串".into()),
             };
+            let markdown = match node.get("markdown") {
+                None | Some(Value::Null) => false,
+                Some(x) => x
+                    .as_bool()
+                    .ok_or_else(|| "text markdown 必须是布尔值".to_string())?,
+            };
             Ok(PluginUiNode::Text {
                 text,
                 tone,
@@ -2381,6 +2436,7 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 max_lines,
                 mono,
                 background,
+                markdown,
             })
         }
         "input" => {
@@ -3864,6 +3920,64 @@ mod tests {
             "ui": {"type": "checkbox", "label": "x", "action": "a", "args": [1]}
         });
         assert!(parse_render_response(&bad).is_err());
+    }
+
+    #[test]
+    fn parses_layout_drag_target_and_source_fields() {
+        let value = json!({
+            "ok": true,
+            "ui": {
+                "type": "row",
+                "dragGroup": "notes",
+                "dragId": "n-a",
+                "dragAction": "reorder",
+                "dragArgs": {"scope": "notes"},
+                "children": [
+                    {
+                        "type": "col",
+                        "dragSource": true,
+                        "dragGroup": "notes",
+                        "dragId": "n-a",
+                        "dragLabel": "第一篇",
+                        "children": []
+                    }
+                ]
+            }
+        });
+        let PluginUiNode::Row(row) = parse_render_response(&value).unwrap().ui else {
+            panic!("expected row");
+        };
+        let drag = row.drag.expect("drag target parsed");
+        assert_eq!(drag.group, "notes");
+        assert_eq!(drag.id, "n-a");
+        assert!(!drag.source);
+        assert_eq!(drag.action.as_deref(), Some("reorder"));
+        assert_eq!(drag.args, json!({"scope": "notes"}));
+        let PluginUiNode::Col(handle) = &row.children[0] else {
+            panic!("expected handle col");
+        };
+        let source = handle.drag.as_ref().expect("drag source parsed");
+        assert!(source.source);
+        assert_eq!(source.group, "notes");
+        assert_eq!(source.id, "n-a");
+        assert_eq!(source.label.as_deref(), Some("第一篇"));
+        assert!(source.action.is_none());
+
+        let missing_group = json!({
+            "ok": true,
+            "ui": {"type": "row", "dragId": "n-a", "dragSource": true, "children": []}
+        });
+        assert!(parse_render_response(&missing_group).unwrap_err().contains("dragGroup"));
+        let bad_args = json!({
+            "ok": true,
+            "ui": {"type": "row", "dragGroup": "notes", "dragId": "n-a", "dragAction": "reorder", "dragArgs": [], "children": []}
+        });
+        assert!(parse_render_response(&bad_args).unwrap_err().contains("dragArgs"));
+        let no_mode = json!({
+            "ok": true,
+            "ui": {"type": "row", "dragGroup": "notes", "dragId": "n-a", "children": []}
+        });
+        assert!(parse_render_response(&no_mode).unwrap_err().contains("dragSource=true"));
     }
 
     #[test]

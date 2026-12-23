@@ -1939,7 +1939,6 @@ impl AppState {
         self.activity_open = false;
         self.market.close();
         self.debug_open = false;
-        self.assistant_close();
         self.dock.close_drawer();
         self.dock.close_modal();
         self.ai_cancel_confirm();
@@ -3731,6 +3730,16 @@ impl AppState {
             .unwrap_or(&crate::icons::SPARKLE)
     }
 
+    /// 插件组件是否声明隐藏宿主默认标题栏（由插件自行渲染可编辑标题）。
+    pub fn widget_hide_header(&self, plugin_id: &str, widget_id: &str) -> bool {
+        if WidgetKind::from_plugin(plugin_id, widget_id).is_some() {
+            return false;
+        }
+        self.plugins
+            .enabled_widget_def(plugin_id, widget_id)
+            .is_some_and(|def| def.hide_header)
+    }
+
     fn plugin_instances(&self) -> Vec<(u64, String, String)> {
         self.console
             .items
@@ -4662,6 +4671,54 @@ impl AppState {
 
     pub fn assistant_open_session(&mut self, session_id: String) {
         self.assistant.load_session(session_id);
+    }
+
+    /* ---------------- 小坞面板：自由拖动 ---------------- */
+
+    fn assistant_panel_viewport(&self) -> crate::theme::Viewport {
+        let vp = self.assistant.panel_viewport.get();
+        crate::theme::Viewport::new(vp[0], vp[1])
+    }
+
+    pub fn assistant_panel_drag_start(&mut self, pointer: [f32; 2]) {
+        let viewport = self.assistant_panel_viewport();
+        let size = assistant::panel_size(viewport);
+        let pos = self
+            .assistant
+            .panel_pos
+            .map(|p| assistant::clamp_panel_pos(viewport, size, p))
+            .unwrap_or_else(|| assistant::panel_center_pos(viewport, size));
+        self.assistant.panel_pos = Some(pos);
+        self.assistant.panel_drag = Some(assistant::PanelDrag {
+            start_pointer: pointer,
+            start_pos: pos,
+        });
+    }
+
+    pub fn assistant_panel_drag_move(&mut self, pointer: [f32; 2]) {
+        let Some(drag) = self.assistant.panel_drag.clone() else {
+            return;
+        };
+        let viewport = self.assistant_panel_viewport();
+        let size = assistant::panel_size(viewport);
+        let dx = pointer[0] - drag.start_pointer[0];
+        let dy = pointer[1] - drag.start_pointer[1];
+        self.assistant.panel_pos = Some(assistant::clamp_panel_pos(
+            viewport,
+            size,
+            [drag.start_pos[0] + dx, drag.start_pos[1] + dy],
+        ));
+    }
+
+    pub fn assistant_panel_drag_end(&mut self, cancelled: bool) {
+        let Some(drag) = self.assistant.panel_drag.take() else {
+            return;
+        };
+        if cancelled {
+            self.assistant.panel_pos = Some(drag.start_pos);
+        } else if let Some(pos) = self.assistant.panel_pos {
+            assistant::save_panel_pos(pos);
+        }
     }
 
     /* ---------------- 小坞右下角形象：拖拽 / 靠边隐藏 ---------------- */

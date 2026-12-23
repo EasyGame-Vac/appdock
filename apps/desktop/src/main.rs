@@ -125,9 +125,6 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if s.assistant.open && !matches!(ev.key, Key::Escape) {
-        return false;
-    }
     if ev.is_command('k') {
         s.settings_open = false;
         s.settings_language_open = false;

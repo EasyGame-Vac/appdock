@@ -200,7 +200,8 @@ pub(crate) fn build_dialog_overlays(
                 scroll: false,
                 surface: PluginSurface::None,
                 drag: None,
-                 children: dialog.children.clone(),
+                click: None,
+                children: dialog.children.clone(),
             });
             card = card.child(render_tree_at(
                 s,
@@ -379,6 +380,7 @@ mod tests {
                 default_w: 3,
                 default_h: 2,
                 refresh_secs: 0.0,
+                hide_header: false,
             }],
             pages: Vec::new(),
             themes: Vec::new(),
@@ -479,7 +481,8 @@ mod tests {
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
-             children: vec![PluginUiNode::Dialog(dialog)],
+            click: None,
+            children: vec![PluginUiNode::Dialog(dialog)],
         });
         let s = fake_widget_state(ui);
         let overlays = widget_dialog_overlays(&s);

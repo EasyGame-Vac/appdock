@@ -5,9 +5,11 @@ use rune::tok::TextStyle;
 use rune::{Align, Color, Cursor, Curve, Drag, Easing, El, Phase, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text_input};
 
 use crate::AppState;
-use crate::assistant::{AssistantRole, binary_status_label, opencode_default_model};
+use crate::assistant::{
+    AssistantRole, binary_status_label, clamp_panel_pos, opencode_default_model,
+    panel_center_pos, panel_size,
+};
 use crate::components::common::{accent_ink, dot};
-use crate::components::topbar::TOPBAR_HEIGHT;
 use crate::icons;
 use crate::theme::*;
 
@@ -208,15 +210,6 @@ pub fn mascot_button(s: &AppState) -> El {
     } else {
         root
     }
-}
-
-pub fn assistant_backdrop() -> El {
-    el().key("assistant-backdrop")
-        .pin(Some(0.0), Some(TOPBAR_HEIGHT), Some(0.0), Some(0.0))
-        .backdrop_blur(10.0)
-        .fill(scrim(0.42))
-        .transition(backdrop_fade())
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.assistant_close())
 }
 
 fn permission_label(option_id: &str, name: &str) -> String {
@@ -599,8 +592,16 @@ fn message_view(role: AssistantRole, raw: &str, busy: bool) -> El {
 
 #[allow(unused_mut)]
 pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
-    let w = viewport.fit_width(760.0);
-    let h = viewport.fit_height(780.0);
+    let size = panel_size(viewport);
+    let (w, h) = (size[0], size[1]);
+    s.assistant.panel_viewport.set([viewport.width, viewport.height]);
+    let pos = clamp_panel_pos(
+        viewport,
+        size,
+        s.assistant
+            .panel_pos
+            .unwrap_or_else(|| panel_center_pos(viewport, size)),
+    );
     let a = &s.assistant;
     let accent_c = accent();
     let model_label = a
@@ -610,6 +611,14 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .unwrap_or_else(|| "未知（由 OpenCode 配置决定）".to_string());
 
     let mut header = row().w_full().items_center().justify_between().gap(10.0)
+        .cursor(Cursor::Grab)
+        .help(crate::i18n::tr("按住拖动小坞"))
+        .help_delay(0.35)
+        .on_drag(|s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
+            Phase::Down => s.assistant_panel_drag_start(d.window_point()),
+            Phase::Move => s.assistant_panel_drag_move(d.window_point()),
+            Phase::Up => s.assistant_panel_drag_end(d.cancelled()),
+        })
         .child(
             row().gap(10.0).items_center()
                 .child(
@@ -1105,6 +1114,7 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
     col().key("assistant-panel")
         .role("dialog")
         .label("小坞")
+        .pin(Some(pos[0]), Some(pos[1]), None, None)
         .w(w)
         .h(h)
         .min_h(0.0)
@@ -1112,10 +1122,11 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .gap(12.0)
         .radius(20.0)
         .fill(modal_bg())
-        .border(1.0, overlay(0.12))
+        .border(1.0, overlay(0.14))
         .shadow(22.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .transition(modal_transition())
-        .modal_tx(true, |s: &mut AppState, _tx: &mut Tx| s.assistant_close())
+        .modal_exempt(true)
+        .on_escape(|s: &mut AppState, _tx: &mut Tx| s.assistant_close())
         .child(header)
         .child({
             let mut c = col().w_full().gap(8.0);

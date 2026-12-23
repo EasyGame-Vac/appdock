@@ -7,8 +7,8 @@ use appdock_core::plugins::{
 };
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, DragPayload, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el,
-    icon, row, spacer,
+    Align, Color, Cursor, DragPayload, El, Icon, LoopSpec, ScrollSpec, Span, TextEdit, Tx, col,
+    el, icon, rich, row, spacer,
 };
 use serde_json::Value;
 
@@ -262,6 +262,8 @@ fn render_layout(
             let id = drag.id.clone();
             let label = drag.label.clone().unwrap_or_else(|| "拖动排序".into());
             node = node
+                .radius(6.0)
+                .hover_fill(overlay(0.07))
                 .cursor(Cursor::Grab)
                 .drag_threshold(4.0)
                 .on_drag_payload(move |_: &AppState| {
@@ -303,6 +305,20 @@ fn render_layout(
                 );
         }
     }
+    if let Some(click) = &layout.click {
+        let target = ctx.target.clone();
+        let action = click.action.clone();
+        let args = click.args.clone();
+        node = node
+            .role("button")
+            .label(action.clone())
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                dispatch_action(s, &target, action.clone(), args.clone());
+            });
+    }
     node
 }
 
@@ -324,7 +340,11 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             max_lines,
             mono,
             background,
+            markdown,
         } => {
+            if *markdown {
+                return render_markdown_markup(key, content);
+            }
             let color = tone_color(*tone, accent);
             let style = style_for_size(*size);
             let style = if *mono { style.mono() } else { style };
@@ -447,7 +467,8 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             if ctx.pending {
                 field = field.read_only(true).opacity(0.6);
             }
-            ctx.observe_card_press(field)
+            // 输入框聚焦/点击不应驱动整张卡片缩放，避免出现点击即放大的动画。
+            field
         }
         PluginUiNode::Badge {
             text: content,
@@ -547,7 +568,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             } else {
                 box_el = box_el.opacity(0.45);
             }
-            ctx.observe_card_press(box_el)
+            box_el
         }
         PluginUiNode::Select(select) => {
             let PluginSelect {
@@ -641,7 +662,6 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             } else {
                 trigger = trigger.opacity(0.45);
             }
-            let trigger = ctx.observe_card_press(trigger);
 
             let mut wrapper = col()
                 .key(format!("{key}-select"))
@@ -788,7 +808,10 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 scroll: false,
                 surface: PluginSurface::Panel,
                 drag: None,
-                 children: dialog.children.clone(),
+
+                click: None,
+
+                children: dialog.children.clone(),
             };
             render_layout(s, ctx, false, &layout, path, depth + 1)
         }
@@ -1165,4 +1188,518 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
             .child(ui_el),
     );
     root
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct MdInlineStyle {
+    bold: bool,
+    italic: bool,
+    code: bool,
+    link: bool,
+}
+
+fn md_apply_style(mut span: Span, style: MdInlineStyle, accent: Color) -> Span {
+    if style.bold {
+        span = span.weight(700.0);
+    }
+    if style.italic {
+        span = span.italic();
+    }
+    if style.code {
+        span = span.mono().bg(overlay(0.13), 3.0);
+    }
+    if style.link {
+        span = span.color(accent).underline(accent);
+    }
+    span
+}
+
+/// 解析行内 Markdown（粗体/斜体/行内代码/链接/转义）为纯文本与 Rune Span。
+fn md_inline(input: &str, accent: Color) -> (String, Vec<Span>) {
+    let chars: Vec<char> = input.chars().collect();
+    let mut plain = String::new();
+    let mut spans: Vec<Span> = Vec::new();
+    let mut buf = String::new();
+    let mut style = MdInlineStyle::default();
+    let len = chars.len();
+    let mut i = 0usize;
+
+    fn flush(
+        plain: &mut String,
+        spans: &mut Vec<Span>,
+        buf: &mut String,
+        style: MdInlineStyle,
+        accent: Color,
+    ) {
+        if buf.is_empty() {
+            return;
+        }
+        let start = plain.len();
+        plain.push_str(buf);
+        let end = plain.len();
+        buf.clear();
+        if style != MdInlineStyle::default() {
+            spans.push(md_apply_style(Span::new(start, end), style, accent));
+        }
+    }
+
+    while i < len {
+        let c = chars[i];
+        if c == '\\' && i + 1 < len && chars[i + 1].is_ascii_punctuation() {
+            buf.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if c == '`' {
+            if let Some(end) = (i + 1..len).find(|&j| chars[j] == '`') {
+                flush(&mut plain, &mut spans, &mut buf, style, accent);
+                let content: String = chars[i + 1..end].iter().collect();
+                let start = plain.len();
+                plain.push_str(&content);
+                let end_byte = plain.len();
+                spans.push(md_apply_style(
+                    Span::new(start, end_byte),
+                    MdInlineStyle {
+                        code: true,
+                        ..style
+                    },
+                    accent,
+                ));
+                i = end + 1;
+                continue;
+            }
+            buf.push('`');
+            i += 1;
+            continue;
+        }
+        if c == '[' {
+            if let Some(close) = (i + 1..len).find(|&j| chars[j] == ']') {
+                if close + 1 < len && chars[close + 1] == '(' {
+                    if let Some(end) = (close + 2..len).find(|&j| chars[j] == ')') {
+                        flush(&mut plain, &mut spans, &mut buf, style, accent);
+                        let label: String = chars[i + 1..close].iter().collect();
+                        let (label_plain, mut label_spans) = md_inline(&label, accent);
+                        let offset = plain.len();
+                        plain.push_str(&label_plain);
+                        let link_span = Span::new(offset, plain.len()).color(accent).underline(accent);
+                        spans.push(link_span);
+                        for s in &mut label_spans {
+                            s.start += offset as u32;
+                            s.end += offset as u32;
+                        }
+                        spans.extend(label_spans);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (c == '*' || c == '_') && i + 1 < len && chars[i + 1] == c {
+            flush(&mut plain, &mut spans, &mut buf, style, accent);
+            style.bold = !style.bold;
+            i += 2;
+            continue;
+        }
+        if c == '*' || c == '_' {
+            flush(&mut plain, &mut spans, &mut buf, style, accent);
+            style.italic = !style.italic;
+            i += 1;
+            continue;
+        }
+        if c == '~' && i + 1 < len && chars[i + 1] == '~' {
+            flush(&mut plain, &mut spans, &mut buf, style, accent);
+            i += 2;
+            continue;
+        }
+        buf.push(c);
+        i += 1;
+    }
+    flush(&mut plain, &mut spans, &mut buf, style, accent);
+    (plain, spans)
+}
+
+fn md_rich_line(raw: &str, size: f32, weight: f32, color: Color, accent: Color) -> El {
+    let (plain, spans) = md_inline(raw, accent);
+    let mut line = if spans.is_empty() {
+        text(plain)
+    } else {
+        rich(plain, spans)
+    };
+    line.font(TextStyle::new(size, weight).lh((size * 1.45).max(17.0)))
+        .color(color)
+        .wrap()
+        .w_full()
+        .min_w(0.0)
+}
+
+fn is_md_table_separator(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('|')
+        && t.chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+        && t.contains('-')
+}
+
+/// 轻量 Markdown 渲染：标题、列表、任务项、引用、代码块、表格行、分隔线及行内样式。
+fn render_markdown_markup(key: String, raw: &str) -> El {
+    let accent = plugin_accent();
+    let mut root = col().key(key).w_full().gap(4.0).min_w(0.0);
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut i = 0usize;
+    let mut last_blank = false;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.starts_with("```") {
+            let mut code: Vec<&str> = Vec::new();
+            i += 1;
+            while i < lines.len() && !lines[i].trim().starts_with("```") {
+                code.push(lines[i].trim_end());
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            last_blank = false;
+            root = root.child(
+                el().w_full()
+                    .padding(8.0)
+                    .radius(8.0)
+                    .fill(overlay(0.06))
+                    .border(1.0, overlay(0.09))
+                    .child(
+                        text(code.join("\n"))
+                            .font(TextStyle::new(11.5, 500.0).mono().lh(17.0))
+                            .color(foreground())
+                            .wrap()
+                            .w_full(),
+                    ),
+            );
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !last_blank {
+                root = root.child(el().h(4.0));
+                last_blank = true;
+            }
+            i += 1;
+            continue;
+        }
+        last_blank = false;
+        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            root = root.child(el().w_full().h(1.0).fill(overlay(0.10)).mt(2.0).mb(2.0));
+            i += 1;
+            continue;
+        }
+        if is_md_table_separator(trimmed) {
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let cells: Vec<&str> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect();
+            let mut row_el = row().w_full().items_start().gap(8.0);
+            for cell in cells {
+                row_el = row_el.child(
+                    el().grow(1.0)
+                        .min_w(0.0)
+                        .child(md_rich_line(cell, 12.0, 500.0, text2(), accent)),
+                );
+            }
+            root = root.child(row_el);
+            i += 1;
+            continue;
+        }
+        let hash_count = trimmed.chars().take_while(|c| *c == '#').count();
+        if hash_count > 0
+            && hash_count <= 6
+            && trimmed
+                .chars()
+                .nth(hash_count)
+                .is_some_and(|c| c == ' ' || c == '\t')
+        {
+            let rest = trimmed[hash_count..].trim_start();
+            let (size, weight) = match hash_count {
+                1 => (16.0, 750.0),
+                2 => (14.5, 700.0),
+                3 => (13.5, 680.0),
+                _ => (12.5, 650.0),
+            };
+            root = root.child(md_rich_line(rest, size, weight, foreground(), accent).mt(3.0));
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            let rest = rest.trim_start();
+            root = root.child(
+                row().w_full()
+                    .items_start()
+                    .gap(8.0)
+                    .child(el().w(2.0).h(16.0).radius(1.0).fill(overlay(0.20)).mt(1.0))
+                    .child(
+                        el().grow(1.0)
+                            .min_w(0.0)
+                            .child(md_rich_line(rest, 12.0, 450.0, muted(), accent)),
+                    ),
+            );
+            i += 1;
+            continue;
+        }
+        let task = trimmed
+            .strip_prefix("- [ ] ")
+            .map(|rest| (false, rest))
+            .or_else(|| trimmed.strip_prefix("- [x] ").map(|rest| (true, rest)))
+            .or_else(|| trimmed.strip_prefix("- [X] ").map(|rest| (true, rest)))
+            .or_else(|| trimmed.strip_prefix("* [ ] ").map(|rest| (false, rest)))
+            .or_else(|| trimmed.strip_prefix("* [x] ").map(|rest| (true, rest)));
+        if let Some((checked, rest)) = task {
+            root = root.child(
+                row().w_full()
+                    .items_start()
+                    .gap(7.0)
+                    .child(
+                        text(if checked { "☑" } else { "☐" })
+                            .font(T_SMALL)
+                            .color(if checked { accent } else { muted() }),
+                    )
+                    .child(
+                        el().grow(1.0).min_w(0.0).child(md_rich_line(
+                            rest,
+                            12.5,
+                            500.0,
+                            if checked { muted() } else { foreground() },
+                            accent,
+                        )),
+                    ),
+            );
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            root = root.child(
+                row().w_full()
+                    .items_start()
+                    .gap(7.0)
+                    .child(
+                        el().size(5.0, 5.0)
+                            .radius(2.5)
+                            .fill(muted())
+                            .mt(6.0),
+                    )
+                    .child(
+                        el().grow(1.0).min_w(0.0).child(md_rich_line(
+                            rest,
+                            12.5,
+                            500.0,
+                            foreground(),
+                            accent,
+                        )),
+                    ),
+            );
+            i += 1;
+            continue;
+        }
+        if let Some(dot) = trimmed.find(['.', ')']) {
+            let head = &trimmed[..dot];
+            if !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) {
+                let rest = trimmed[dot + 1..].trim_start();
+                if !rest.is_empty() {
+                    root = root.child(
+                        row().w_full()
+                            .items_start()
+                            .gap(7.0)
+                            .child(text(format!("{head}.")).font(T_SMALL).color(muted()).w(22.0))
+                            .child(
+                                el().grow(1.0).min_w(0.0).child(md_rich_line(
+                                    rest,
+                                    12.5,
+                                    500.0,
+                                    foreground(),
+                                    accent,
+                                )),
+                            ),
+                    );
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        root = root.child(md_rich_line(
+            trimmed,
+            12.5,
+            500.0,
+            foreground(),
+            accent,
+        ));
+        i += 1;
+    }
+    root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use appdock_core::plugins::{PluginDrag, PluginManifest, PluginWidgetDef};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+
+    fn empty_layout(children: Vec<PluginUiNode>, drag: Option<PluginDrag>) -> PluginLayout {
+        PluginLayout {
+            gap: 0.0,
+            align: PluginAlign::Stretch,
+            justify: PluginAlign::Start,
+            wrap: false,
+            grow: false,
+            width: None,
+            height: None,
+            pad_x: None,
+            pad_y: None,
+            scroll: false,
+            surface: PluginSurface::None,
+            drag,
+            click: None,
+            children,
+        }
+    }
+
+    fn drag_ui() -> PluginUiNode {
+        let mut source = empty_layout(
+            vec![PluginUiNode::Spacer],
+            Some(PluginDrag {
+                group: "notes".into(),
+                id: "n-a".into(),
+                source: true,
+                label: Some("A".into()),
+                action: None,
+                args: json!({}),
+            }),
+        );
+        source.width = Some(30.0);
+        source.height = Some(60.0);
+        let mut row1 = empty_layout(
+            vec![PluginUiNode::Col(source)],
+            Some(PluginDrag {
+                group: "notes".into(),
+                id: "n-a".into(),
+                source: false,
+                label: None,
+                action: Some("reorder".into()),
+                args: json!({"scope": "test"}),
+            }),
+        );
+        row1.height = Some(60.0);
+        let mut row2 = empty_layout(
+            vec![PluginUiNode::Spacer],
+            Some(PluginDrag {
+                group: "notes".into(),
+                id: "n-b".into(),
+                source: false,
+                label: None,
+                action: Some("reorder".into()),
+                args: json!({"scope": "test"}),
+            }),
+        );
+        row2.height = Some(60.0);
+        PluginUiNode::Col(empty_layout(
+            vec![PluginUiNode::Row(row1), PluginUiNode::Row(row2)],
+            None,
+        ))
+    }
+
+    fn fake_widget_state(ui: PluginUiNode) -> AppState {
+        let mut s = AppState::default();
+        s.console.items.clear();
+        s.console.slots.clear();
+        s.console.pinned_apps.clear();
+        s.console.page = 0;
+        s.console.edit_mode = false;
+        s.console.items.push(crate::console::DeskItem {
+            id: 77,
+            kind: crate::console::DeskItemKind::Plugin {
+                plugin_id: "test.widget".into(),
+                widget_id: "dialog".into(),
+            },
+            w: 3,
+            h: 2,
+        });
+        let manifest = PluginManifest {
+            id: "test.widget".into(),
+            name: "????".into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            author: String::new(),
+            api_version: 1,
+            entry: vec!["node".into(), "main.mjs".into()],
+            widgets: vec![PluginWidgetDef {
+                id: "dialog".into(),
+                title: "????".into(),
+                description: String::new(),
+                icon: "sparkle".into(),
+                min_w: 2,
+                min_h: 2,
+                default_w: 3,
+                default_h: 2,
+                refresh_secs: 0.0,
+                hide_header: false,
+            }],
+            pages: Vec::new(),
+            themes: Vec::new(),
+            locales: Vec::new(),
+            dir: std::path::PathBuf::from("test-widget"),
+        };
+        s.plugins.plugins = vec![crate::plugins::PluginInfo {
+            dir: std::path::PathBuf::from("test-widget"),
+            manifest: Some(manifest),
+            error: None,
+            enabled: true,
+        }];
+        s.plugins.test_insert_widget_render(77, ui);
+        s
+    }
+
+    #[test]
+    fn plugin_drag_handle_drop_dispatches_reorder_action() {
+        let s = fake_widget_state(drag_ui());
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let source = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root-0-0"))
+            .expect("drag handle exists")
+            .rect;
+        let target = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root-1"))
+            .expect("drop target exists")
+            .rect;
+        let (sx, sy) = (source[0] + source[2] * 0.5, source[1] + source[3] * 0.5);
+        let (tx, ty) = (target[0] + target[2] * 0.5, target[1] + target[3] * 0.5);
+        rt.pointer_move(sx, sy);
+        rt.frame(0.016);
+        rt.pointer_down(sx, sy);
+        rt.frame(0.016);
+        rt.pointer_move(sx + 12.0, sy + 12.0);
+        rt.frame(0.016);
+        rt.pointer_move(tx, ty);
+        rt.frame(0.016);
+        let dragging_before_up = rt.is_app_dragging();
+        rt.pointer_up(tx, ty);
+        rt.frame(0.016);
+        let pending = rt
+            .state
+            .plugins
+            .renders
+            .get(&77)
+            .and_then(|r| r.pending_action.clone());
+        assert!(dragging_before_up, "drag should be active before drop");
+        assert_eq!(pending.as_deref(), Some("reorder"));
+    }
 }

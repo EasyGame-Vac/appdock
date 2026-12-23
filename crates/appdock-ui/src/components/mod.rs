@@ -273,11 +273,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         panels.push(console::desktop_context_menu(s));
     }
     if s.assistant.open {
-        backdrops.push(assistant::assistant_backdrop());
         panels.push(
             el().key("assistant-layer")
                 .pin(Some(0.0), Some(topbar::TOPBAR_HEIGHT), Some(0.0), Some(0.0))
-                .center()
                 .transition(overlay_fade())
                 .child(assistant::assistant_panel(s, viewport)),
         );

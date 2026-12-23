@@ -2700,7 +2700,10 @@ mod tests {
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
-             children: vec![PluginUiNode::Input {
+
+            click: None,
+
+            children: vec![PluginUiNode::Input {
                 key: "commitMessage".into(),
                 value: "draft".into(),
                 placeholder: "提交信息".into(),
@@ -2744,7 +2747,10 @@ mod tests {
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
-             children: vec![PluginUiNode::Input {
+
+            click: None,
+
+            children: vec![PluginUiNode::Input {
                 key: key.into(),
                 value: String::new(),
                 placeholder: String::new(),
@@ -3043,7 +3049,10 @@ mod tests {
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
-             children: vec![
+
+            click: None,
+
+            children: vec![
                 PluginUiNode::Spacer,
                 PluginUiNode::Checkbox {
                     key: "file-check-0".into(),
@@ -3130,7 +3139,10 @@ mod tests {
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
-             children: vec![PluginUiNode::Dialog(dialog)],
+
+            click: None,
+
+            children: vec![PluginUiNode::Dialog(dialog)],
         }));
         entry.pending_action = Some("toggleInclude".into());
         entry.seq = 4;

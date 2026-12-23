@@ -603,6 +603,8 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                     if direct_icons {
                         let press_app_id = app.id.clone();
                         let drag_app_id = app.id.clone();
+                        let menu_app_id = app.id.clone();
+                        let long_app_id = app.id.clone();
                         let dragging_this = s.console.folder_drag.as_ref().is_some_and(|d| {
                             d.folder_id == item_id && d.app_id == app.id
                         });
@@ -625,6 +627,13 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                             ))
                             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                                 s.console_folder_preview_app_press(&press_app_id)
+                            })
+                            .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
+                                s.console_open_app_menu_at(&menu_app_id, [p.x, p.y, 0.0, 0.0]);
+                            })
+                            .long_press_delay(Duration::from_millis(480))
+                            .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
+                                s.console_open_app_menu_at(&long_app_id, [p.window_x, p.window_y, 0.0, 0.0]);
                             });
                         if dragging_this {
                             slot = slot.opacity(0.28);
@@ -875,10 +884,11 @@ fn widget_header(item_id: u64, title: String, ic: &'static Icon) -> El {
 }
 
 /// 小组件卡片悬停时淡入的额外阴影 / 强调色光晕层，放在卡片背后只做合成动画。
+/// 必须与卡片保持同一矩形边界：阴影只画在自身圆角框外，若外扩就会在卡片与阴影间留出透明缝隙。
 fn card_hover_shadow(item_id: u64) -> El {
     el().key(format!("card-hover-shadow-{item_id}"))
-        .pin(Some(-3.0), Some(1.0), Some(-3.0), Some(5.0))
-        .radius(18.0)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(16.0)
         .fill(accent_color().alpha(0.07))
         .shadow(14.0, 24.0, black(if is_dark() { 0.30 } else { 0.12 }))
         .inert()
@@ -886,13 +896,14 @@ fn card_hover_shadow(item_id: u64) -> El {
 }
 
 fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> El {
-    let (item_title, item_icon): (String, &'static Icon) = match &item.kind {
+    let (item_title, item_icon, hide_header): (String, &'static Icon, bool) = match &item.kind {
         DeskItemKind::Plugin {
             plugin_id,
             widget_id,
         } => (
             s.widget_title(plugin_id, widget_id),
             s.widget_icon(plugin_id, widget_id),
+            s.widget_hide_header(plugin_id, widget_id),
         ),
         _ => return el(),
     };
@@ -909,7 +920,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         if editing { body.inert() } else { body }
     };
     let card_header = widget_header(item_id, item_title.clone(), item_icon);
-    let card = col()
+    let mut card = col()
         .key(format!("widget-card-{item_id}"))
         .w_full()
         .h(card_h)
@@ -930,7 +941,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         } else {
             accent_color().alpha(0.34)
         })
-        // 整卡按压由任意内部控件 / 拖拽 claim 层的按压状态驱动，输入框与工具方块也能带动外层卡片。
+        // 整卡按压只由按钮 / 可点击方块驱动，输入框、下拉与复选框不触发整卡缩放。
         .scale(if card_pressed { 0.985 } else { 1.0 })
         .scale_motion(Curve::tween(0.08, Easing::EASE_OUT))
         .brightness(if card_pressed { 0.985 } else { 1.0 })
@@ -939,15 +950,17 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         .hover_motion(HOVER_IN, HOVER_OUT)
         .shadow(6.0, 18.0, card_shadow())
         .padding(12.0)
-        .gap(8.0)
-        .child(card_header)
-        .child(
-            col().key(format!("widget-body-{item_id}"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(body),
-        );
+        .gap(8.0);
+    if !hide_header {
+        card = card.child(card_header);
+    }
+    let card = card.child(
+        col().key(format!("widget-body-{item_id}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body),
+    );
     let inner = col()
         .key(format!("desk-inner-{item_id}"))
         .w_full()

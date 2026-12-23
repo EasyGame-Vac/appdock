@@ -1,6 +1,8 @@
 //! 控制台浮层：文件夹面板 / 重命名 / 统一操作菜单（App、文件夹、小组件）/
 //! 桌面空白右键功能菜单 / 背景面板 / 撤销条。
 
+use std::time::Duration;
+
 use rune::tok::TextStyle;
 use rune::{
     Align, Color, Cursor, Drag, El, Phase, ScrollSpec, Transition, Tx, col, el, icon, row,
@@ -157,6 +159,8 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
         for app in chunk {
             let app_id = app.id.clone();
             let drag_app_id = app.id.clone();
+            let menu_app_id = app.id.clone();
+            let long_app_id = app.id.clone();
             let icon_el = crate::art::app_icon_tile(s, app, 56.0, 15.0, 17.0);
             let tile = col()
                 .role("button")
@@ -176,6 +180,13 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     s.console.folder_panel = None;
                     s.console_launch_app(&app_id);
+                })
+                .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
+                    s.console_open_app_menu_at(&menu_app_id, [p.x, p.y, 0.0, 0.0]);
+                })
+                .long_press_delay(Duration::from_millis(480))
+                .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
+                    s.console_open_app_menu_at(&long_app_id, [p.window_x, p.window_y, 0.0, 0.0]);
                 })
                 .child(icon_el)
                 .child(
