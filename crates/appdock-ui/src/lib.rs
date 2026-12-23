@@ -22,13 +22,14 @@ pub mod update;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use activity::{
     ActivityAction, ActivityActionKind, ActivityLevel, ActivitySource, ActivityState, ActivityTab,
     NewMessage, NewTask, TaskStatus,
 };
+use appdock_core::plugins::{PluginManifest, PluginThemeDef, PluginThemeRef};
 use appdock_core::{AppItem, Dock, ToastIcon, ToastKind, UninstallOutcome};
 use console::{
     AppMenuState, ConsoleState, ConsoleUndo, DeskDrag, DeskItemKind, DeskResize, PickerTab,
@@ -36,7 +37,7 @@ use console::{
 };
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
-use plugin_market::{MarketEffect, MarketTab, PluginMarketState};
+use plugin_market::{LocalPluginPreview, MarketEffect, MarketTab, PluginMarketState};
 use plugins::PluginState;
 use rune::{Pixels, TextEdit, Tx, Waker};
 use serde_json::{Value, json};
@@ -270,11 +271,44 @@ impl MotionPref {
     }
 }
 
+/// 设置面板左侧分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Behavior,
+    Ai,
+    Plugins,
+    About,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 5] = [
+        SettingsSection::Appearance,
+        SettingsSection::Behavior,
+        SettingsSection::Ai,
+        SettingsSection::Plugins,
+        SettingsSection::About,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "appearance",
+            SettingsSection::Behavior => "behavior",
+            SettingsSection::Ai => "ai",
+            SettingsSection::Plugins => "plugins",
+            SettingsSection::About => "about",
+        }
+    }
+ }
+
 /// 可持久化的应用设置（保存在 `%APPDATA%\AppDock\settings.ini`）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: ThemeMode,
     pub color_theme: theme::ColorTheme,
+    /// 选中的插件自定义主题；`None` 表示使用内置 `color_theme`。
+    pub plugin_theme: Option<PluginThemeRef>,
     pub auto_check_updates: bool,
     pub watch_running: bool,
     pub show_store_apps: bool,
@@ -292,6 +326,7 @@ impl Default for Preferences {
         Self {
             theme: ThemeMode::System,
             color_theme: theme::ColorTheme::Github,
+            plugin_theme: None,
             auto_check_updates: true,
             watch_running: true,
             show_store_apps: true,
@@ -339,9 +374,13 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         format!(
-            "theme={}\ncolor_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nai_enabled={}\nassistant_model={}\n",
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nai_enabled={}\nassistant_model={}\n",
             self.theme.key(),
             self.color_theme.key(),
+            self.plugin_theme
+                .as_ref()
+                .map(|t| t.storage_key())
+                .unwrap_or_default(),
             u8::from(self.auto_check_updates),
             u8::from(self.watch_running),
             u8::from(self.show_store_apps),
@@ -378,6 +417,13 @@ impl Preferences {
                 "color_theme" => {
                     if let Some(theme) = theme::ColorTheme::from_key(value) {
                         prefs.color_theme = theme;
+                    }
+                }
+                "plugin_theme" => {
+                    if value.is_empty() {
+                        prefs.plugin_theme = None;
+                    } else if let Some(selected) = PluginThemeRef::parse(value) {
+                        prefs.plugin_theme = Some(selected);
                     }
                 }
                 "auto_check_updates" => {
@@ -439,6 +485,85 @@ struct HostActivitySync {
     app_update_task: Option<String>,
 }
 
+/// 判断当前可执行文件是否位于 Cargo 工作区的 `target/` 目录内；是则返回工作区根目录，
+/// 供 Debug 面板重启时先重新编译最新代码。
+fn restart_workspace_root(exe: &Path) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = exe
+        .ancestors()
+        .skip(1)
+        .take(8)
+        .map(Path::to_path_buf)
+        .collect();
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.extend(cwd.ancestors().take(5).map(Path::to_path_buf));
+    }
+    dirs.into_iter().find(|dir| {
+        exe.starts_with(dir.join("target"))
+            && dir.join("Cargo.toml").is_file()
+            && dir.join("apps").join("desktop").join("Cargo.toml").is_file()
+    })
+}
+
+#[cfg(windows)]
+fn spawn_restart_helper(exe: &Path, workspace: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let config = config_dir();
+    std::fs::create_dir_all(&config)
+        .map_err(|e| format!("无法创建配置目录 {}：{e}", config.display()))?;
+    let script_path = config.join("restart-helper.ps1");
+    let log_path = config.join("restart.log");
+    let quote = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let script = r#"$ErrorActionPreference = 'Stop'
+$pidToWait = __PID__
+$exe = '__EXE__'
+$root = '__ROOT__'
+$log = '__LOG__'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null
+try {
+    while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 120 }
+    Start-Sleep -Milliseconds 260
+    Set-Location -LiteralPath $root
+    "== rebuild $(Get-Date -Format o) ==" | Out-File -LiteralPath $log -Encoding utf8
+    $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
+    if (-not (Test-Path -LiteralPath $cargo)) { $cargo = 'cargo' }
+    $out = & $cargo build -p appdock-desktop 2>&1 | Out-String
+    $out | Out-File -LiteralPath $log -Encoding utf8 -Append
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+    if (-not (Test-Path -LiteralPath $exe)) { throw "missing executable: $exe" }
+    Start-Process -FilePath $exe -WorkingDirectory $root
+} catch {
+    $_ | Out-String | Out-File -LiteralPath $log -Encoding utf8 -Append
+    if (Test-Path -LiteralPath $exe) {
+        Start-Process -FilePath $exe -WorkingDirectory $root
+    }
+}
+"#
+    .replace("__PID__", &std::process::id().to_string())
+    .replace("__EXE__", &quote(exe))
+    .replace("__ROOT__", &quote(workspace))
+    .replace("__LOG__", &quote(&log_path));
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("无法写入重启助手 {}：{e}", script_path.display()))?;
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+    ])
+    .arg(&script_path);
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动 PowerShell 失败：{e}"))
+}
+
 /// 软件扫描缓存路径：启动首帧先恢复上次桌面 / 软件库，后台扫描完成后再覆盖校正。
 pub fn scan_cache_path() -> PathBuf {
     config_dir().join("apps-cache.bin")
@@ -461,6 +586,99 @@ fn hydrate_scan_cache(dock: &mut Dock) {
     {
         let _ = dock;
     }
+}
+
+/// 规范化本地插件目录路径：转绝对路径与规范路径，并去掉 Windows canonicalize 的 `\\?\` 前缀。
+fn normalize_local_plugin_dir(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("无法获取当前目录：{e}"))?
+            .join(path)
+    };
+    let canonical = std::fs::canonicalize(&absolute)
+        .map_err(|e| format!("无法访问目录 {}：{e}", absolute.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("{} 不是目录", absolute.display()));
+    }
+    let raw = canonical.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return Ok(PathBuf::from(format!(r"\\{rest}")));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(canonical)
+}
+
+fn path_within(path: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let path = path.to_string_lossy().to_lowercase();
+        let root = root
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        path == root
+            || path.starts_with(&format!("{root}\\"))
+            || path.starts_with(&format!("{root}/"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(root)
+    }
+}
+
+/// 扫描用户选择的本地目录：支持直接包含 plugin.json 的插件目录，或其直接上级目录。
+/// 每个候选插件的清单校验错误都会保留在预览条目中，不静默忽略。
+fn scan_local_plugin_dir(
+    path: &Path,
+) -> Result<(PathBuf, Vec<appdock_core::plugins::PluginCatalogEntry>), String> {
+    let root = normalize_local_plugin_dir(path)?;
+    if let Ok(default_dir) = normalize_local_plugin_dir(&appdock_core::plugins::default_plugins_dir())
+        && path_within(&root, &default_dir)
+    {
+        return Err(format!(
+            "目录 {} 位于 AppDock 插件目录内，无需重复添加本地目录",
+            root.display()
+        ));
+    }
+    let candidates = appdock_core::plugins::local_plugin_candidate_dirs(&root)?;
+    if candidates.is_empty() {
+        return Err(format!(
+            "目录 {} 下没有找到插件；请选择含 plugin.json 的插件目录、含 appdock-plugins.json 的多插件仓库根目录，或其直接上级目录",
+            root.display()
+        ));
+    }
+    let mut entries = Vec::with_capacity(candidates.len());
+    let mut valid = 0usize;
+    for dir in candidates {
+        match appdock_core::plugins::load_manifest_from_dir(&dir) {
+            Ok(manifest) => {
+                valid += 1;
+                entries.push(appdock_core::plugins::PluginCatalogEntry {
+                    dir,
+                    manifest: Some(manifest),
+                    error: None,
+                });
+            }
+            Err(error) => entries.push(appdock_core::plugins::PluginCatalogEntry {
+                dir,
+                manifest: None,
+                error: Some(error),
+            }),
+        }
+    }
+    if valid == 0 {
+        let reason = entries
+            .iter()
+            .filter_map(|entry| entry.error.as_deref())
+            .next()
+            .unwrap_or("没有可用插件");
+        return Err(format!("所选目录中没有可用插件：{reason}"));
+    }
+    Ok((root, entries))
 }
 
 /// 整个客户端的状态：核心领域状态 + 仅属于 UI 的输入框、设置与图标缓存。
@@ -486,6 +704,12 @@ pub struct AppState {
     pub plugin_select_open: Option<String>,
     pub market: PluginMarketState,
     pub settings_open: bool,
+    /// 设置面板当前选中的左侧分类。
+    pub settings_section: SettingsSection,
+    /// Debug 调试面板是否打开。
+    pub debug_open: bool,
+    /// Debug 面板内最近一次操作（如重启）的错误信息。
+    pub debug_error: Option<String>,
     /// 顶栏左上角「切换页面」下拉菜单是否展开。
     pub nav_menu_open: bool,
     pub update: update::AppUpdateUi,
@@ -508,6 +732,10 @@ pub struct AppState {
     pub assistant: assistant::AssistantState,
     /// 已经落盘的软件扫描时间戳，避免每帧重复写扫描缓存。
     scan_cache_saved_at: Option<f64>,
+    /// 上一次已提示的插件主题不可用错误（用于状态变化时只提示一次）。
+    theme_error: Option<String>,
+    /// 当前由插件主题错误弹出的 Toast 文本（错误恢复时移除，避免残留）。
+    theme_notice: Option<String>,
     host_activity: HostActivitySync,
     icons: RefCell<IconCache>,
     /// 系统桌面壁纸缓存：`None` 尚未加载，`Some(None)` 加载失败。
@@ -546,6 +774,9 @@ impl Default for AppState {
             plugin_select_open: None,
             market: PluginMarketState::new(),
             settings_open: false,
+            settings_section: SettingsSection::Appearance,
+            debug_open: false,
+            debug_error: None,
             nav_menu_open: false,
             update: update::AppUpdateUi::default(),
             updater: None,
@@ -560,6 +791,8 @@ impl Default for AppState {
             ai_plan_seq: 0,
             assistant: assistant_state,
             scan_cache_saved_at: None,
+            theme_error: None,
+            theme_notice: None,
             host_activity: HostActivitySync::default(),
             icons: RefCell::new(IconCache::default()),
             wallpaper: RefCell::new(None),
@@ -607,6 +840,50 @@ impl AppState {
 
     pub fn close_activity(&mut self) {
         self.activity_open = false;
+    }
+
+    pub fn open_debug_panel(&mut self) {
+        self.nav_menu_open = false;
+        self.settings_open = false;
+        self.activity_open = false;
+        self.market.open = false;
+        self.dock.close_drawer();
+        self.plugin_select_open = None;
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.debug_error = None;
+        self.debug_open = true;
+    }
+
+    pub fn close_debug_panel(&mut self) {
+        self.debug_open = false;
+    }
+
+    /// Debug 面板「重启 AppDock」：开发环境等待进程退出后自动 cargo build 并重启；
+    /// 发布版直接使用 Rune relaunch 重启当前可执行文件。
+    pub fn console_debug_restart(&mut self, tx: &mut Tx) {
+        self.debug_error = None;
+        let Ok(exe) = std::env::current_exe() else {
+            self.debug_error = Some("无法获取当前可执行文件路径".into());
+            return;
+        };
+        #[cfg(windows)]
+        if let Some(root) = restart_workspace_root(&exe) {
+            match spawn_restart_helper(&exe, &root) {
+                Ok(()) => {
+                    self.debug_open = false;
+                    tx.quit();
+                    return;
+                }
+                Err(error) => {
+                    self.debug_error = Some(format!("无法创建重启助手：{error}"));
+                    return;
+                }
+            }
+        }
+        let _ = exe;
+        self.debug_open = false;
+        tx.relaunch();
     }
 
     /* ---------------- 全屏模式（保留完整现有界面，仅隐藏窗口边框并整页缩放） ---------------- */
@@ -1220,6 +1497,7 @@ impl AppState {
 
     /// 应用退出时通知更新器（交由 `Drop` 完成收尾），并终止正在运行的 winget 更新进程树。
     pub fn on_app_quit(&mut self) {
+        self.assistant.shutdown();
         let instances = self.plugin_instances();
         let active_page = if self.plugin_page_visible() {
             self.active_plugin_page.clone()
@@ -1268,7 +1546,63 @@ impl AppState {
 
     pub fn set_color_theme(&mut self, color_theme: theme::ColorTheme, _tx: &mut Tx) {
         self.prefs.color_theme = color_theme;
+        self.prefs.plugin_theme = None;
         self.save_prefs();
+    }
+
+    /// 应用已启用插件声明的自定义主题；插件 / 主题不可用时保持原选择并给出明确错误。
+    pub fn set_plugin_theme(&mut self, plugin_id: &str, theme_id: &str, _tx: &mut Tx) {
+        match self.plugins.enabled_theme(plugin_id, theme_id) {
+            Ok(_) => {
+                self.prefs.plugin_theme = Some(PluginThemeRef::new(plugin_id, theme_id));
+                self.save_prefs();
+            }
+            Err(e) => self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("无法应用插件主题：{e}"),
+            ),
+        }
+    }
+
+    /// 当前实际生效的插件自定义主题；未选择或不可用时返回 `None`（回退内置配色）。
+    pub fn active_plugin_theme(&self) -> Option<(&PluginThemeDef, &PluginManifest)> {
+        let selected = self.prefs.plugin_theme.as_ref()?;
+        self.plugins
+            .enabled_theme(&selected.plugin_id, &selected.theme_id)
+            .ok()
+    }
+
+    /// 当前选中的插件主题不可用时的详细原因；未选择或可正常使用时为 `None`。
+    pub fn plugin_theme_error(&self) -> Option<String> {
+        let selected = self.prefs.plugin_theme.as_ref()?;
+        self.plugins
+            .theme_blocked_reason(&selected.plugin_id, &selected.theme_id)
+            .map(|reason| {
+                format!(
+                    "{reason}（已选主题：{}/{}）",
+                    selected.plugin_id, selected.theme_id
+                )
+            })
+    }
+
+    /// 同步插件主题错误状态：错误出现/变化时弹一条简短提示，错误恢复时移除该提示。
+    fn sync_plugin_theme(&mut self) -> bool {
+        let current = self.plugin_theme_error();
+        if current == self.theme_error {
+            return false;
+        }
+        if let Some(old) = self.theme_notice.take() {
+            self.dock.toasts.retain(|toast| toast.text != old);
+        }
+        self.theme_error = current.clone();
+        if let Some(detail) = current {
+            let message = "插件主题不可用，已回退内置配色";
+            eprintln!("AppDock: {detail}；{message}");
+            self.dock.push_toast(ToastKind::Warn, ToastIcon::Info, message);
+            self.theme_notice = Some(message.to_string());
+        }
+        true
     }
 
     pub fn set_auto_check_updates(&mut self, on: bool) {
@@ -1688,6 +2022,15 @@ impl AppState {
     }
 
     /// 单击桌面 App：直接启动（弹窗刚关闭的那次按压只用于关闭弹窗，不误触启动）。
+    pub fn console_folder_preview_app_press(&mut self, app_id: &str) {
+        if self.console.menu_dismiss_item.is_some() {
+            self.console.menu_dismiss_item = None;
+        }
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console_launch_app(app_id);
+    }
+
     pub fn console_app_press(&mut self, item_id: u64, app_id: &str) {
         if let Some(dismiss) = self.console.menu_dismiss_item.take() {
             if dismiss == item_id {
@@ -1993,6 +2336,17 @@ impl AppState {
         }
     }
 
+    pub fn set_folder_direct_icons(&mut self, on: bool) {
+        if self.console.folder_direct_icons == on {
+            return;
+        }
+        self.console.folder_direct_icons = on;
+        if !on {
+            self.console.folder_drag = None;
+        }
+        self.persist_console();
+    }
+
     pub fn console_set_wallpaper_variant(&mut self, variant: u8) {
         self.console.wallpaper_variant = variant.min(2);
         self.persist_console();
@@ -2079,6 +2433,181 @@ impl AppState {
 
     /* ---------------- 桌面项拖拽 / 合并文件夹 / 调整大小 ---------------- */
 
+    /// 让桌面对应页在水平 pager 中平滑滑到 `page`；可临时指向拖拽新建的预览页。
+    pub fn console_glide_to_page(&mut self, page: usize, tx: &mut Tx) {
+        self.console.page = page;
+        let width = self.console.root_rect[2].max(360.0);
+        tx.scroll_to_glide(
+            "console-pager",
+            page as f32 * width,
+            0.0,
+            rune::ScrollGlide::new()
+                .spring(rune::Spring::new(0.34, 0.0))
+                .pre_jump(false),
+        );
+    }
+
+    /// 分页圆点等程序入口：夹到真实页数后带动画切换。
+    pub fn console_go_page(&mut self, page: usize, tx: &mut Tx) {
+        let page = page.min(self.console.page_count().saturating_sub(1));
+        if self.console.page == page {
+            return;
+        }
+        self.console_glide_to_page(page, tx);
+    }
+
+    fn console_drag_edge_dir(&self, pointer: [f32; 2]) -> i8 {
+        let [rx, ry, rw, rh] = self.console.root_rect;
+        if rw <= 0.0 || rh <= 0.0 || pointer[1] < ry || pointer[1] > ry + rh {
+            return 0;
+        }
+        if pointer[0] <= rx + console::DRAG_EDGE_ZONE {
+            -1
+        } else if pointer[0] >= rx + rw - console::DRAG_EDGE_ZONE {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn console_drag_edge_can_flip(&self, dir: i8) -> bool {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return false;
+        };
+        if !drag.active || dir == 0 {
+            return false;
+        }
+        if dir > 0 {
+            // 允许从最后一页继续向右进入一个新的空预览页，但不允许继续越过空页。
+            drag.target_page < self.console.page_count()
+                && drag.target_page + 1 < console::MAX_DESKTOP_PAGES
+        } else {
+            drag.target_page > 0
+        }
+    }
+
+    fn console_drag_schedule_edge_wake(&self, tx: &mut Tx) {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return;
+        };
+        if !drag.active || drag.edge_dir == 0 {
+            return;
+        }
+        let Some(since) = drag.edge_since else {
+            return;
+        };
+        if !self.console_drag_edge_can_flip(drag.edge_dir) {
+            return;
+        }
+        let remaining =
+            (since + console::DRAG_PAGE_DWELL - self.dock.clock).max(0.016);
+        tx.wake_after(std::time::Duration::from_secs_f64(remaining.min(0.25)));
+    }
+
+    /// 指针在边缘热区停留超过阈值后翻到相邻页；翻页后本次贴边失效，离开热区再进入才重新计时。
+    fn console_drag_step_edge_page(&mut self, tx: &mut Tx) -> bool {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return false;
+        };
+        if !drag.active || drag.edge_dir == 0 {
+            return false;
+        }
+        let Some(since) = drag.edge_since else {
+            return false;
+        };
+        if self.dock.clock - since < console::DRAG_PAGE_DWELL {
+            return false;
+        }
+        let dir = drag.edge_dir;
+        if !self.console_drag_edge_can_flip(dir) {
+            return false;
+        }
+        let target = drag.target_page;
+        let next = if dir > 0 { target + 1 } else { target - 1 };
+        self.console_glide_to_page(next, tx);
+        if let Some(drag) = self.console.drag.as_mut() {
+            drag.target_page = next;
+            drag.edge_since = None;
+        }
+        self.refresh_console_drag_preview();
+        true
+    }
+
+    /// 每帧推进拖拽贴边计时；即使指针不动，也能通过 `wake_after` 到点触发翻页。
+    pub fn poll_console_drag_edge(&mut self, tx: &mut Tx) -> bool {
+        let changed = self.console_drag_step_edge_page(tx);
+        self.console_drag_schedule_edge_wake(tx);
+        changed
+    }
+
+    fn refresh_console_drag_preview(&mut self) {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return;
+        };
+        if !drag.active {
+            return;
+        }
+        let item_id = drag.item_id;
+        let pointer = drag.pointer;
+        let grab_offset = drag.grab_offset;
+        let target_page = drag.target_page;
+        let from_page = drag.from_page;
+        let Some(item) = self.console.item(item_id).cloned() else {
+            return;
+        };
+        let layout = self.console.layout();
+        let mut merge_target: Option<u64> = None;
+        // 合并 / 移入文件夹只保留在起始页内，跨页只做槽位移动。
+        if target_page == from_page {
+            let target = layout
+                .hit_test(target_page, pointer[0], pointer[1], Some(item_id))
+                .cloned();
+            let target_kind = target.as_ref().and_then(|t| {
+                self.console
+                    .items
+                    .get(t.item_index)
+                    .map(|i| i.kind.clone())
+            });
+            if matches!(item.kind, DeskItemKind::App { .. })
+                && matches!(
+                    target_kind,
+                    Some(DeskItemKind::App { .. }) | Some(DeskItemKind::Folder { .. })
+                )
+                && let Some(target) = target
+            {
+                merge_target = Some(target.item_id);
+            }
+        }
+        let snap_slot = if merge_target.is_some() {
+            None
+        } else {
+            let pitch = (layout.metrics.cell + layout.metrics.gap).max(1.0);
+            let left = pointer[0] - grab_offset[0];
+            let top = pointer[1] - grab_offset[1];
+            let max_col = layout.metrics.cols.saturating_sub(item.w as usize);
+            let max_row = layout.metrics.rows.saturating_sub(item.h as usize);
+            let desired_col = ((left - layout.grid_x) / pitch)
+                .round()
+                .clamp(0.0, max_col as f32) as usize;
+            let desired_row = ((top - layout.grid_y) / pitch)
+                .round()
+                .clamp(0.0, max_row as f32) as usize;
+            self.console.nearest_free_slot_for(
+                &layout,
+                target_page,
+                item.w,
+                item.h,
+                desired_col,
+                desired_row,
+                Some(item_id),
+            )
+        };
+        if let Some(drag) = self.console.drag.as_mut() {
+            drag.merge_target = merge_target;
+            drag.snap_slot = snap_slot;
+        }
+    }
+
     pub fn console_begin_drag(&mut self, item_id: u64, pointer: [f32; 2], active: bool) {
         if self.console.item(item_id).is_none() {
             return;
@@ -2091,6 +2620,12 @@ impl AppState {
         self.console.desktop_menu = None;
         // 先固化所有桌面项当前槽位：拖动期间其他项绝不自动整理。
         self.console.freeze_slots();
+        let from_page = self
+            .console
+            .layout()
+            .placed(item_id)
+            .map(|p| p.page)
+            .unwrap_or(0);
         let (ghost_size, grab_offset) = self.console_drag_geometry(item_id, pointer);
         self.console.drag = Some(DeskDrag {
             item_id,
@@ -2101,6 +2636,10 @@ impl AppState {
             snap_slot: None,
             ghost_size,
             grab_offset,
+            from_page,
+            target_page: from_page,
+            edge_dir: 0,
+            edge_since: None,
         });
     }
 
@@ -2119,69 +2658,38 @@ impl AppState {
         }
     }
 
-    /// 拖动中只计算落点预览（最近空闲整数格 / 合并目标），不重排任何桌面项；
-    /// 松手时目标项吸附到网格槽位，其他项原位不动（不触发自动整理）。
-    pub fn console_update_drag(&mut self, pointer: [f32; 2]) {
+    /// 拖动中只计算落点预览（最近空闲整数格 / 合并目标 / 边缘停留翻页），不重排任何桌面项；
+    /// 松手时目标项吸附到网格槽位（可在另一页），其他项原位不动（不触发自动整理）。
+    pub fn console_update_drag(&mut self, pointer: [f32; 2], tx: &mut Tx) {
         let Some(drag) = self.console.drag.as_ref() else {
             return;
         };
         if !drag.active {
             return;
         }
-        let item_id = drag.item_id;
-        let grab_offset = drag.grab_offset;
         if let Some(drag) = self.console.drag.as_mut() {
             drag.pointer = pointer;
         }
-        let layout = self.console.layout();
-        let Some(placed) = layout.placed(item_id).cloned() else {
-            return;
-        };
-        let page = placed.page;
-        let target = layout
-            .hit_test(page, pointer[0], pointer[1], Some(item_id))
-            .cloned();
-        let source_kind = self.console.item(item_id).map(|i| i.kind.clone());
-        let mut merge_target: Option<u64> = None;
-        if let (Some(source_kind), Some(target)) = (source_kind, target) {
-            let target_kind = self
-                .console
-                .items
-                .get(target.item_index)
-                .map(|i| i.kind.clone());
-            let can_merge = matches!(source_kind, DeskItemKind::App { .. })
-                && matches!(
-                    target_kind,
-                    Some(DeskItemKind::App { .. }) | Some(DeskItemKind::Folder { .. })
-                );
-            if can_merge {
-                merge_target = Some(target.item_id);
+        let dir = self.console_drag_edge_dir(pointer);
+        let now = self.dock.clock;
+        if let Some(drag) = self.console.drag.as_mut() {
+            if dir != drag.edge_dir {
+                drag.edge_dir = dir;
+                drag.edge_since = if dir != 0 { Some(now) } else { None };
+            } else if dir == 0 {
+                drag.edge_since = None;
             }
         }
-        let snap_slot = if merge_target.is_some() {
-            None
-        } else {
-            let pitch = (layout.metrics.cell + layout.metrics.gap).max(1.0);
-            let left = pointer[0] - grab_offset[0];
-            let top = pointer[1] - grab_offset[1];
-            let max_col = layout.metrics.cols.saturating_sub(placed.w);
-            let max_row = layout.metrics.rows.saturating_sub(placed.h);
-            let desired_col = ((left - layout.grid_x) / pitch)
-                .round()
-                .clamp(0.0, max_col as f32) as usize;
-            let desired_row = ((top - layout.grid_y) / pitch)
-                .round()
-                .clamp(0.0, max_row as f32) as usize;
-            self.console
-                .nearest_free_slot(&layout, item_id, page, desired_col, desired_row)
-        };
-        if let Some(drag) = self.console.drag.as_mut() {
-            drag.merge_target = merge_target;
-            drag.snap_slot = snap_slot;
-        }
+        self.console_drag_step_edge_page(tx);
+        self.refresh_console_drag_preview();
+        self.console_drag_schedule_edge_wake(tx);
     }
 
-    pub fn console_end_drag(&mut self, cancelled: bool) {
+    pub fn console_end_drag(&mut self, cancelled: bool, tx: &mut Tx) {
+        self.console_end_drag_inner(cancelled, true, tx);
+    }
+
+    fn console_end_drag_inner(&mut self, cancelled: bool, persist: bool, tx: &mut Tx) {
         let Some(drag) = self.console.drag.take() else {
             return;
         };
@@ -2192,6 +2700,14 @@ impl AppState {
         self.console.desktop_menu = None;
         if cancelled {
             self.console.items = drag.snapshot;
+            let from = drag
+                .from_page
+                .min(self.console.page_count().saturating_sub(1));
+            if drag.target_page != from {
+                self.console_glide_to_page(from, tx);
+            } else {
+                self.console.page = from;
+            }
             self.console.clamp_page();
             return;
         }
@@ -2200,8 +2716,9 @@ impl AppState {
             return;
         };
         let mut changed = false;
+        let mut landed_page = None;
 
-        // 拖到其他 App / 文件夹上时保留合并与移入文件夹语义。
+        // 拖到其他 App / 文件夹上时保留合并与移入文件夹语义（仅起始页内）。
         if let Some(target_id) = drag.merge_target {
             if let Some(target) = self.console.item(target_id).cloned()
                 && source.is_app()
@@ -2219,25 +2736,49 @@ impl AppState {
             }
             if !changed {
                 self.console.items = drag.snapshot;
+            } else {
+                landed_page = Some(drag.from_page);
             }
         } else if let Some(slot) = drag.snap_slot {
             // 只把被拖项吸附到目标网格槽位；其他项槽位在拖动开始时已固化，保持原位。
             let layout = self.console.layout();
             changed = self.console.place_item_at_slot(&layout, drag.item_id, slot);
+            if changed {
+                landed_page = Some(slot.page);
+            }
         }
         if changed {
             self.console.clamp_page();
-            self.persist_console();
+            if let Some(page) = landed_page {
+                let page = page.min(self.console.page_count().saturating_sub(1));
+                if self.console.page != page {
+                    self.console_glide_to_page(page, tx);
+                } else {
+                    self.console.page = page;
+                }
+            }
+            if persist {
+                self.persist_console();
+            }
+        } else {
+            self.console.clamp_page();
         }
     }
 
     pub fn console_begin_resize(&mut self, item_id: u64, pointer: [f32; 2]) {
-        if !self.console.edit_mode {
-            return;
-        }
         let Some(item) = self.console.item(item_id).cloned() else {
             return;
         };
+        // App 图标固定 1×1；普通态与编辑态都允许直接拖文件夹 / 小组件右下角缩放。
+        if item.is_app() {
+            return;
+        }
+        if self.console.menu_dismiss_item == Some(item_id) {
+            self.console.menu_dismiss_item = None;
+        }
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.folder_drag = None;
         let snapshot_items = self.console.items.clone();
         self.console.resize = Some(DeskResize {
             item_id,
@@ -2254,16 +2795,20 @@ impl AppState {
         let Some(ctx) = self.console.resize.clone() else {
             return;
         };
-        let metrics = self.console.metrics();
+        let layout = self.console.layout_for_items(&ctx.snapshot_items);
+        let metrics = layout.metrics;
+        let Some(origin) = layout.placed(ctx.item_id).cloned() else {
+            return;
+        };
         let pitch = (metrics.cell + metrics.gap).max(16.0);
         let dx = pointer[0] - ctx.start_pointer[0];
         let dy = pointer[1] - ctx.start_pointer[1];
         let d_w = (dx / pitch).round() as i32;
         let d_h = (dy / pitch).round() as i32;
-        let Some(item) = self.console.item(ctx.item_id) else {
+        let Some(item_snapshot) = self.console.item(ctx.item_id).cloned() else {
             return;
         };
-        let kind = item.kind.clone();
+        let kind = item_snapshot.kind.clone();
         let plugin_min = match &kind {
             DeskItemKind::Plugin {
                 plugin_id,
@@ -2271,14 +2816,8 @@ impl AppState {
             } => self.widget_min_size(plugin_id, widget_id),
             _ => None,
         };
-        let Some(item) = self.console.item_mut(ctx.item_id) else {
-            return;
-        };
         let (new_w, new_h) = match kind {
-            DeskItemKind::App { .. } => {
-                // App 图标统一为 1×1；大小由全局网格档位控制，不再单项缩放。
-                (1, 1)
-            }
+            DeskItemKind::App { .. } => (1, 1),
             DeskItemKind::Folder { .. } => {
                 let max_w = console::MAX_WIDGET_W.min(metrics.cols as u8).max(1);
                 let max_h = console::MAX_WIDGET_H.min(metrics.rows as u8).max(1);
@@ -2302,6 +2841,27 @@ impl AppState {
                 let h = (ctx.start_h as i32 + d_h).clamp(min_h, max_h as i32) as u8;
                 (w, h)
             }
+        };
+        // 缩小 / 放大都在当前槽位原地进行；新尺寸越界或压到其他项时保持上一个合法尺寸。
+        let nw = new_w as usize;
+        let nh = new_h as usize;
+        let fits_bounds = origin.x + nw <= metrics.cols && origin.y + nh <= metrics.rows;
+        let fits_others = layout.pages.get(origin.page).is_none_or(|entries| {
+            entries.iter().all(|p| {
+                if p.item_id == ctx.item_id {
+                    return true;
+                }
+                origin.x + nw <= p.x
+                    || p.x + p.w <= origin.x
+                    || origin.y + nh <= p.y
+                    || p.y + p.h <= origin.y
+            })
+        });
+        if !fits_bounds || !fits_others {
+            return;
+        }
+        let Some(item) = self.console.item_mut(ctx.item_id) else {
+            return;
         };
         if (new_w, new_h) != (item.w, item.h) {
             item.w = new_w;
@@ -2341,7 +2901,7 @@ impl AppState {
             return true;
         }
         if self.console.drag.as_ref().is_some_and(|d| d.active) {
-            self.console_end_drag(true);
+            self.console_end_drag(true, tx);
             return true;
         }
         if self.console.drag.is_some() {
@@ -2395,10 +2955,8 @@ impl AppState {
         self.console.folder_drag = None;
     }
 
+    /// 从文件夹面板 / 桌面文件夹预览直接拖出 App 时的拖拽状态。
     pub fn console_folder_drag_begin(&mut self, folder_id: u64, app_id: String, pointer: [f32; 2]) {
-        if self.console.folder_panel != Some(folder_id) {
-            return;
-        }
         let Some(item) = self.console.item(folder_id) else {
             return;
         };
@@ -2994,8 +3552,10 @@ impl AppState {
     }
 
     pub fn poll_plugins(&mut self, now: f64) -> bool {
+        let mut changed = self.sync_plugin_theme();
         let visible = self.plugins_visible();
-        let (mut changed, toasts) = self.plugins.poll_messages();
+        let (polled_changed, toasts) = self.plugins.poll_messages();
+        changed |= polled_changed;
         let events = self.plugins.drain_activity_events();
         changed |= self.apply_plugin_activity_events(events);
         for (kind, icon, text) in toasts {
@@ -3212,6 +3772,115 @@ impl AppState {
         }
     }
 
+    /// 弹出目录选择器，选择本地插件目录（直接含 plugin.json，或其直接上级目录）。
+    pub fn plugin_pick_local_dir(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "选择本地插件目录".into(),
+            ..rune::FileDialogOptions::new()
+        };
+        tx.open_folder(
+            options,
+            |s: &mut AppState, result, _tx| match result {
+                Ok(Some(path)) => s.plugin_local_dir_selected(path),
+                Ok(None) => {}
+                Err(e) => s.dock.push_toast(
+                    ToastKind::Warn,
+                    ToastIcon::Folder,
+                    format!("无法打开目录选择器：{e}"),
+                ),
+            },
+        );
+    }
+
+    /// 校验所选本地目录并展示确认预览；确认前不会写配置或加载插件。
+    pub fn plugin_local_dir_selected(&mut self, path: PathBuf) {
+        match scan_local_plugin_dir(&path) {
+            Ok((root, entries)) => {
+                if self.plugins.has_local_dir(&root) {
+                    let message = format!("目录已在本地目录列表中：{}", root.display());
+                    if !self.dock.toasts.iter().any(|toast| toast.text == message) {
+                        self.dock
+                            .push_toast(ToastKind::Info, ToastIcon::Folder, message);
+                    }
+                    return;
+                }
+                self.market.local_preview = Some(LocalPluginPreview { root, entries });
+            }
+            Err(e) => self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Folder,
+                format!("无法添加本地插件目录：{e}"),
+            ),
+        }
+    }
+
+    /// 确认添加预览中的本地插件目录：持久化登记并立即重新加载插件。
+    pub fn plugin_confirm_local_dir(&mut self) {
+        let Some(preview) = self.market.local_preview.clone() else {
+            return;
+        };
+        match self.plugins.add_local_dir(preview.root.clone()) {
+            Ok(()) => {
+                self.market.local_preview = None;
+                if self.clamp_console_plugin_sizes() {
+                    self.persist_console();
+                }
+                let names: Vec<String> = preview
+                    .entries
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .manifest
+                            .as_ref()
+                            .map(|m| format!("{} v{}", m.name, m.version))
+                    })
+                    .collect();
+                self.dock.push_toast(
+                    ToastKind::Info,
+                    ToastIcon::Folder,
+                    format!(
+                        "已添加本地插件目录 {}（{}）",
+                        preview.root.display(),
+                        names.join("、")
+                    ),
+                );
+            }
+            Err(e) => self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Folder,
+                format!("添加本地插件目录失败：{e}"),
+            ),
+        }
+    }
+
+    pub fn plugin_cancel_local_dir(&mut self) {
+        self.market.local_preview = None;
+    }
+
+    /// 移除本地插件目录引用并重新加载插件；不会删除磁盘上的源目录。
+    pub fn plugin_remove_local_dir(&mut self, dir: &Path) {
+        match self.plugins.remove_local_dir(dir) {
+            Ok(()) => {
+                if self.clamp_console_plugin_sizes() {
+                    self.persist_console();
+                }
+                self.dock.push_toast(
+                    ToastKind::Info,
+                    ToastIcon::Folder,
+                    format!(
+                        "已移除本地插件目录引用 {}（未删除源文件）",
+                        dir.display()
+                    ),
+                );
+            }
+            Err(e) => self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Folder,
+                format!("移除本地插件目录失败：{e}"),
+            ),
+        }
+    }
+
     /// 无头场景 / 诊断用：同步渲染控制台里的插件组件与当前插件页面。
     pub fn prime_plugins_blocking(&mut self, now: f64) {
         for (item_id, plugin_id, widget_id) in self.plugin_instances() {
@@ -3247,7 +3916,7 @@ impl AppState {
                     }
                     changed |= self.activity.post_message(
                         NewMessage::new(
-                            ActivitySource::host("插件市场"),
+                            ActivitySource::host("插件管理"),
                             ActivityLevel::Success,
                             format!("已安装插件 {}", manifest.name),
                             format!("版本 v{}", manifest.version),
@@ -3259,7 +3928,7 @@ impl AppState {
                     // 具体失败原因在插件市场安装区已内联展示，这里只写入活动中心历史。
                     changed |= self.activity.post_message(
                         NewMessage::new(
-                            ActivitySource::host("插件市场"),
+                            ActivitySource::host("插件管理"),
                             ActivityLevel::Error,
                             "插件安装失败",
                             error,
@@ -3270,7 +3939,7 @@ impl AppState {
                 MarketEffect::UpdateCheckFailed { plugin_id, error } => {
                     changed |= self.activity.post_message(
                         NewMessage::new(
-                            ActivitySource::host("插件市场"),
+                            ActivitySource::host("插件管理"),
                             ActivityLevel::Error,
                             format!("检查插件 {plugin_id} 更新失败"),
                             error,
@@ -3285,7 +3954,7 @@ impl AppState {
                 MarketEffect::UpdateAvailable { plugin_id, version } => {
                     changed |= self.activity.post_message(
                         NewMessage::new(
-                            ActivitySource::host("插件市场"),
+                            ActivitySource::host("插件管理"),
                             ActivityLevel::Info,
                             format!("发现插件 {plugin_id} 新版本"),
                             format!("版本 v{version} 已打开安装预览。"),
@@ -3296,7 +3965,7 @@ impl AppState {
                 MarketEffect::UpdateUpToDate { plugin_id, version } => {
                     changed |= self.activity.post_message(
                         NewMessage::new(
-                            ActivitySource::host("插件市场"),
+                            ActivitySource::host("插件管理"),
                             ActivityLevel::Success,
                             format!("插件 {plugin_id} 已是最新版"),
                             format!("当前版本 v{version}。"),
@@ -4949,6 +5618,7 @@ mod preference_tests {
         let p = Preferences {
             theme: ThemeMode::Dark,
             color_theme: theme::ColorTheme::Forest,
+            plugin_theme: Some(PluginThemeRef::new("theme.aurora", "aurora")),
             auto_check_updates: false,
             watch_running: true,
             show_store_apps: false,
@@ -4964,11 +5634,17 @@ mod preference_tests {
         let parsed = Preferences::parse(messy);
         assert_eq!(parsed.theme, ThemeMode::Light);
         assert_eq!(parsed.color_theme, theme::ColorTheme::Rose);
+        assert!(parsed.plugin_theme.is_none());
         assert!(!parsed.watch_running);
         assert!(parsed.auto_check_updates);
         // 非法值保持默认
         assert!(parsed.show_store_apps);
         assert_eq!(Preferences::parse("").theme, ThemeMode::System);
+        assert_eq!(
+            Preferences::parse("plugin_theme=theme.aurora:aurora\n").plugin_theme,
+            Some(PluginThemeRef::new("theme.aurora", "aurora"))
+        );
+        assert!(Preferences::parse("plugin_theme=broken\n").plugin_theme.is_none());
         assert_eq!(
             Preferences::parse("color_theme=unknown\n").color_theme,
             theme::ColorTheme::Github
@@ -4978,6 +5654,149 @@ mod preference_tests {
             let _ = theme.preview(true);
             let _ = theme.preview(false);
         }
+    }
+
+    #[test]
+    fn missing_plugin_theme_falls_back_and_reports_once() {
+        let mut s = AppState::default();
+        s.dock.toasts.clear();
+        s.prefs.color_theme = theme::ColorTheme::Ocean;
+        s.prefs.plugin_theme = Some(PluginThemeRef::new("missing.theme", "aurora"));
+        assert!(s.active_plugin_theme().is_none());
+        let err = s.plugin_theme_error().expect("missing plugin theme error");
+        assert!(err.contains("missing.theme/aurora"), "err={err}");
+        assert!(err.contains("未安装"), "err={err}");
+        assert!(s.sync_plugin_theme());
+        let toast = s
+            .dock
+            .toasts
+            .iter()
+            .find(|t| t.text == "插件主题不可用，已回退内置配色")
+            .expect("fallback toast");
+        assert!(toast.sticky);
+        // 同一个错误不重复提示，但错误清除时状态会变化且移除旧提示。
+        assert!(!s.sync_plugin_theme());
+        assert_eq!(s.dock.toasts.len(), 1);
+        s.prefs.plugin_theme = None;
+        assert!(s.sync_plugin_theme());
+        assert!(s.plugin_theme_error().is_none());
+        assert!(s.dock.toasts.is_empty());
+    }
+
+    #[test]
+    fn scans_local_plugin_directory_and_parent_for_preview() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-ui-local-dir-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let single = base.join("single");
+        let parent = base.join("parent");
+        let child = parent.join("child");
+        let broken = parent.join("broken");
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&single).unwrap();
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        let base_manifest: Value = serde_json::from_str(
+            r#"{"id":"local.single","name":"本地单插件","version":"1.0.0","apiVersion":1,"entry":["node","main.js"],"widgets":[{"id":"main","title":"Main"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            single.join("plugin.json"),
+            serde_json::to_string(&base_manifest).unwrap(),
+        )
+        .unwrap();
+        let child_manifest: Value = serde_json::from_str(
+            r#"{"id":"local.child","name":"子目录插件","version":"2.0.0","apiVersion":1,"entry":["node","main.js"],"widgets":[{"id":"main","title":"Main"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            child.join("plugin.json"),
+            serde_json::to_string(&child_manifest).unwrap(),
+        )
+        .unwrap();
+        let broken_manifest: Value = serde_json::from_str(
+            r#"{"id":"local.broken","name":"损坏插件","version":"1.0.0","apiVersion":1,"themes":[{"id":"t","name":"T","dark":{},"light":{}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            broken.join("plugin.json"),
+            serde_json::to_string(&broken_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let (root, entries) = scan_local_plugin_dir(&single).unwrap();
+        assert!(root.ends_with("single"));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].manifest.as_ref().unwrap().id, "local.single");
+
+        let (_root, entries) = scan_local_plugin_dir(&parent).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|e| e
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.id == "local.child")));
+        assert!(entries.iter().any(|e| {
+            e.manifest.is_none()
+                && e.error.as_deref().is_some_and(|err| err.contains("缺少"))
+        }));
+
+        let err = scan_local_plugin_dir(&empty).unwrap_err();
+        assert!(err.contains("plugin.json"), "err={err}");
+
+        // 多插件集合仓库根目录（appdock-plugins.json）也能直接添加。
+        let repo = base.join("repo");
+        let nested = repo.join("plugins").join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            repo.join("appdock-plugins.json"),
+            r#"{"schemaVersion":1,"plugins":[{"path":"plugins/nested"}]}"#,
+        )
+        .unwrap();
+        let nested_manifest: Value = serde_json::from_str(
+            r#"{"id":"local.nested","name":"集合插件","version":"1.0.0","apiVersion":1,"entry":["node","main.js"],"widgets":[{"id":"main","title":"Main"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            nested.join("plugin.json"),
+            serde_json::to_string(&nested_manifest).unwrap(),
+        )
+        .unwrap();
+        let (repo_root, repo_entries) = scan_local_plugin_dir(&repo).unwrap();
+        assert!(repo_root.ends_with("repo"));
+        assert_eq!(repo_entries.len(), 1);
+        assert_eq!(
+            repo_entries[0].manifest.as_ref().unwrap().id,
+            "local.nested"
+        );
+
+        // 同一目录重复检测与来源目录反查。
+        let mut state = PluginState::load();
+        let local_root = std::path::PathBuf::from("local-plugins-root");
+        state.local_dirs = vec![local_root.clone()];
+        assert!(state.has_local_dir(&local_root));
+        assert_eq!(
+            state.local_dir_root_for(&local_root.join("my.plugin")),
+            Some(&local_root)
+        );
+        assert_eq!(
+            state.local_dir_root_for(&local_root.join("plugins").join("demo")),
+            Some(&local_root)
+        );
+        assert_eq!(state.local_dir_root_for(&local_root), Some(&local_root));
+        assert!(
+            state
+                .local_dir_root_for(std::path::Path::new("other").join("my.plugin").as_path())
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -4997,8 +5816,9 @@ mod preference_tests {
         let drag = s.console.drag.as_ref().expect("normal drag state");
         assert!(drag.active);
         assert_eq!(drag.item_id, 99);
-        s.console_update_drag([20.0, 10.0]);
-        s.console_end_drag(true);
+        let mut tx = rune::Tx::default();
+        s.console_update_drag([20.0, 10.0], &mut tx);
+        s.console_end_drag(true, &mut tx);
         assert!(s.console.drag.is_none());
         assert!(!s.console.edit_mode);
     }
@@ -5042,8 +5862,9 @@ mod preference_tests {
             layout.grid_x + 10.0 * pitch + 8.0,
             layout.grid_y + 4.0 * pitch + 8.0,
         ];
+        let mut tx = rune::Tx::default();
         s.console_begin_drag(99, [layout.grid_x + 8.0, layout.grid_y + 8.0], true);
-        s.console_update_drag(pointer);
+        s.console_update_drag(pointer, &mut tx);
         let ids: Vec<u64> = s.console.items.iter().map(|i| i.id).collect();
         assert_eq!(ids, vec![99, 100, 101]);
         let after_preview = s.console.layout();
@@ -5054,10 +5875,246 @@ mod preference_tests {
         assert_eq!(slot.page, 0);
         assert_eq!((slot.col, slot.row), (9, 4));
         assert!(drag.merge_target.is_none());
-        s.console_end_drag(true);
+        s.console_end_drag(true, &mut tx);
         let restored: Vec<u64> = s.console.items.iter().map(|i| i.id).collect();
         assert_eq!(restored, vec![99, 100, 101]);
         assert!(!s.console.edit_mode);
+    }
+
+    #[test]
+    fn drag_to_right_edge_flips_to_new_page_and_drops_slot() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Medium;
+        s.console.page = 0;
+        s.console.items = vec![console::DeskItem {
+            id: 99,
+            kind: console::DeskItemKind::App {
+                app_id: "reg-edge".into(),
+            },
+            w: 1,
+            h: 1,
+        }];
+        let layout = s.console.layout();
+        let start = [
+            layout.grid_x + layout.metrics.cell * 0.5,
+            layout.grid_y + layout.metrics.cell * 0.5,
+        ];
+        s.dock.clock = 10.0;
+        s.console_begin_drag(99, start, true);
+        let mut tx = rune::Tx::default();
+        let edge = [
+            layout.root[0] + layout.root[2] - 10.0,
+            layout.root[1] + 180.0,
+        ];
+        s.console_update_drag(edge, &mut tx);
+        let drag = s.console.drag.as_ref().unwrap();
+        assert_eq!(drag.edge_dir, 1);
+        assert_eq!(drag.target_page, 0);
+        // 未到停留时间不翻页。
+        s.dock.clock = 10.0 + console::DRAG_PAGE_DWELL * 0.5;
+        assert!(!s.poll_console_drag_edge(&mut tx));
+        assert_eq!(s.console.page, 0);
+        // 到点翻到临时新页并给出目标页槽位预览。
+        s.dock.clock = 10.0 + console::DRAG_PAGE_DWELL + 0.01;
+        assert!(s.poll_console_drag_edge(&mut tx));
+        let drag = s.console.drag.as_ref().unwrap();
+        assert_eq!(drag.target_page, 1);
+        assert_eq!(s.console.page, 1);
+        let slot = drag.snap_slot.expect("preview on new page");
+        assert_eq!(slot.page, 1);
+        // 贴边停留已消费，继续不动不会连续新建空白页。
+        s.dock.clock += 1.0;
+        assert!(!s.poll_console_drag_edge(&mut tx));
+        assert_eq!(s.console.drag.as_ref().unwrap().target_page, 1);
+        s.console_end_drag_inner(false, false, &mut tx);
+        assert_eq!(s.console.page, 1);
+        assert_eq!(s.console.page_count(), 2);
+        let landed = s
+            .console
+            .layout()
+            .placed(99)
+            .cloned()
+            .expect("placed on second page");
+        assert_eq!(landed.page, 1);
+        assert_eq!(s.console.slots.get(&99).map(|slot| slot.page), Some(1));
+    }
+
+    #[test]
+    fn drag_edge_flip_cancel_restores_source_page_and_slot() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Medium;
+        s.console.page = 0;
+        s.console.items = vec![console::DeskItem {
+            id: 99,
+            kind: console::DeskItemKind::App {
+                app_id: "reg-cancel".into(),
+            },
+            w: 1,
+            h: 1,
+        }];
+        let layout = s.console.layout();
+        let start = [
+            layout.grid_x + layout.metrics.cell * 0.5,
+            layout.grid_y + layout.metrics.cell * 0.5,
+        ];
+        s.dock.clock = 5.0;
+        s.console_begin_drag(99, start, true);
+        let mut tx = rune::Tx::default();
+        let edge = [
+            layout.root[0] + 10.0,
+            layout.root[1] + 180.0,
+        ];
+        // 移到右边缘后再翻页（先右后左）。
+        s.console_update_drag(
+            [layout.root[0] + layout.root[2] - 10.0, edge[1]],
+            &mut tx,
+        );
+        s.dock.clock = 5.0 + console::DRAG_PAGE_DWELL + 0.01;
+        assert!(s.poll_console_drag_edge(&mut tx));
+        assert_eq!(s.console.drag.as_ref().unwrap().target_page, 1);
+        // 离开热区再进入左边缘，计时重新开始后翻回第 1 页。
+        s.console_update_drag(
+            [layout.root[0] + layout.root[2] * 0.5, edge[1]],
+            &mut tx,
+        );
+        s.console_update_drag(edge, &mut tx);
+        assert_eq!(s.console.drag.as_ref().unwrap().edge_dir, -1);
+        s.dock.clock += console::DRAG_PAGE_DWELL + 0.01;
+        assert!(s.poll_console_drag_edge(&mut tx));
+        assert_eq!(s.console.drag.as_ref().unwrap().target_page, 0);
+        s.console_end_drag(true, &mut tx);
+        assert_eq!(s.console.page, 0);
+        assert_eq!(s.console.page_count(), 1);
+        let restored = s.console.layout();
+        assert_eq!(restored.placed(99).unwrap().page, 0);
+        assert_eq!(s.console.slots.get(&99).map(|slot| slot.page), Some(0));
+    }
+
+    #[test]
+    fn restart_workspace_root_detects_dev_target_layout() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "appdock-restart-root-test-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(base.join("apps").join("desktop")).expect("create test workspace");
+        std::fs::write(base.join("Cargo.toml"), "[workspace]\n").expect("write workspace");
+        std::fs::write(
+            base.join("apps").join("desktop").join("Cargo.toml"),
+            "[package]\nname = \"appdock-desktop\"\n",
+        )
+        .expect("write desktop manifest");
+        let target_exe = base.join("target").join("debug").join("appdock-desktop.exe");
+        assert_eq!(restart_workspace_root(&target_exe), Some(base.clone()));
+        let external_exe = base.join("installed").join("appdock-desktop.exe");
+        assert_eq!(restart_workspace_root(&external_exe), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn debug_panel_opens_and_closes_cleanly() {
+        let mut s = AppState::default();
+        s.settings_open = true;
+        s.open_debug_panel();
+        assert!(s.debug_open);
+        assert!(!s.settings_open);
+        s.close_debug_panel();
+        assert!(!s.debug_open);
+    }
+
+    #[test]
+    fn direct_resize_folder_and_widget_in_normal_mode_without_overlap() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.grid_size = console::GridSize::Medium;
+        s.console.page = 0;
+        s.console.slots = std::collections::HashMap::from([
+            (
+                1,
+                console::GridSlot {
+                    page: 0,
+                    col: 0,
+                    row: 0,
+                },
+            ),
+            (
+                2,
+                console::GridSlot {
+                    page: 0,
+                    col: 3,
+                    row: 0,
+                },
+            ),
+            (
+                3,
+                console::GridSlot {
+                    page: 0,
+                    col: 0,
+                    row: 2,
+                },
+            ),
+        ]);
+        s.console.items = vec![
+            console::DeskItem {
+                id: 1,
+                kind: console::DeskItemKind::Folder {
+                    name: "F".into(),
+                    apps: vec!["a".into(), "b".into()],
+                },
+                w: 1,
+                h: 1,
+            },
+            console::DeskItem {
+                id: 2,
+                kind: console::WidgetKind::Music.item_kind(),
+                w: 3,
+                h: 2,
+            },
+            console::DeskItem {
+                id: 3,
+                kind: console::DeskItemKind::App {
+                    app_id: "c".into(),
+                },
+                w: 1,
+                h: 1,
+            },
+        ];
+        let pitch = s.console.metrics().cell + s.console.metrics().gap;
+
+        // 普通态直接拖文件夹右下角：向右扩展一格成功，向下 3 格会压到下方 App 则保持原尺寸。
+        s.console_begin_resize(1, [200.0, 200.0]);
+        assert!(s.console.resize.is_some(), "普通态允许直接缩放");
+        s.console_update_resize([200.0 + pitch, 200.0]);
+        let folder = s.console.item(1).unwrap();
+        assert_eq!((folder.w, folder.h), (2, 1));
+        s.console_update_resize([200.0 + pitch, 200.0 + 2.0 * pitch]);
+        let folder = s.console.item(1).unwrap();
+        assert_eq!((folder.w, folder.h), (2, 1), "撞到其他项时保持上一合法尺寸");
+        s.console_end_resize(true);
+        assert_eq!((s.console.item(1).unwrap().w, s.console.item(1).unwrap().h), (1, 1));
+
+        // 普通态直接拖小组件右下角。
+        s.console_begin_resize(2, [300.0, 300.0]);
+        assert!(s.console.resize.is_some());
+        s.console_update_resize([300.0 + pitch, 300.0]);
+        let widget = s.console.item(2).unwrap();
+        assert_eq!((widget.w, widget.h), (4, 2));
+        s.console_end_resize(true);
+        let widget = s.console.item(2).unwrap();
+        assert_eq!((widget.w, widget.h), (3, 2));
     }
 
     #[test]
@@ -5078,7 +6135,8 @@ mod preference_tests {
             w: 2,
             h: 2,
         }];
-        s.console.folder_panel = Some(1);
+        s.console.folder_panel = None;
+        s.console.folder_direct_icons = true;
         s.console_folder_drag_begin(1, "reg-a".into(), [100.0, 100.0]);
         let layout = s.console.layout();
         let pitch = layout.metrics.cell + layout.metrics.gap;
@@ -5098,7 +6156,7 @@ mod preference_tests {
         assert_eq!((slot.col, slot.row), (8, 4));
         s.console_folder_drag_end(true);
         assert!(s.console.folder_drag.is_none());
-        assert_eq!(s.console.folder_panel, Some(1));
+        assert!(s.console.folder_panel.is_none());
         let still_inside = s
             .console
             .item(1)

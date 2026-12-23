@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 
+use appdock_core::plugins::PluginPalette;
 use rune::tok::motion as motion_tok;
 use rune::tok::TextStyle;
 use rune::{Beat, Color, Curve, Easing, LoopSpec, Sequence, SpringPair, Transition};
@@ -40,6 +41,37 @@ pub struct Palette {
     /// 覆盖层遮罩（抽屉/弹窗背景压暗）。
     pub scrim: u32,
     pub scrim_gain: f32,
+}
+
+impl From<&PluginPalette> for Palette {
+    fn from(p: &PluginPalette) -> Self {
+        Self {
+            bg: p.bg,
+            topbar: p.topbar,
+            sidebar: p.sidebar,
+            drawer_bg: p.drawer_bg,
+            drawer_bg_deep: p.drawer_bg_deep,
+            modal_bg: p.modal_bg,
+            modal_bg_deep: p.modal_bg_deep,
+            toast_bg: p.toast_bg,
+            text: p.text,
+            text_2: p.text_2,
+            muted: p.muted,
+            ink: p.ink,
+            accent: p.accent,
+            accent_2: p.accent_2,
+            warn: p.warn,
+            warn_soft: p.warn_soft,
+            ok: p.ok,
+            ok_soft: p.ok_soft,
+            danger: p.danger,
+            danger_soft: p.danger_soft,
+            overlay_rgb: p.overlay_rgb,
+            overlay_gain: p.overlay_gain,
+            scrim: p.scrim,
+            scrim_gain: p.scrim_gain,
+        }
+    }
 }
 
 /// 可选配色主题；每个主题都有深色 / 浅色两套调色板。
@@ -469,11 +501,10 @@ pub const LIGHT_THEMES: [Palette; 6] = [
 
 /// 面板 / 卡片等界面表面的纯色底（不含界面透明度，用于徽标描边 / 遮挡等必须不透明的场景）。
 fn panel_bg_raw() -> Color {
-    match (color_theme(), is_dark()) {
-        (ColorTheme::Github, false) => hex(0xffffff),
-        (ColorTheme::Github, true) => hex(0x161b22),
-        (_, false) => hex(pal().topbar),
-        (_, true) => hex(pal().topbar),
+    if !custom_active() && color_theme() == ColorTheme::Github {
+        hex(if is_dark() { 0x161b22 } else { 0xffffff })
+    } else {
+        hex(pal().topbar)
     }
 }
 
@@ -487,10 +518,10 @@ pub fn panel_bg() -> Color {
 }
 
 fn panel_muted_bg_raw() -> Color {
-    match (color_theme(), is_dark()) {
-        (ColorTheme::Github, false) => hex(0xf6f8fa),
-        (ColorTheme::Github, true) => hex(0x21262d),
-        (_, _) => hex(pal().sidebar),
+    if !custom_active() && color_theme() == ColorTheme::Github {
+        hex(if is_dark() { 0x21262d } else { 0xf6f8fa })
+    } else {
+        hex(pal().sidebar)
     }
 }
 
@@ -504,11 +535,12 @@ pub fn panel_muted_bg() -> Color {
 
 /// 标题栏表面色：GitHub 浅色主题下为截图中的深灰蓝标题条。
 fn header_bg_raw() -> Color {
-    match (color_theme(), is_dark()) {
-        (ColorTheme::Github, false) => hex(0x24292f),
-        (ColorTheme::Github, true) => hex(0x161b22),
-        (_, true) => hex(pal().topbar),
-        (_, false) => hex(pal().sidebar),
+    if !custom_active() && color_theme() == ColorTheme::Github {
+        hex(if is_dark() { 0x161b22 } else { 0x24292f })
+    } else if is_dark() {
+        hex(pal().topbar)
+    } else {
+        hex(pal().sidebar)
     }
 }
 
@@ -517,17 +549,18 @@ pub fn header_bg() -> Color {
 }
 
 pub fn header_text() -> Color {
-    match (color_theme(), is_dark()) {
-        (ColorTheme::Github, false) => hex(0xffffff),
-        (_, _) => hex(pal().text),
+    if !custom_active() && color_theme() == ColorTheme::Github && !is_dark() {
+        hex(0xffffff)
+    } else {
+        hex(pal().text)
     }
 }
 
 pub fn header_muted() -> Color {
-    match (color_theme(), is_dark()) {
-        (ColorTheme::Github, false) => hex(0xc9d1d9),
-        (ColorTheme::Github, true) => hex(0x8b949e),
-        (_, _) => hex(pal().muted),
+    if !custom_active() && color_theme() == ColorTheme::Github {
+        hex(if is_dark() { 0x8b949e } else { 0xc9d1d9 })
+    } else {
+        hex(pal().muted)
     }
 }
 
@@ -563,6 +596,8 @@ pub const DEFAULT_UI_OPACITY: f32 = 0.80;
 thread_local! {
     static DARK_MODE: Cell<bool> = const { Cell::new(true) };
     static COLOR_THEME: Cell<ColorTheme> = const { Cell::new(ColorTheme::Graphite) };
+    static CUSTOM_DARK: Cell<Option<Palette>> = const { Cell::new(None) };
+    static CUSTOM_LIGHT: Cell<Option<Palette>> = const { Cell::new(None) };
     static UI_OPACITY: Cell<f32> = const { Cell::new(DEFAULT_UI_OPACITY) };
 }
 
@@ -592,8 +627,24 @@ pub fn set_dark(dark: bool) {
 }
 
 pub fn set_theme(theme: ColorTheme, dark: bool) {
-    COLOR_THEME.with(|c| c.set(theme));
+    set_active_theme(theme, dark, None);
+}
+
+/// 根视图每帧调用：`builtin` 是内置配色（插件主题不可用时的回退），
+/// `custom` 为当前生效的插件主题 `(dark, light)` 调色板。
+pub fn set_active_theme(builtin: ColorTheme, dark: bool, custom: Option<(Palette, Palette)>) {
+    COLOR_THEME.with(|c| c.set(builtin));
     DARK_MODE.with(|c| c.set(dark));
+    let (custom_dark, custom_light) = match custom {
+        Some((dark_palette, light_palette)) => (Some(dark_palette), Some(light_palette)),
+        None => (None, None),
+    };
+    CUSTOM_DARK.with(|c| c.set(custom_dark));
+    CUSTOM_LIGHT.with(|c| c.set(custom_light));
+}
+
+fn custom_active() -> bool {
+    CUSTOM_DARK.with(|c| c.get().is_some())
 }
 
 pub fn color_theme() -> ColorTheme {
@@ -605,6 +656,14 @@ pub fn is_dark() -> bool {
 }
 
 fn pal() -> Palette {
+    let custom = if is_dark() {
+        CUSTOM_DARK.with(|c| c.get())
+    } else {
+        CUSTOM_LIGHT.with(|c| c.get())
+    };
+    if let Some(palette) = custom {
+        return palette;
+    }
     let theme = color_theme();
     if is_dark() {
         DARK_THEMES[theme.index()]
@@ -1061,3 +1120,41 @@ pub const T_MODAL_NOTE: TextStyle = TextStyle::new(11.5, 500.0).lh(17.5);
 pub const T_TOAST: TextStyle = TextStyle::new(12.5, 600.0);
 pub const T_EMPTY_DESC: TextStyle = TextStyle::new(12.5, 500.0).lh(20.0);
 pub const T_WM: TextStyle = TextStyle::new(30.0, 800.0).tracking(2.0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn custom_palette(accent: u32, topbar: u32) -> Palette {
+        let mut p = DARK_THEMES[0];
+        p.accent = accent;
+        p.topbar = topbar;
+        p
+    }
+
+    #[test]
+    fn active_plugin_palette_overrides_builtin_and_tracks_dark_light() {
+        let mut dark = custom_palette(0x123456, 0x111213);
+        dark.bg = 0x010203;
+        let mut light = custom_palette(0x654321, 0xf1f2f3);
+        light.bg = 0xfafbfc;
+
+        set_active_theme(ColorTheme::Ocean, true, Some((dark, light)));
+        assert_eq!(accent(), hex(0x123456));
+        assert_eq!(bg(), hex(0x010203));
+        assert_eq!(panel_bg_solid(), hex(0x111213));
+        // 自定义主题不套用 GitHub 内置配色的特殊标题栏 / 面板覆盖。
+        set_active_theme(ColorTheme::Github, false, Some((dark, light)));
+        assert_eq!(accent(), hex(0x654321));
+        assert_eq!(bg(), hex(0xfafbfc));
+        assert_eq!(panel_bg_solid(), hex(0xf1f2f3));
+        assert_eq!(header_bg(), ui_surface(hex(light.sidebar), 1.0));
+
+        // 清除插件主题后恢复所选内置配色（含 GitHub 浅色特例）。
+        set_theme(ColorTheme::Github, false);
+        assert_eq!(accent(), hex(ColorTheme::Github.preview(false).2));
+        assert_eq!(panel_bg_solid(), hex(0xffffff));
+        set_theme(ColorTheme::Ocean, true);
+        assert_eq!(accent(), hex(DARK_THEMES[ColorTheme::Ocean.index()].accent));
+    }
+}

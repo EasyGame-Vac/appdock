@@ -31,6 +31,10 @@ pub const PLUGIN_MESSAGE_ACTIONS_MAX: usize = 4;
 const PLUGIN_MESSAGE_TITLE_MAX: usize = 120;
 const PLUGIN_MESSAGE_BODY_MAX: usize = 2000;
 const PLUGIN_TASK_LINE_MAX_BYTES: usize = 32 * 1024;
+/// 单个插件最多可声明多少套自定义主题（每套含深色 / 浅色两套调色板）。
+pub const PLUGIN_THEMES_MAX: usize = 16;
+pub const PLUGIN_THEME_NAME_MAX_CHARS: usize = 48;
+pub const PLUGIN_THEME_DESC_MAX_CHARS: usize = 240;
 
 /// 声明式 UI 可用的内置图标名白名单（与 UI 层 `icons` 映射保持一致）。
 pub const ALLOWED_ICONS: &[&str] = &[
@@ -113,6 +117,7 @@ pub struct PluginManifest {
     pub entry: Vec<String>,
     pub widgets: Vec<PluginWidgetDef>,
     pub pages: Vec<PluginPageDef>,
+    pub themes: Vec<PluginThemeDef>,
     pub dir: PathBuf,
 }
 
@@ -137,6 +142,10 @@ impl PluginManifest {
             .unwrap_or_else(|| page_id.to_string())
     }
 
+    pub fn theme(&self, theme_id: &str) -> Option<&PluginThemeDef> {
+        self.themes.iter().find(|t| t.id == theme_id)
+    }
+
     /// 比较两份清单的协议内容是否一致（忽略所在目录 `dir`）。
     /// 安装前用预览清单校验实际下载到的清单，避免预览后仓库内容变化导致安装内容与确认内容不一致。
     pub fn same_definition(&self, other: &Self) -> bool {
@@ -149,6 +158,84 @@ impl PluginManifest {
             && self.entry == other.entry
             && self.widgets == other.widgets
             && self.pages == other.pages
+            && self.themes == other.themes
+    }
+}
+
+/// 自定义主题的完整调色板；字段与 UI 层 `theme::Palette` 一一对应。
+/// 颜色均为 `#RRGGBB` 解析后的 0xRRGGBB；`*_gain` 范围 0..=2。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PluginPalette {
+    pub bg: u32,
+    pub topbar: u32,
+    pub sidebar: u32,
+    pub drawer_bg: u32,
+    pub drawer_bg_deep: u32,
+    pub modal_bg: u32,
+    pub modal_bg_deep: u32,
+    pub toast_bg: u32,
+    pub text: u32,
+    pub text_2: u32,
+    pub muted: u32,
+    pub ink: u32,
+    pub accent: u32,
+    pub accent_2: u32,
+    pub warn: u32,
+    pub warn_soft: u32,
+    pub ok: u32,
+    pub ok_soft: u32,
+    pub danger: u32,
+    pub danger_soft: u32,
+    pub overlay_rgb: u32,
+    pub overlay_gain: f32,
+    pub scrim: u32,
+    pub scrim_gain: f32,
+}
+
+/// 插件在 `plugin.json` 中声明的自定义主题；必须同时提供深色与浅色调色板。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginThemeDef {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub dark: PluginPalette,
+    pub light: PluginPalette,
+}
+
+/// 当前选择的插件主题标识（保存在 `settings.ini` 的 `plugin_theme=<plugin_id>:<theme_id>`）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PluginThemeRef {
+    pub plugin_id: String,
+    pub theme_id: String,
+}
+
+impl PluginThemeRef {
+    pub fn new(plugin_id: impl Into<String>, theme_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            theme_id: theme_id.into(),
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (plugin_id, theme_id) = raw.trim().split_once(':')?;
+        let plugin_id = plugin_id.trim();
+        let theme_id = theme_id.trim();
+        if valid_id(plugin_id) && valid_id(theme_id) {
+            Some(Self::new(plugin_id, theme_id))
+        } else {
+            None
+        }
+    }
+
+    pub fn storage_key(&self) -> String {
+        format!("{}:{}", self.plugin_id, self.theme_id)
+    }
+}
+
+impl std::fmt::Display for PluginThemeRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.storage_key())
     }
 }
 
@@ -224,17 +311,132 @@ pub fn default_plugin_data_dir(plugin_id: &str) -> PathBuf {
     base.join("AppDock").join("plugin-data").join(plugin_id)
 }
 
-/// 插件搜索目录：默认目录 + 环境变量 `APPDOCK_PLUGIN_DIRS`（平台路径分隔符分隔）。
-pub fn plugin_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![default_plugins_dir()];
-    if let Some(raw) = std::env::var_os("APPDOCK_PLUGIN_DIRS") {
-        for path in std::env::split_paths(&raw) {
-            if !path.as_os_str().is_empty() && !dirs.iter().any(|d| d == &path) {
-                dirs.push(path);
-            }
+/// 用户添加的本地插件目录配置：`%APPDATA%\AppDock\plugin-local-dirs.ini`。
+pub fn local_plugin_dirs_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("AppDock").join("plugin-local-dirs.ini")
+}
+
+fn parse_local_plugin_dirs(text: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "dir" {
+            continue;
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(value);
+        if !dirs.iter().any(|existing| same_path(existing, &path)) {
+            dirs.push(path);
         }
     }
     dirs
+}
+
+fn format_local_plugin_dirs(dirs: &[PathBuf]) -> String {
+    let mut out = String::from("version=1\n");
+    for dir in dirs {
+        let text = dir.to_string_lossy();
+        if !text.trim().is_empty() {
+            out.push_str(&format!("dir={text}\n"));
+        }
+    }
+    out
+}
+
+pub fn load_local_plugin_dirs() -> Vec<PathBuf> {
+    let path = local_plugin_dirs_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse_local_plugin_dirs(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            eprintln!(
+                "AppDock: 无法读取本地插件目录配置 {}：{e}",
+                path.display()
+            );
+            Vec::new()
+        }
+    }
+}
+
+pub fn save_local_plugin_dirs(dirs: &[PathBuf]) -> Result<(), String> {
+    let path = local_plugin_dirs_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建配置目录 {}：{e}", parent.display()))?;
+    }
+    std::fs::write(&path, format_local_plugin_dirs(dirs))
+        .map_err(|e| format!("无法写入 {}：{e}", path.display()))
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PluginSearchRoot {
+    path: PathBuf,
+    explicit: bool,
+    /// 默认插件目录是低优先级“回退层”：同 ID 插件已被本地目录提供时静默让位，不报重复错误。
+    fallback: bool,
+}
+
+fn push_search_root(
+    roots: &mut Vec<PluginSearchRoot>,
+    path: PathBuf,
+    explicit: bool,
+    fallback: bool,
+) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    if !roots.iter().any(|existing| same_path(&existing.path, &path)) {
+        roots.push(PluginSearchRoot {
+            path,
+            explicit,
+            fallback,
+        });
+    }
+}
+
+/// 插件搜索根目录顺序：用户添加的本地目录 → 环境变量 `APPDOCK_PLUGIN_DIRS` → 默认插件目录。
+/// 本地开发目录优先于默认插件目录中的同 ID 已安装插件。
+fn plugin_search_roots() -> Vec<PluginSearchRoot> {
+    let mut roots = Vec::new();
+    for path in load_local_plugin_dirs() {
+        push_search_root(&mut roots, path, true, false);
+    }
+    if let Some(raw) = std::env::var_os("APPDOCK_PLUGIN_DIRS") {
+        for path in std::env::split_paths(&raw) {
+            push_search_root(&mut roots, path, true, false);
+        }
+    }
+    push_search_root(&mut roots, default_plugins_dir(), false, true);
+    roots
+}
+
+/// 插件搜索目录：本地添加目录 + 环境变量 `APPDOCK_PLUGIN_DIRS` + 默认目录。
+pub fn plugin_search_dirs() -> Vec<PathBuf> {
+    plugin_search_roots().into_iter().map(|root| root.path).collect()
 }
 
 fn valid_id(s: &str) -> bool {
@@ -305,22 +507,6 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         return Err(format!(
             "不支持的插件 API 版本 {api_version}（当前 AppDock 支持 {PLUGIN_API_VERSION}）"
         ));
-    }
-    let entry_arr = obj
-        .get("entry")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "plugin.json 缺少 entry 数组".to_string())?;
-    let mut entry: Vec<String> = Vec::new();
-    for item in entry_arr {
-        let part = item
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "entry 必须是非空字符串数组".to_string())?;
-        entry.push(part.to_string());
-    }
-    if entry.is_empty() {
-        return Err("entry 不能为空（例如 [\"node\", \"main.js\"]）".into());
     }
 
     let widgets_arr = match obj.get("widgets") {
@@ -450,14 +636,39 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         });
     }
 
+    let themes = parse_themes(obj)?;
+
+    let mut entry: Vec<String> = Vec::new();
+    match obj.get("entry") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                let part = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "entry 必须是非空字符串数组".to_string())?;
+                entry.push(part.to_string());
+            }
+        }
+        Some(_) => return Err("entry 必须是字符串数组".into()),
+    }
+
     if !widgets.is_empty() && !pages.is_empty() {
         return Err(
             "插件只能选择一种形态：声明 widgets（控制台小组件）或 pages（全局页面），不能同时声明"
                 .into(),
         );
     }
-    if widgets.is_empty() && pages.is_empty() {
-        return Err("plugin.json 至少需要声明一个 widgets 或 pages 条目".into());
+    let has_ui = !widgets.is_empty() || !pages.is_empty();
+    if has_ui && entry.is_empty() {
+        return Err(
+            "声明了 widgets / pages 的插件必须提供非空 entry（例如 [\"node\", \"main.js\"]）"
+                .into(),
+        );
+    }
+    if !has_ui && themes.is_empty() {
+        return Err("plugin.json 至少需要声明一个 widgets、pages 或 themes 条目".into());
     }
 
     Ok(PluginManifest {
@@ -470,8 +681,174 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         entry,
         widgets,
         pages,
+        themes,
         dir: dir.to_path_buf(),
     })
+}
+
+fn parse_palette(value: &Value, context: &str) -> Result<PluginPalette, String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| format!("{context} 必须是对象"))?;
+    const ALLOWED: &[&str] = &[
+        "bg",
+        "topbar",
+        "sidebar",
+        "drawerBg",
+        "drawerBgDeep",
+        "modalBg",
+        "modalBgDeep",
+        "toastBg",
+        "text",
+        "text2",
+        "muted",
+        "ink",
+        "accent",
+        "accent2",
+        "warn",
+        "warnSoft",
+        "ok",
+        "okSoft",
+        "danger",
+        "dangerSoft",
+        "overlayRgb",
+        "overlayGain",
+        "scrim",
+        "scrimGain",
+    ];
+    for key in obj.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return Err(format!("{context} 包含未知字段：{key}"));
+        }
+    }
+    let color = |key: &str| -> Result<u32, String> {
+        let raw = obj
+            .get(key)
+            .ok_or_else(|| format!("{context} 缺少颜色字段 {key}"))?;
+        parse_hex_color(raw, &format!("{context}.{key}"))
+    };
+    let gain = |key: &str| -> Result<f32, String> {
+        let raw = obj
+            .get(key)
+            .ok_or_else(|| format!("{context} 缺少数字字段 {key}"))?;
+        let n = raw
+            .as_f64()
+            .ok_or_else(|| format!("{context}.{key} 必须是数字"))?;
+        if !n.is_finite() || !(0.0..=2.0).contains(&n) {
+            return Err(format!("{context}.{key} 超出范围（0..=2）"));
+        }
+        Ok(n as f32)
+    };
+    Ok(PluginPalette {
+        bg: color("bg")?,
+        topbar: color("topbar")?,
+        sidebar: color("sidebar")?,
+        drawer_bg: color("drawerBg")?,
+        drawer_bg_deep: color("drawerBgDeep")?,
+        modal_bg: color("modalBg")?,
+        modal_bg_deep: color("modalBgDeep")?,
+        toast_bg: color("toastBg")?,
+        text: color("text")?,
+        text_2: color("text2")?,
+        muted: color("muted")?,
+        ink: color("ink")?,
+        accent: color("accent")?,
+        accent_2: color("accent2")?,
+        warn: color("warn")?,
+        warn_soft: color("warnSoft")?,
+        ok: color("ok")?,
+        ok_soft: color("okSoft")?,
+        danger: color("danger")?,
+        danger_soft: color("dangerSoft")?,
+        overlay_rgb: color("overlayRgb")?,
+        overlay_gain: gain("overlayGain")?,
+        scrim: color("scrim")?,
+        scrim_gain: gain("scrimGain")?,
+    })
+}
+
+fn parse_hex_color(value: &Value, context: &str) -> Result<u32, String> {
+    let raw = value
+        .as_str()
+        .ok_or_else(|| format!("{context} 必须是 #RRGGBB 字符串"))?
+        .trim();
+    let hex = raw
+        .strip_prefix('#')
+        .ok_or_else(|| format!("{context} 必须是 #RRGGBB 字符串（收到 {raw}）"))?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{context} 必须是 #RRGGBB 格式（收到 {raw}）"));
+    }
+    u32::from_str_radix(hex, 16).map_err(|_| format!("{context} 不是合法颜色：{raw}"))
+}
+
+fn parse_themes(obj: &serde_json::Map<String, Value>) -> Result<Vec<PluginThemeDef>, String> {
+    let arr = match obj.get("themes") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return Err("plugin.json 的 themes 必须是数组".into()),
+    };
+    if arr.len() > PLUGIN_THEMES_MAX {
+        return Err(format!(
+            "plugin.json 的 themes 最多声明 {PLUGIN_THEMES_MAX} 套主题"
+        ));
+    }
+    let mut themes = Vec::with_capacity(arr.len());
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for item in arr {
+        let theme = item
+            .as_object()
+            .ok_or_else(|| "themes 条目必须是对象".to_string())?;
+        let id = theme
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| valid_id(s))
+            .ok_or_else(|| {
+                "主题缺少合法 id（只允许字母数字、点、下划线、中划线）".to_string()
+            })?
+            .to_string();
+        if !seen_ids.insert(id.clone()) {
+            return Err(format!("主题 id 重复：{id}"));
+        }
+        let name = theme
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("主题 {id} 缺少 name"))?;
+        if name.chars().count() > PLUGIN_THEME_NAME_MAX_CHARS {
+            return Err(format!(
+                "主题 {id} 的 name 超过限制（最多 {PLUGIN_THEME_NAME_MAX_CHARS} 字符）"
+            ));
+        }
+        let description = theme
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if description.chars().count() > PLUGIN_THEME_DESC_MAX_CHARS {
+            return Err(format!(
+                "主题 {id} 的 description 超过限制（最多 {PLUGIN_THEME_DESC_MAX_CHARS} 字符）"
+            ));
+        }
+        let dark_raw = theme
+            .get("dark")
+            .ok_or_else(|| format!("主题 {id} 缺少 dark 调色板"))?;
+        let light_raw = theme
+            .get("light")
+            .ok_or_else(|| format!("主题 {id} 缺少 light 调色板"))?;
+        let dark = parse_palette(dark_raw, &format!("主题 {id} 的 dark 调色板"))?;
+        let light = parse_palette(light_raw, &format!("主题 {id} 的 light 调色板"))?;
+        themes.push(PluginThemeDef {
+            id,
+            name: name.to_string(),
+            description,
+            dark,
+            light,
+        });
+    }
+    Ok(themes)
 }
 
 pub fn load_manifest_from_dir(dir: &Path) -> Result<PluginManifest, String> {
@@ -483,17 +860,26 @@ pub fn load_manifest_from_dir(dir: &Path) -> Result<PluginManifest, String> {
     parse_manifest(&value, dir)
 }
 
-fn scan_candidate_dirs(root: &Path, explicit: bool, out: &mut Vec<PathBuf>) -> Option<String> {
+/// 解析一个搜索根目录下的插件候选目录：支持单插件目录（根目录有 plugin.json）、
+/// 多插件集合仓库（根目录有 appdock-plugins.json）或直接包含插件子目录的上级目录。
+pub fn local_plugin_candidate_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
     if root.join("plugin.json").is_file() {
-        out.push(root.to_path_buf());
-        return None;
+        return Ok(vec![root.to_path_buf()]);
     }
-    let Ok(read) = std::fs::read_dir(root) else {
-        if explicit {
-            return Some(format!("插件目录不存在或无法读取：{}", root.display()));
-        }
-        return None;
-    };
+    let collection = root.join(crate::github::COLLECTION_MANIFEST_FILE);
+    if collection.is_file() {
+        let text = std::fs::read_to_string(&collection)
+            .map_err(|e| format!("无法读取 {}：{e}", collection.display()))?;
+        let parsed = crate::github::parse_collection(text.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("{}：{e}", root.display()))?;
+        return Ok(parsed
+            .plugins
+            .into_iter()
+            .map(|plugin| root.join(plugin.path))
+            .collect());
+    }
+    let read = std::fs::read_dir(root)
+        .map_err(|e| format!("插件目录不存在或无法读取：{}（{e}）", root.display()))?;
     let mut dirs: Vec<PathBuf> = read
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| {
@@ -506,65 +892,81 @@ fn scan_candidate_dirs(root: &Path, explicit: bool, out: &mut Vec<PathBuf>) -> O
         })
         .collect();
     dirs.sort();
-    out.extend(dirs);
-    None
+    Ok(dirs)
 }
 
-/// 扫描插件目录并解析清单；错误插件也会作为带 `error` 的条目返回，不静默丢弃。
-pub fn discover_plugins() -> Vec<PluginCatalogEntry> {
-    let default_dir = default_plugins_dir();
-    let extra_raw = std::env::var_os("APPDOCK_PLUGIN_DIRS");
-    let mut search: Vec<(PathBuf, bool)> = vec![(default_dir.clone(), false)];
-    if let Some(raw) = extra_raw {
-        for path in std::env::split_paths(&raw) {
-            if !path.as_os_str().is_empty() {
-                search.push((path, true));
+fn scan_candidate_dirs(root: &Path, explicit: bool, out: &mut Vec<PathBuf>) -> Option<String> {
+    match local_plugin_candidate_dirs(root) {
+        Ok(mut dirs) => {
+            out.append(&mut dirs);
+            None
+        }
+        Err(e) => {
+            if explicit {
+                Some(e)
+            } else {
+                None
             }
         }
     }
-    let mut candidates: Vec<PathBuf> = Vec::new();
+}
+
+/// 从给定搜索根目录扫描并解析插件清单；错误插件也会作为带 `error` 的条目返回，不静默丢弃。
+/// 更高优先级目录（本地目录 / 开发目录）与默认目录出现同 ID 时，默认目录副本被覆盖跳过。
+fn discover_from_roots(search: &[PluginSearchRoot]) -> Vec<PluginCatalogEntry> {
     let mut entries: Vec<PluginCatalogEntry> = Vec::new();
-    for (root, explicit) in search {
-        if let Some(err) = scan_candidate_dirs(&root, explicit, &mut candidates) {
+    let mut seen_ids: std::collections::HashMap<String, (PathBuf, bool)> =
+        std::collections::HashMap::new();
+
+    for root in search {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(err) = scan_candidate_dirs(&root.path, root.explicit, &mut candidates) {
             entries.push(PluginCatalogEntry {
-                dir: root,
+                dir: root.path.clone(),
                 manifest: None,
                 error: Some(err),
             });
         }
-    }
-
-    let mut seen_ids: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
-    for dir in candidates {
-        match load_manifest_from_dir(&dir) {
-            Ok(manifest) => {
-                if let Some(prev) = seen_ids.get(&manifest.id) {
-                    entries.push(PluginCatalogEntry {
-                        dir: dir.clone(),
-                        manifest: None,
-                        error: Some(format!(
-                            "插件 ID 重复：{}（已由 {} 提供）",
-                            manifest.id,
-                            prev.display()
-                        )),
-                    });
-                } else {
-                    seen_ids.insert(manifest.id.clone(), dir.clone());
-                    entries.push(PluginCatalogEntry {
-                        dir,
-                        manifest: Some(manifest),
-                        error: None,
-                    });
+        for dir in candidates {
+            match load_manifest_from_dir(&dir) {
+                Ok(manifest) => {
+                    if let Some((prev_dir, prev_fallback)) = seen_ids.get(&manifest.id) {
+                        if root.fallback && !*prev_fallback {
+                            // 本地开发目录优先，默认目录里的已安装副本让位（不删除、恢复后再出现）。
+                            continue;
+                        }
+                        entries.push(PluginCatalogEntry {
+                            dir: dir.clone(),
+                            manifest: None,
+                            error: Some(format!(
+                                "插件 ID 重复：{}（已由 {} 提供）",
+                                manifest.id,
+                                prev_dir.display()
+                            )),
+                        });
+                    } else {
+                        seen_ids.insert(manifest.id.clone(), (dir.clone(), root.fallback));
+                        entries.push(PluginCatalogEntry {
+                            dir,
+                            manifest: Some(manifest),
+                            error: None,
+                        });
+                    }
                 }
+                Err(e) => entries.push(PluginCatalogEntry {
+                    dir,
+                    manifest: None,
+                    error: Some(e),
+                }),
             }
-            Err(e) => entries.push(PluginCatalogEntry {
-                dir,
-                manifest: None,
-                error: Some(e),
-            }),
         }
     }
     entries
+}
+
+/// 扫描插件目录并解析清单；错误插件也会作为带 `error` 的条目返回，不静默丢弃。
+pub fn discover_plugins() -> Vec<PluginCatalogEntry> {
+    discover_from_roots(&plugin_search_roots())
 }
 
 /* ---------------- 外部进程协议 ---------------- */
@@ -2571,6 +2973,350 @@ mod tests {
         let mut mixed = manifest_json();
         mixed["pages"] = json!([{"id": "main", "title": "主页面"}]);
         assert!(parse_manifest(&mixed, Path::new(".")).unwrap_err().contains("只能选择一种形态"));
+    }
+
+    fn theme_palette_json(accent: &str) -> Value {
+        json!({
+            "bg": "#0b1020",
+            "topbar": "#0f172a",
+            "sidebar": "#0a0f1c",
+            "drawerBg": "#111827",
+            "drawerBgDeep": "#0b1120",
+            "modalBg": "#131c2e",
+            "modalBgDeep": "#0d1424",
+            "toastBg": "#121a2b",
+            "text": "#e6edf7",
+            "text2": "#b3c0d4",
+            "muted": "#7a8aa3",
+            "ink": "#080c14",
+            "accent": accent,
+            "accent2": "#818cf8",
+            "warn": "#fbbf24",
+            "warnSoft": "#fde68a",
+            "ok": "#34d399",
+            "okSoft": "#a7f3d0",
+            "danger": "#f87171",
+            "dangerSoft": "#fecaca",
+            "overlayRgb": "#ffffff",
+            "overlayGain": 1.0,
+            "scrim": "#020617",
+            "scrimGain": 0.5
+        })
+    }
+
+    fn theme_only_manifest_json() -> Value {
+        json!({
+            "id": "theme.aurora",
+            "name": "极光主题",
+            "version": "1.0.0",
+            "description": "插件提供的自定义主题",
+            "author": "tester",
+            "apiVersion": 1,
+            "themes": [
+                {
+                    "id": "aurora",
+                    "name": "极光",
+                    "description": "冷调极光",
+                    "dark": theme_palette_json("#22d3ee"),
+                    "light": theme_palette_json("#0284c7")
+                },
+                {
+                    "id": "ember",
+                    "name": "余烬",
+                    "dark": theme_palette_json("#fb923c"),
+                    "light": theme_palette_json("#ea580c")
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn parses_theme_only_manifest_and_validates_palettes() {
+        let manifest = parse_manifest(&theme_only_manifest_json(), Path::new(".")).unwrap();
+        assert!(manifest.entry.is_empty());
+        assert!(manifest.widgets.is_empty());
+        assert!(manifest.pages.is_empty());
+        assert_eq!(manifest.themes.len(), 2);
+        let aurora = manifest.theme("aurora").unwrap();
+        assert_eq!(aurora.name, "极光");
+        assert_eq!(aurora.description, "冷调极光");
+        assert_eq!(aurora.dark.accent, 0x22d3ee);
+        assert_eq!(aurora.light.accent, 0x0284c7);
+        assert_eq!(aurora.dark.overlay_gain, 1.0);
+        assert_eq!(aurora.dark.scrim_gain, 0.5);
+        assert!(manifest.theme("missing").is_none());
+        assert_eq!(
+            PluginThemeRef::parse("theme.aurora:aurora").map(|r| r.storage_key()),
+            Some("theme.aurora:aurora".to_string())
+        );
+        assert!(PluginThemeRef::parse("theme.aurora").is_none());
+        assert!(PluginThemeRef::parse("bad id:aurora").is_none());
+        assert_eq!(
+            PluginThemeRef::new("theme.aurora", "aurora").to_string(),
+            "theme.aurora:aurora"
+        );
+
+        // 主题可与组件 / 页面共存，但仍需要合法 entry。
+        let mut with_widget = manifest_json();
+        with_widget["themes"] = theme_only_manifest_json()["themes"].clone();
+        let both = parse_manifest(&with_widget, Path::new(".")).unwrap();
+        assert_eq!(both.themes.len(), 2);
+        with_widget["entry"] = json!([]);
+        assert!(parse_manifest(&with_widget, Path::new(".")).is_err());
+
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0].as_object_mut().unwrap().remove("dark");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("dark"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["dark"]["accent"] = json!("22d3ee");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("accent"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["dark"]["bg"] = json!("#12345");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("bg"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["dark"].as_object_mut().unwrap().remove("bg");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("缺少颜色字段 bg"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["dark"]["overlayGain"] = json!(3);
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("overlayGain"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["dark"]["unknown"] = json!("#ffffff");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("未知字段"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][1]["id"] = json!("aurora");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("重复"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["id"] = json!("bad id");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("id"));
+        let mut bad = theme_only_manifest_json();
+        bad["themes"][0]["name"] = json!("");
+        assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("name"));
+        let mut too_many = theme_only_manifest_json();
+        let mut arr = Vec::new();
+        for i in 0..=PLUGIN_THEMES_MAX {
+            let mut item = theme_only_manifest_json()["themes"][0].clone();
+            item["id"] = json!(format!("theme-{i}"));
+            arr.push(item);
+        }
+        too_many["themes"] = Value::Array(arr);
+        assert!(parse_manifest(&too_many, Path::new(".")).unwrap_err().contains("最多"));
+
+        let a = parse_manifest(&theme_only_manifest_json(), Path::new("a")).unwrap();
+        let b = parse_manifest(&theme_only_manifest_json(), Path::new("b")).unwrap();
+        assert!(a.same_definition(&b));
+        let mut changed = theme_only_manifest_json();
+        changed["themes"][0]["dark"]["accent"] = json!("#000000");
+        let c = parse_manifest(&changed, Path::new("a")).unwrap();
+        assert!(!a.same_definition(&c));
+    }
+
+    #[test]
+    fn local_plugin_dirs_config_roundtrip_and_dedupe() {
+        let dirs = vec![
+            PathBuf::from(r"D:\Plugins\one"),
+            PathBuf::from(r"D:\Plugins\two"),
+        ];
+        let text = format_local_plugin_dirs(&dirs);
+        assert_eq!(parse_local_plugin_dirs(&text), dirs);
+        let messy = "# comment\nversion=1\ndir=\nunknown=1\ndir=D:\\Plugins\\one\n  dir = D:\\Plugins\\two \ndir=D:\\Plugins\\one\n";
+        assert_eq!(parse_local_plugin_dirs(messy), dirs);
+    }
+
+    #[test]
+    fn discovers_plugins_from_explicit_local_root_and_parent_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-local-dir-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let single = base.join("single");
+        let child = base.join("parent").join("child");
+        std::fs::create_dir_all(&single).unwrap();
+        std::fs::create_dir_all(&child).unwrap();
+        let mut single_manifest = manifest_json();
+        single_manifest["id"] = json!("local.single");
+        std::fs::write(
+            single.join("plugin.json"),
+            serde_json::to_string(&single_manifest).unwrap(),
+        )
+        .unwrap();
+        let mut child_manifest = manifest_json();
+        child_manifest["id"] = json!("local.child");
+        std::fs::write(
+            child.join("plugin.json"),
+            serde_json::to_string(&child_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let entries = discover_from_roots(&[
+            PluginSearchRoot {
+                path: single.clone(),
+                explicit: true,
+                fallback: false,
+            },
+            PluginSearchRoot {
+                path: base.join("parent"),
+                explicit: true,
+                fallback: false,
+            },
+            PluginSearchRoot {
+                path: base.join("missing"),
+                explicit: true,
+                fallback: false,
+            },
+        ]);
+        let ids: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| entry.manifest.as_ref().map(|m| m.id.as_str()))
+            .collect();
+        assert!(ids.contains(&"local.single"), "ids={ids:?}");
+        assert!(ids.contains(&"local.child"), "ids={ids:?}");
+        assert!(entries
+            .iter()
+            .any(|entry| entry.error.as_deref().is_some_and(|e| e.contains("不存在"))));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn discovers_local_multi_plugin_collection_root() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-local-collection-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let plugin_dir = base.join("plugins").join("demo");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let mut manifest = manifest_json();
+        manifest["id"] = json!("local.demo");
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("appdock-plugins.json"),
+            r#"{"schemaVersion":1,"plugins":[{"path":"plugins/demo"},{"path":"plugins/missing"}]}"#,
+        )
+        .unwrap();
+        let candidates = local_plugin_candidate_dirs(&base).unwrap();
+        assert_eq!(candidates.len(), 2);
+
+        let entries = discover_from_roots(&[PluginSearchRoot {
+            path: base.clone(),
+            explicit: true,
+            fallback: false,
+        }]);
+        assert!(entries.iter().any(|entry| entry
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.id == "local.demo")));
+        assert!(entries.iter().any(|entry| {
+            entry.manifest.is_none()
+                && entry
+                    .error
+                    .as_deref()
+                    .is_some_and(|err| err.contains("plugin.json"))
+        }));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_dir_overrides_managed_plugin_with_same_id() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-local-override-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let local = base.join("local");
+        let managed = base.join("managed");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&managed).unwrap();
+        let mut local_manifest = manifest_json();
+        local_manifest["id"] = json!("same.plugin");
+        local_manifest["version"] = json!("2.0.0");
+        std::fs::write(
+            local.join("plugin.json"),
+            serde_json::to_string(&local_manifest).unwrap(),
+        )
+        .unwrap();
+        let mut managed_manifest = manifest_json();
+        managed_manifest["id"] = json!("same.plugin");
+        managed_manifest["version"] = json!("1.0.0");
+        std::fs::write(
+            managed.join("plugin.json"),
+            serde_json::to_string(&managed_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let entries = discover_from_roots(&[
+            PluginSearchRoot {
+                path: local.clone(),
+                explicit: true,
+                fallback: false,
+            },
+            PluginSearchRoot {
+                path: managed.clone(),
+                explicit: false,
+                fallback: true,
+            },
+        ]);
+        let valid: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| entry.manifest.as_ref())
+            .collect();
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].version, "2.0.0");
+        assert!(entries.iter().all(|entry| entry.error.is_none()));
+
+        // 同一目录层内部的重复 ID 仍然明确报错。
+        let managed_dup = base.join("managed-dup");
+        std::fs::create_dir_all(&managed_dup).unwrap();
+        std::fs::write(
+            managed_dup.join("plugin.json"),
+            serde_json::to_string(&managed_manifest).unwrap(),
+        )
+        .unwrap();
+        let entries = discover_from_roots(&[
+            PluginSearchRoot {
+                path: managed,
+                explicit: false,
+                fallback: true,
+            },
+            PluginSearchRoot {
+                path: managed_dup,
+                explicit: true,
+                fallback: false,
+            },
+        ]);
+        assert!(entries
+            .iter()
+            .any(|entry| entry.error.as_deref().is_some_and(|e| e.contains("重复"))));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn example_theme_plugin_manifest_is_valid() {
+        let text = include_str!("../../../examples/plugins/theme-aurora/plugin.json");
+        let value: Value = serde_json::from_str(text).expect("example theme plugin.json JSON");
+        let manifest = parse_manifest(&value, Path::new("examples/plugins/theme-aurora")).unwrap();
+        assert_eq!(manifest.id, "theme.aurora");
+        assert!(manifest.entry.is_empty());
+        assert_eq!(manifest.themes.len(), 1);
+        assert_eq!(manifest.themes[0].id, "aurora");
+        assert_eq!(manifest.themes[0].dark.accent, 0x2dd4bf);
+        assert_eq!(manifest.themes[0].light.accent, 0x0d9488);
     }
 
     #[test]

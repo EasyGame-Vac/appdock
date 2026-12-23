@@ -878,6 +878,7 @@ fn plugin_error_card(
             .border(1.0, overlay(0.09))
             .hover_fill(overlay(0.10))
             .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                s.settings_section = crate::SettingsSection::Plugins;
                 s.settings_open = true;
             })
             .child(icon(&icons::GEAR, 13.0).color(text2()))

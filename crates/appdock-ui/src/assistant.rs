@@ -382,6 +382,22 @@ impl AssistantState {
         });
     }
 
+    /// 应用退出时直接终止助手子进程并释放等待中的权限确认，不追加会话消息。
+    pub fn shutdown(&mut self) {
+        if let Ok(mut slot) = self.child.lock()
+            && let Some(mut child) = slot.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(perm) = self.permission.take()
+            && let Some(reply) = perm.reply
+        {
+            let _ = reply.send(None);
+        }
+        self.busy = false;
+    }
+
     pub fn new_session(&mut self) {
         if self.busy {
             self.stop();

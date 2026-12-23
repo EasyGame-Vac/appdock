@@ -425,7 +425,13 @@ pub struct AppMenuState {
     pub anchor: [f32; 4],
 }
 
-/// 桌面拖拽状态（排序 / 合并文件夹）。
+/// 跨页拖拽：指针进入控制台左右边缘热区并停留该秒数后翻页。
+pub const DRAG_EDGE_ZONE: f32 = 48.0;
+pub const DRAG_PAGE_DWELL: f64 = 0.32;
+/// 分页槽位上限（与 `console.ini` `slot=` 解析一致）。
+pub const MAX_DESKTOP_PAGES: usize = 64;
+
+/// 桌面拖拽状态（排序 / 合并文件夹 / 跨页翻页）。
 #[derive(Clone, Debug)]
 pub struct DeskDrag {
     pub item_id: u64,
@@ -439,6 +445,14 @@ pub struct DeskDrag {
     pub ghost_size: [f32; 2],
     /// 指针在预览框内的抓取偏移，避免拖动时图标跳到指针正上方。
     pub grab_offset: [f32; 2],
+    /// 拖拽开始项所在的页，取消时回到这里。
+    pub from_page: usize,
+    /// 当前落点预览所在页；可临时指向新页（`layout.page_count()`），松手后落盘为新页。
+    pub target_page: usize,
+    /// 当前指针贴着的边缘方向：-1 左、0 无、1 右。
+    pub edge_dir: i8,
+    /// 本次进入边缘热区的时间；翻页后置 `None`，需离开热区再进入才重新计时。
+    pub edge_since: Option<f64>,
 }
 
 /// 从文件夹面板直接拖出 App 到桌面的拖拽状态。
@@ -516,6 +530,8 @@ pub struct ConsoleState {
     pub slots: HashMap<u64, GridSlot>,
     /// 全局网格标准档位（小 / 中 / 大）：决定单元格、行列密度和图标标准尺寸。
     pub grid_size: GridSize,
+    /// 桌面文件夹预览里的 App 图标是否可直接点击启动 / 拖出到桌面。
+    pub folder_direct_icons: bool,
     pub next_item_id: u64,
     pub picker_open: bool,
     pub picker_tab: PickerTab,
@@ -712,6 +728,7 @@ impl ConsoleState {
             items: Vec::new(),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 1,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -751,6 +768,7 @@ impl ConsoleState {
             state.slots = parsed.slots;
             state.slots.retain(|id, _| ids.contains(id));
             state.grid_size = parsed.grid_size;
+            state.folder_direct_icons = parsed.folder_direct_icons;
             state.pinned_apps = parsed.pinned_apps;
             state.music_volume = parsed.music_volume.clamp(0.0, 1.0);
             state.music_muted = parsed.music_muted;
@@ -850,6 +868,7 @@ impl ConsoleState {
             items: default_items(note_id),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             pinned_apps: pinned,
             music_volume,
             music_muted,
@@ -860,6 +879,7 @@ impl ConsoleState {
         let mut items: Vec<DeskItem> = Vec::new();
         let mut slots: HashMap<u64, GridSlot> = HashMap::new();
         let mut grid_size = GridSize::Medium;
+        let mut folder_direct_icons = true;
         let mut pinned_apps: Vec<String> = Vec::new();
         let mut music_volume = 0.8f32;
         let mut music_muted = false;
@@ -1048,6 +1068,12 @@ impl ConsoleState {
                         grid_size = size;
                     }
                 }
+                "folder_direct" => {
+                    folder_direct_icons = matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    );
+                }
                 "hidden" => {
                     // 旧版 v2 配置的已隐藏列表：桌面 App 改为用户手动添加后不再使用该字段。
                 }
@@ -1075,6 +1101,7 @@ impl ConsoleState {
             items,
             slots,
             grid_size,
+            folder_direct_icons,
             pinned_apps,
             music_volume,
             music_muted,
@@ -1091,7 +1118,11 @@ impl ConsoleState {
     }
 
     pub(crate) fn config_text(&self) -> String {
-        let mut out = format!("version=2\ngrid_size={}\n", self.grid_size.key());
+        let mut out = format!(
+            "version=2\ngrid_size={}\nfolder_direct={}\n",
+            self.grid_size.key(),
+            u8::from(self.folder_direct_icons)
+        );
         for item in &self.items {
             match &item.kind {
                 DeskItemKind::System => {
@@ -1507,15 +1538,17 @@ impl ConsoleState {
         let h = (h as usize).clamp(1, m.rows);
         let max_col = m.cols.saturating_sub(w);
         let max_row = m.rows.saturating_sub(h);
-        let entries = layout.pages.get(page)?;
         let mut occ: HashSet<(usize, usize)> = HashSet::new();
-        for p in entries {
-            if Some(p.item_id) == exclude {
-                continue;
-            }
-            for dy in 0..p.h {
-                for dx in 0..p.w {
-                    occ.insert((p.x + dx, p.y + dy));
+        // 目标页尚未落盘（拖到新页）时按空页处理。
+        if let Some(entries) = layout.pages.get(page) {
+            for p in entries {
+                if Some(p.item_id) == exclude {
+                    continue;
+                }
+                for dy in 0..p.h {
+                    for dx in 0..p.w {
+                        occ.insert((p.x + dx, p.y + dy));
+                    }
                 }
             }
         }
@@ -2221,6 +2254,7 @@ struct ParsedConfig {
     items: Vec<DeskItem>,
     slots: HashMap<u64, GridSlot>,
     grid_size: GridSize,
+    folder_direct_icons: bool,
     pinned_apps: Vec<String>,
     music_volume: f32,
     music_muted: bool,
@@ -2346,6 +2380,7 @@ mod tests {
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 9,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2386,6 +2421,7 @@ mod tests {
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2449,6 +2485,7 @@ mod tests {
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2508,6 +2545,7 @@ mod tests {
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2637,6 +2675,7 @@ mod tests {
                 ),
             ]),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 12,
             picker_open: false,
             picker_tab: PickerTab::Widgets,
@@ -2680,6 +2719,14 @@ mod tests {
         let parsed = ConsoleState::parse_config(&text).expect("grid config parses");
         assert_eq!(parsed.grid_size, GridSize::Large);
         assert_eq!(parsed.slots.len(), 2);
+        assert!(parsed.folder_direct_icons);
+
+        state.folder_direct_icons = false;
+        let direct_text = state.config_text();
+        assert!(direct_text.contains("folder_direct=0"));
+        let parsed_direct = ConsoleState::parse_config(&direct_text).expect("direct config parses");
+        assert!(!parsed_direct.folder_direct_icons);
+        state.folder_direct_icons = true;
 
         assert!(state.set_grid_size(GridSize::Small));
         let small = state.layout();
@@ -2744,6 +2791,7 @@ mod plugin_size_tests {
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
+            folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
             picker_tab: PickerTab::Widgets,

@@ -4,7 +4,7 @@
 
 ![AppDock 首页](assets/screenshots/home.png)
 
-| 设置与主题 | 插件市场 |
+| 设置与主题 | 插件管理 |
 | --- | --- |
 | ![设置](assets/screenshots/settings.png) | ![插件市场](assets/screenshots/plugin-market.png) |
 
@@ -12,20 +12,22 @@
 
 ## 功能
 
-- **控制台桌面**：网格承载 App、文件夹与小组件；拖动跟手并吸附网格，右键/长按菜单，编辑态调整尺寸，支持撤销。默认不自动添加已安装软件，通过「添加」面板或详情页手动添加；桌面网格提供小/中/大三档。
-- **一体化顶栏与全屏**：品牌、页面切换、搜索、更新中心/插件市场/活动中心/全屏/设置入口与窗口控制同排；全屏模式保留全部界面状态，按窗口尺寸等比缩放。
+- **控制台桌面**：网格承载 App、文件夹与小组件；拖动跟手并吸附网格，文件夹与小组件在普通态 / 编辑态都可直接拖右下角热区原地缩放（平时不显示手柄图标，鼠标移入右下角时出现「拖动调整大小」轻量气泡提示；遇其他项或边界自动停在上一个合法尺寸，不挤开其他项），右键/长按菜单，编辑态调整尺寸，支持撤销。默认不自动添加已安装软件，通过「添加」面板或详情页手动添加；桌面网格提供小/中/大三档。支持横向分页：拖到左右边缘热区停留约 0.3 秒翻到相邻页，可从第 1 页直接拖出新页并在松手后保存槽位；分页圆点、拖拽翻页与滚轮切页带平滑横向滑动及页面缩放/明暗过渡。桌面 App 图标、文件夹卡片与 Dock 图标提供悬停放大上浮 / 强调色光晕 / 按压缩小回落与松手回弹反馈（并遵循系统减少动画偏好）；小组件与系统功能卡片悬停时显示强调色描边、轻微提亮并淡入更深阴影 / 柔光层（悬停不缩放内部控件），按下时整卡轻微回缩并压暗。文件夹支持任意 n×m 网格尺寸，卡片内按自适应网格从左上铺开并在图标下方显示软件名称（极小卡片退化为纯图标预览）；二级文件夹面板提供「直接操作预览图标」全局开关（默认开启，保存为 `console.ini` 的 `folder_direct=`）：开启时桌面卡片里的 App 可直接单击启动或拖出到桌面网格，文件夹标题 / 空白 / `+N 更多` 仍打开二级面板并支持拖动整个文件夹；关闭后预览图标仅展示，点击卡片打开二级面板。
+- **一体化顶栏与全屏**：品牌、页面切换、搜索、更新中心/插件管理/活动中心/全屏/设置入口与窗口控制同排；设置面板采用左侧分类导航（外观与桌面 / 扫描与更新 / AI 与助手 / 插件 / 关于）+ 右侧独立滚动内容，避免所有设置堆在一条长列表里；全屏模式保留全部界面状态，按窗口尺寸等比缩放。
+- **Debug 调试面板**：顶栏 `</>` 图标或 `F12` 打开调试面板，显示版本/构建模式、PID、程序路径、配置目录与重启日志路径；提供「重启 AppDock」按钮：从工作区 `target` 下启动的开发构建会先退出当前进程、自动执行 `cargo build -p appdock-desktop` 编译最新代码再启动新实例（编译失败自动重开旧版本，日志见 `%APPDATA%\\AppDock\\restart.log`），发布版直接重新启动当前程序。
 - **软件库与真实管理**：扫描注册表、开始菜单与 Store/UWP 应用，读取真实图标；支持筛选搜索、详情页、启动、结束运行、卸载、检查更新、winget 升级与打开安装目录。
 - **更新中心与自更新**：winget 更新队列与进度，支持停止当前更新并清空队列、取消排队中的单项，退出软件时自动终止 winget 更新进程；AppDock 自更新走 Ed25519 签名清单，退出后由 `--apply-update` 换包重启。
 - **内置小组件与笔记插件**：本地项目、音乐、系统媒体（Windows SMTC 桥接 QQ 音乐/汽水音乐等）为内置小组件；笔记已抽离为官方外部插件 `notes.notes`（随客户端释放到插件目录，默认桌面自动迁移旧 `widget=notes` 配置并导入旧 `note-*.txt`，输入停止后防抖自动保存）；系统功能卡片作为可选小组件。
-- **插件系统**：外部进程插件（stdin/stdout JSON + 声明式 UI），可作为全局页面或控制台小组件；声明式 UI 支持 `dialog` 弹窗、`select` 下拉框与 `input` 防抖变更 action；支持官方目录索引、GitHub `appdock-plugin` 探索、单仓库多插件与直接仓库安装。
+- **插件系统**：外部进程插件（stdin/stdout JSON + 声明式 UI），可作为全局页面或控制台小组件；声明式 UI 支持 `dialog` 弹窗、`select` 下拉框与 `input` 防抖变更 action；支持 `plugin.json` 的 `themes` 自定义配色主题（纯主题包可不需要入口进程）；插件管理统一入口为顶栏「插件管理」（已安装 / 发现插件 / GitHub 探索 / GitHub 仓库），设置中仅保留摘要与入口；「已安装」按本地目录与已安装插件分区，支持启停、检查更新、卸载、添加本地目录与重新加载。
 - **AI 接入**：本地 MCP Server 接入 OpenCode（高影响动作走原生确认）；内置助手「小坞」通过 ACP 启动 `opencode acp`，支持流式回复、权限确认、模型切换与会话恢复。
 - **活动中心**：统一收拢消息与后台任务（扫描、更新、卸载、自更新、插件任务等），带未读角标、去重、取消与持久化。
-- **外观与动效**：浅色/深色主题与多套配色、界面不透明度、弹窗磨砂模糊、系统壁纸背景（标准/通透/纯色）；统一动效并支持跟随系统「减少动画」。
+- **外观与动效**：浅色/深色主题与多套配色、插件自定义配色主题、界面不透明度、弹窗磨砂模糊、系统壁纸背景（标准/通透/纯色）；统一动效并支持跟随系统「减少动画」。
+- **系统托盘**：托盘常驻小图标，左键显示/隐藏主窗口，右键菜单提供显示/隐藏窗口与退出；关闭窗口按钮会隐藏到托盘并保持后台运行，从托盘菜单「退出 AppDock」才完全退出进程。
 - **面向 Agent 的自检**：内置无头场景（`--scene`），支持截图、元素树导出、脚本回放与动效降级校验。
 
 ## 技术栈与架构
 
-- **UI 框架**：[Rune](https://github.com/anomalyco/rune)（钉在 `dev` 固定 rev），Rust 1.99.1，无 Electron / DOM。
+- **UI 框架**：[Rune](https://github.com/anomalyco/rune)（钉在 `dev` 固定 rev），Rust 1.99.1（`x86_64-pc-windows-msvc`），无 Electron / DOM。
 - **组件式分层**：组件是普通 Rust 函数，不持有本地状态；状态集中在 `AppState`，事件只做状态变更。
 
 ```
@@ -44,7 +46,7 @@ appdock/
 
 ## 快速开始
 
-要求：Windows 10/11 x64、Visual Studio 2022 C++ 生成工具与 Windows SDK；Rust 版本由 `rust-toolchain.toml` 固定为 `1.99.1`。
+要求：Windows 10/11 x64、Visual Studio 2022 C++ 生成工具与 Windows SDK；Rust 版本由 `rust-toolchain.toml` 固定为 `1.99.1`（`x86_64-pc-windows-msvc`）。
 
 ```powershell
 cargo run -p appdock-desktop
@@ -76,6 +78,8 @@ cargo run -p appdock-desktop -- --list-scenes
 - **流式任务**：`action` 响应可附带 `task: {title, subtitle?, action, args?, cancelable?}`，宿主随后以标准输入启动插件任务，插件逐行输出 NDJSON：`progress` / `log` / `done` / `error`。完成、失败或取消都会生成消息。
 - **顶栏工具栏与节点**：顶级插件页面可返回单行 `topbar`（row 节点），渲染在顶栏固定入口左侧；支持 `dialog` 弹窗与 `select` 下拉节点。
 - **发现与安装**：官方目录默认索引 `https://raw.githubusercontent.com/EasyGame-Vac/appdock-plugins/main/index.json`（可用 `APPDOCK_PLUGIN_INDEX_URL` 覆盖），缓存于 `plugin-index-cache.json`；GitHub 探索搜索 topic `appdock-plugin`；多插件仓库根目录放 `appdock-plugins.json`，否则兼容根 `plugin.json`。
+- **自定义主题**：`plugin.json` 声明 `themes` 数组（每套含 `id`、`name`、可选 `description`、`dark` 与 `light` 两套完整调色板；颜色为 `#RRGGBB`，`overlayGain` / `scrimGain` 为 `0..=2`），纯主题包可省略 `entry` / `widgets` / `pages`。启用后在 设置 → 配色主题 中选用，选择保存为 `settings.ini` 的 `plugin_theme=<plugin_id>:<theme_id>`；插件禁用、卸载或主题被移除时回退到内置配色并在设置与 Toast 中提示。完整字段示例见 `examples/plugins/theme-aurora/plugin.json`。
+- **本地插件目录**：插件管理 →「已安装」→「添加本地目录」，可选择含 `plugin.json` 的插件目录、含 `appdock-plugins.json` 的多插件仓库根目录，或其直接上级目录；确认预览后直接引用源目录（不复制、不删除），修改代码后点「重新加载」生效；登记保存在 `%APPDATA%\AppDock\plugin-local-dirs.ini`。本地目录优先于本机已安装的同 ID 插件，移除目录引用后自动恢复原安装版本。也继续支持手动放入 `%APPDATA%\AppDock\plugins` 或设置 `APPDOCK_PLUGIN_DIRS`。
 
 ## 当前状态与边界
 
@@ -88,11 +92,12 @@ cargo run -p appdock-desktop -- --list-scenes
 
 - [x] 本机软件扫描、图标、启动 / 结束 / 卸载、winget 更新与打开安装目录
 - [x] 单实例、Windows 安装器与 Ed25519 签名自动更新
-- [x] 插件系统（页面 + 小组件 + 外部任务 / 消息）、插件市场
+- [x] 插件系统（页面 + 小组件 + 外部任务 / 消息 + 自定义主题）、插件管理
 - [x] 活动中心、系统壁纸与持久化设置
 - [ ] 本地后台服务（HTTP + SSE/WS 事件流与 `service.json`）
 - [ ] `apps/web`：核心编译到 `wasm32` / WebGPU
-- [ ] 托盘、开机自启与启动项管理
+- [x] 系统托盘（点击显示/隐藏窗口、右键菜单、退出）
+- [ ] 开机自启与启动项管理
 - [ ] Linux / macOS 完整适配
 - [ ] 插件 / provider：封面来源、更新来源、收藏与自定义分组
 

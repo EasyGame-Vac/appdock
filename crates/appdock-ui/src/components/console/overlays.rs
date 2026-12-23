@@ -52,7 +52,7 @@ fn folder_drag_exceeded(d: &Drag) -> bool {
     }
 }
 
-fn folder_tile_drag_handler(
+pub(super) fn folder_app_drag_handler(
     folder_id: u64,
     app_id: String,
 ) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
@@ -112,7 +112,7 @@ pub fn folder_backdrop(s: &AppState) -> El {
 
 pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
     let card_w = viewport.fit_width(600.0);
-    let body_max_h = (viewport.fit_height(660.0) - 116.0).max(120.0);
+    let body_max_h = (viewport.fit_height(660.0) - 180.0).max(120.0);
     let Some(folder_id) = s.console.folder_panel else {
         return el().size(0.0, 0.0);
     };
@@ -168,7 +168,7 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
                 .hover_fill(overlay(0.05))
                 .press_scale(0.97)
                 .click_slop(FOLDER_DRAG_SLOP)
-                .on_drag(folder_tile_drag_handler(folder_id, drag_app_id))
+                .on_drag(folder_app_drag_handler(folder_id, drag_app_id))
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     s.console.folder_panel = None;
                     s.console_launch_app(&app_id);
@@ -191,6 +191,77 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
     }
     let hint_text =
         "点击应用直接启动 · 按住应用拖到桌面网格可移出文件夹 · 桌面右键 App 可查看详情 / 从桌面移除";
+    let direct_on = s.console.folder_direct_icons;
+    let mut direct_track = el()
+        .w(40.0)
+        .h(22.0)
+        .radius(11.0)
+        .padding(2.5)
+        .items_center()
+        .fill(if direct_on {
+            accent_color()
+        } else {
+            overlay(0.18)
+        })
+        .border(
+            1.0,
+            if direct_on {
+                accent_color()
+            } else {
+                overlay(0.10)
+            },
+        );
+    direct_track = if direct_on {
+        direct_track.justify_end()
+    } else {
+        direct_track.justify_start()
+    };
+    direct_track = direct_track.child(
+        el().size(17.0, 17.0)
+            .radius(8.5)
+            .fill(white(0.98))
+            .shadow(2.0, 5.0, black(0.24)),
+    );
+    let direct_row = row()
+        .key("folder-direct-toggle")
+        .role("switch")
+        .label(format!(
+            "直接操作预览图标：{}",
+            if direct_on { "已开启" } else { "已关闭" }
+        ))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .px(20.0)
+        .py(10.0)
+        .gap(12.0)
+        .items_center()
+        .hover_fill(overlay(0.04))
+        .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.06))
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            let next = !s.console.folder_direct_icons;
+            s.set_folder_direct_icons(next);
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("直接操作预览图标")
+                        .font(TextStyle::new(12.5, 650.0))
+                        .color(foreground()),
+                )
+                .child(
+                    text("开启后，桌面文件夹卡片里的图标可直接点击启动、拖出到桌面；关闭后点击文件夹打开本面板")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap()
+                        .max_lines(2),
+                ),
+        )
+        .child(direct_track);
     let body = col()
         .w_full()
         .gap(14.0)
@@ -231,6 +302,7 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
                 .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08))
                 .child(header),
         )
+        .child(direct_row)
         .child(body_scroll)
         .child(
             row()
@@ -298,6 +370,7 @@ pub fn folder_drag_overlay(s: &AppState) -> El {
             .opacity(1.0)
             .scale(1.04)
             .frame_motion(rune::Anim::INSTANT)
+            .transition(rune::Transition::none())
             .child(super::items::render_ghost(s, &draft, m.cell, m.cell)),
     )
 }

@@ -1,19 +1,51 @@
 //! 设置弹窗：外观主题、扫描/更新行为、运行中检测、Store 应用显示与关于信息。
 
+use rune::tok::TextStyle;
 use rune::{Color, Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::MotionPref;
+use crate::SettingsSection;
 use crate::ThemeMode;
-use crate::console::{GridSize, WidgetKind};
+use crate::console::GridSize;
 use crate::plugin_market::MarketTab;
 use crate::update;
 use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
 
-const SETTINGS_W: f32 = 640.0;
-const SETTINGS_H: f32 = 680.0;
+const SETTINGS_W: f32 = 860.0;
+const SETTINGS_H: f32 = 640.0;
+
+fn section_title(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Appearance => "外观与桌面",
+        SettingsSection::Behavior => "扫描与更新",
+        SettingsSection::Ai => "AI 与助手",
+        SettingsSection::Plugins => "插件",
+        SettingsSection::About => "关于",
+    }
+}
+
+fn section_desc(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Appearance => "主题、配色、桌面网格、界面透明度与动效",
+        SettingsSection::Behavior => "软件扫描、运行检测、立即操作与 AppDock 自身更新",
+        SettingsSection::Ai => "本地 MCP 服务、OpenCode 接入与小坞助手",
+        SettingsSection::Plugins => "插件中心入口与插件目录管理",
+        SettingsSection::About => "版本、运行统计与配置目录",
+    }
+}
+
+fn section_icon(section: SettingsSection) -> &'static rune::Icon {
+    match section {
+        SettingsSection::Appearance => &icons::DESIGN,
+        SettingsSection::Behavior => &icons::REFRESH,
+        SettingsSection::Ai => &icons::SPARKLE,
+        SettingsSection::Plugins => &icons::PUZZLE,
+        SettingsSection::About => &icons::INFO,
+    }
+}
 
 pub fn settings_backdrop() -> El {
     el().key("settings-backdrop")
@@ -440,362 +472,73 @@ fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: 
 }
 
 fn plugins_section(s: &AppState, accent: Color) -> El {
-    let dir_label = crate::plugins::PluginState::plugins_dir().display().to_string();
-    let discover_btn = small_chip_button("settings-plugins-market", "发现插件", true, false)
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Discover));
-    let explore_btn = small_chip_button("settings-plugins-explore", "GitHub 探索", false, false)
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Explore));
-    let github_btn = small_chip_button("settings-plugins-github", "GitHub 仓库", false, false)
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::GitHub));
-    let open_btn = small_chip_button("settings-plugins-open", "打开插件目录", false, false)
+    let total = s.plugins.plugins.len();
+    let enabled = s
+        .plugins
+        .plugins
+        .iter()
+        .filter(|p| p.manifest.is_some() && p.enabled)
+        .count();
+    let local_dirs = s.plugins.local_dirs.len();
+    let summary = format!("已启用 {enabled} / {total} 个插件 · 本地目录 {local_dirs} 个");
+    let open_btn = small_chip_button("settings-plugins-open-center", "打开插件管理", true, false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Installed));
+    let dir_btn = small_chip_button("settings-plugins-open", "打开插件目录", false, false)
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_open_dir());
-    let reload_btn = small_chip_button("settings-plugins-reload", "重新加载", false, false)
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_reload());
-
-    let mut list = col().w_full().gap(8.0);
-    for kind in WidgetKind::ALL {
-        let plugin = kind.plugin();
-        let ic = crate::components::console::widgets::plugin_icon(plugin.icon);
-        let builtin_card = row()
-            .key(format!("settings-builtin-plugin-{}", plugin.plugin_id))
-            .w_full()
-            .padding(12.0)
-            .gap(10.0)
-            .items_start()
-            .radius(12.0)
-            .fill(panel_muted_bg())
-            .border(1.0, card_border())
-            .child(
-                el().size(32.0, 32.0)
-                    .radius(9.0)
-                    .fill(accent.alpha(0.10))
-                    .border(1.0, accent.alpha(0.18))
-                    .center()
-                    .child(icon(ic, 16.0).color(accent_ink(accent))),
-            )
-            .child(
-                col().grow(1.0).min_w(0.0).gap(3.0)
-                    .child(
-                        row().gap(6.0).items_center()
-                            .child(
-                                text(plugin.plugin_name)
-                                    .font(T_SIDE_ITEM)
-                                    .color(foreground())
-                                    .truncate(),
-                            )
-                            .child(
-                                el().h(18.0)
-                                    .px(6.0)
-                                    .radius(5.0)
-                                    .fill(accent.alpha(0.12))
-                                    .border(1.0, accent.alpha(0.22))
-                                    .center()
-                                    .child(
-                                        text("内置")
-                                            .font(T_MICRO)
-                                            .color(accent_ink(accent)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        text(plugin.description)
-                            .font(T_SMALL)
-                            .color(muted())
-                            .wrap()
-                            .max_lines(2),
-                    )
-                    .child(
-                        text(format!(
-                            "组件：{} · 原生 Rust 渲染 · 不可禁用 / 更新 / 卸载",
-                            plugin.title
-                        ))
-                        .font(T_MICRO)
-                        .color(text2())
-                        .wrap()
-                        .max_lines(2),
-                    )
-                    .child(
-                        text(format!("插件 ID：{} / {}", plugin.plugin_id, plugin.widget_id))
-                            .font(T_MICRO)
-                            .color(muted())
-                            .truncate(),
-                    ),
-            );
-        list = list.child(builtin_card);
-    }
-    if s.plugins.plugins.is_empty() {
-        list = list.child(
-            row()
-                .w_full()
-                .padding(14.0)
-                .gap(4.0)
-                .radius(12.0)
-                .fill(panel_muted_bg())
-                .border(1.0, card_border())
-                .child(
-                    text("还没有安装外部插件")
-                        .font(T_SIDE_ITEM)
-                        .color(foreground()),
-                )
-                .child(
-                    text("点击「发现插件」从官方索引查看，或点击「GitHub 安装」输入仓库地址；也可以把插件文件夹放入插件目录后重新加载。")
-                        .font(T_SMALL)
-                        .color(muted())
-                        .wrap()
-                        .max_lines(3),
-                ),
-        );
-    } else {
-        for info in &s.plugins.plugins {
-            let id = info.id().map(str::to_string);
-            let title = info.display_name();
-            let version = info
-                .manifest
-                .as_ref()
-                .map(|m| format!("v{}", m.version))
-                .unwrap_or_default();
-            let desc = info
-                .manifest
-                .as_ref()
-                .map(|m| {
-                    if m.description.trim().is_empty() {
-                        format!("作者：{}", m.author)
-                    } else {
-                        m.description.clone()
-                    }
-                })
-                .unwrap_or_default();
-            let features = info.manifest.as_ref().map(|m| {
-                let mut parts = Vec::new();
-                for p in &m.pages {
-                    parts.push(format!("页面：{}", p.title));
-                }
-                for w in &m.widgets {
-                    parts.push(format!("组件：{}", w.title));
-                }
-                parts.join(" · ")
-            });
-            let source_label = id
-                .as_deref()
-                .and_then(|pid| s.plugins.source_for(pid))
-                .map(|src| {
-                    format!(
-                        "GitHub · {} · 已安装 v{}",
-                        src.repo, src.installed_version
-                    )
-                });
-            let mut col_info = col().grow(1.0).min_w(0.0).gap(3.0).child(
-                row()
-                    .gap(6.0)
-                    .items_center()
-                    .child(
-                        text(title)
-                            .font(T_SIDE_ITEM)
-                            .color(foreground())
-                            .truncate(),
-                    )
-                    .child(
-                        text(version)
-                            .font(T_MICRO)
-                            .color(muted())
-                            .truncate(),
-                    ),
-            );
-            if let Some(err) = &info.error {
-                col_info = col_info.child(
-                    text(format!("加载失败：{err}"))
-                        .font(T_SMALL)
-                        .color(danger_soft())
-                        .wrap()
-                        .max_lines(3),
-                );
-            } else {
-                if !desc.trim().is_empty() {
-                    col_info = col_info.child(
-                        text(desc)
-                            .font(T_SMALL)
-                            .color(muted())
-                            .wrap()
-                            .max_lines(2),
-                    );
-                }
-                if let Some(features) = features.as_deref()
-                    && !features.is_empty()
-                {
-                    col_info = col_info.child(
-                        text(features.to_string())
-                            .font(T_MICRO)
-                            .color(text2())
-                            .wrap()
-                            .max_lines(2),
-                    );
-                }
-                if let Some(src) = &source_label {
-                    col_info = col_info.child(
-                        text(format!("来源：{src}"))
-                            .font(T_MICRO)
-                            .color(accent_ink(accent))
-                            .truncate(),
-                    );
-                }
-                if !info.enabled {
-                    col_info = col_info.child(
-                        text("已禁用")
-                            .font(T_MICRO)
-                            .color(warn_soft()),
-                    );
-                }
-            }
-            col_info = col_info.child(
-                text(info.dir.display().to_string())
-                    .font(T_MICRO)
-                    .color(muted())
-                    .truncate(),
-            );
-
-            let mut actions = col().items_end().gap(5.0);
-            if let Some(plugin_id) = id.clone()
-                && info.manifest.is_some()
-            {
-                let id_clone = plugin_id.clone();
-                let on = info.enabled;
-                let toggle = el().key(format!("settings-plugin-toggle-{plugin_id}"))
-                    .role("button")
-                    .label(if on { "禁用插件" } else { "启用插件" })
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .h(26.0)
-                    .px(9.0)
-                    .radius(7.0)
-                    .center()
-                    .fill(if on { accent.alpha(0.12) } else { overlay(0.045) })
-                    .border(
-                        1.0,
-                        if on {
-                            accent.alpha(0.26)
-                        } else {
-                            overlay(0.075)
-                        },
-                    )
-                    .hover_fill(overlay(0.08))
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.plugin_set_enabled(&id_clone, !on)
-                    })
-                    .child(
-                        text(if on { "已启用" } else { "已禁用" })
-                            .font(T_MICRO)
-                            .color(if on { accent_ink(accent) } else { muted() }),
-                    );
-                actions = actions.child(toggle);
-            }
-            if let Some(plugin_id) = id.clone()
-                && s.plugins.source_for(&plugin_id).is_some()
-            {
-                let checking = s.market.update_checking.as_deref() == Some(plugin_id.as_str());
-                let update_btn = small_chip_button(
-                    format!("settings-plugin-update-{plugin_id}"),
-                    if checking { "检查中…" } else { "检查更新" },
-                    false,
-                    false,
-                );
-                let update_btn = if checking || s.market.update_checking.is_some() {
-                    update_btn.opacity(0.55)
-                } else {
-                    let pid = plugin_id.clone();
-                    update_btn.on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.plugin_check_update(&pid)
-                    })
-                };
-                actions = actions.child(update_btn);
-            }
-            if let Some(plugin_id) = id.clone()
-                && s.plugins.can_uninstall(&plugin_id)
-            {
-                if s.market.confirm_uninstall.as_deref() == Some(plugin_id.as_str()) {
-                    let confirm_id = plugin_id.clone();
-                    let cancel = small_chip_button(
-                        format!("settings-plugin-uninstall-cancel-{plugin_id}"),
-                        "取消",
-                        false,
-                        false,
-                    )
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        s.market.confirm_uninstall = None;
-                    });
-                    let confirm = small_chip_button(
-                        format!("settings-plugin-uninstall-confirm-{plugin_id}"),
-                        "确认卸载",
-                        false,
-                        true,
-                    )
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.plugin_uninstall(&confirm_id)
-                    });
-                    actions = actions.child(row().gap(5.0).child(cancel).child(confirm));
-                } else {
-                    let uninstall = small_chip_button(
-                        format!("settings-plugin-uninstall-{plugin_id}"),
-                        "卸载",
-                        false,
-                        false,
-                    )
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.market.confirm_uninstall = Some(plugin_id.clone());
-                    });
-                    actions = actions.child(uninstall);
-                }
-            }
-
-            let card_row = row()
-                .w_full()
-                .padding(12.0)
-                .gap(10.0)
-                .items_start()
-                .radius(12.0)
-                .fill(panel_muted_bg())
-                .border(1.0, card_border())
-                .child(
-                    el().size(32.0, 32.0)
-                        .radius(9.0)
-                        .fill(accent.alpha(0.10))
-                        .border(1.0, accent.alpha(0.18))
-                        .center()
-                        .child(icon(&icons::TERMINAL, 16.0).color(accent_ink(accent))),
-                )
-                .child(col_info)
-                .child(actions);
-            list = list.child(card_row);
-        }
-    }
-
     col()
         .w_full()
         .gap(8.0)
+        .child(section_label("插件"))
         .child(
-            row()
+            col()
+                .key("settings-plugins-summary")
                 .w_full()
-                .items_center()
-                .justify_between()
-                .child(section_label("插件"))
+                .padding(12.0)
+                .gap(6.0)
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
                 .child(
                     row()
-                        .gap(6.0)
-                        .child(discover_btn)
-                        .child(explore_btn)
-                        .child(github_btn),
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .child(
+                            el().size(32.0, 32.0)
+                                .radius(9.0)
+                                .fill(accent.alpha(0.10))
+                                .border(1.0, accent.alpha(0.18))
+                                .center()
+                                .child(icon(&icons::PUZZLE, 16.0).color(accent_ink(accent))),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(text("插件中心").font(T_SIDE_ITEM).color(foreground()))
+                                .child(
+                                    text(summary)
+                                        .font(T_MICRO)
+                                        .color(text2())
+                                        .truncate(),
+                                ),
+                        )
+                        .child(open_btn)
+                        .child(dir_btn),
+                )
+                .child(
+                    text("安装、启停、更新、卸载，以及添加本地开发目录都在「插件中心」统一管理。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap(),
+                )
+                .child(
+                    text("内置组件（本地项目、音乐、系统媒体）随客户端提供，不需要安装。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap(),
                 ),
-        )
-        .child(row().gap(6.0).child(open_btn).child(reload_btn))
-        .child(list)
-        .child(
-            text(format!(
-                "内置插件随客户端提供并走原生渲染，不可禁用/卸载。外部插件目录：{dir_label} · 组件可在控制台「添加小部件」里添加"
-            ))
-                .font(T_MICRO)
-                .color(muted())
-                .wrap()
-                .max_lines(3),
         )
 }
 
@@ -825,12 +568,13 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
 
     let header = row()
         .w_full()
-        .pt(20.0)
+        .pt(18.0)
         .px(22.0)
-        .pb(6.0)
+        .pb(12.0)
         .justify_between()
         .items_start()
         .gap(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.06))
         .child(
             col()
                 .gap(4.0)
@@ -910,9 +654,11 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     }
 
     let current_palette = s.prefs.color_theme;
+    let selected_plugin_theme = s.prefs.plugin_theme.as_ref();
+    let plugin_theme_error = s.plugin_theme_error();
     let mut palette_cards = row().w_full().gap(8.0).flex_wrap();
     for theme in ColorTheme::ALL {
-        let selected = current_palette == theme;
+        let selected = selected_plugin_theme.is_none() && current_palette == theme;
         let (pbg, psurface, pacc) = theme.preview(dark);
         let mut label_row = row()
             .w_full()
@@ -982,6 +728,165 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         );
     }
 
+    let plugin_themes = s.plugins.enabled_themes();
+    let mut plugin_theme_cards = row().w_full().gap(8.0).flex_wrap();
+    for (theme, manifest) in &plugin_themes {
+        let selected = selected_plugin_theme.is_some_and(|sel| {
+            sel.plugin_id == manifest.id && sel.theme_id == theme.id
+        });
+        let pal = if dark { &theme.dark } else { &theme.light };
+        let (pbg, psurface, pacc) = (pal.bg, pal.topbar, pal.accent);
+        let mut label_row = row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .child(
+                text(theme.name.clone())
+                    .font(rune::tok::TextStyle::new(11.5, 650.0))
+                    .color(if selected { foreground() } else { text2() })
+                    .truncate(),
+            );
+        if selected {
+            label_row = label_row.child(icon(&icons::CHECK, 12.0).color(accent_ink(accent)));
+        }
+        let plugin_id = manifest.id.clone();
+        let theme_id = theme.id.clone();
+        plugin_theme_cards = plugin_theme_cards.child(
+            col()
+                .key(format!(
+                    "palette-option-plugin-{}-{}",
+                    manifest.id, theme.id
+                ))
+                .role("button")
+                .label(format!(
+                    "插件配色主题：{}（插件 {}）",
+                    theme.name, manifest.name
+                ))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w(156.0)
+                .h(88.0)
+                .px(7.0)
+                .py(7.0)
+                .gap(5.0)
+                .radius(10.0)
+                .items_center()
+                .fill(if selected {
+                    accent.alpha(0.06)
+                } else {
+                    overlay(0.025)
+                })
+                .border(
+                    if selected { 1.4 } else { 1.0 },
+                    if selected {
+                        accent.alpha(0.55)
+                    } else {
+                        overlay(0.075)
+                    },
+                )
+                .hover_fill(if selected {
+                    accent.alpha(0.09)
+                } else {
+                    overlay(0.05)
+                })
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.set_plugin_theme(&plugin_id, &theme_id, tx)
+                })
+                .child(
+                    row()
+                        .w_full()
+                        .h(34.0)
+                        .px(7.0)
+                        .gap(5.0)
+                        .items_center()
+                        .radius(7.0)
+                        .fill(hex(pbg))
+                        .border(1.0, overlay(0.12))
+                        .child(el().size(9.0, 9.0).radius(4.5).fill(hex(psurface)))
+                        .child(el().size(9.0, 9.0).radius(4.5).fill(hex(pacc)))
+                        .child(el().size(9.0, 9.0).radius(4.5).fill(if dark {
+                            hex(0xe8edf5)
+                        } else {
+                            hex(0x1a2230)
+                        })),
+                )
+                .child(label_row)
+                .child(
+                    text(format!("插件 · {}", manifest.name))
+                        .font(T_MICRO)
+                        .color(muted())
+                        .truncate(),
+                ),
+        );
+    }
+
+    let mut plugin_theme_ui = col()
+        .w_full()
+        .gap(8.0)
+        .child(section_label("插件主题"));
+    if let Some(err) = &plugin_theme_error {
+        let fallback_palette = current_palette;
+        plugin_theme_ui = plugin_theme_ui.child(
+            col()
+                .key("palette-plugin-error")
+                .w_full()
+                .padding(10.0)
+                .gap(5.0)
+                .radius(10.0)
+                .fill(danger_a(0.08))
+                .border(1.0, danger_a(0.24))
+                .child(
+                    text(format!(
+                        "插件主题不可用，已回退到内置「{}」配色",
+                        current_palette.label()
+                    ))
+                    .font(T_SIDE_ITEM)
+                    .color(danger_soft()),
+                )
+                .child(
+                    text(err.clone())
+                        .font(T_SMALL)
+                        .color(text2())
+                        .wrap()
+                        .max_lines(4),
+                )
+                .child(
+                    small_chip_button(
+                        "palette-plugin-error-clear",
+                        "改用内置配色",
+                        false,
+                        false,
+                    )
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.set_color_theme(fallback_palette, tx)
+                    }),
+                ),
+        );
+    }
+    if plugin_themes.is_empty() {
+        plugin_theme_ui = plugin_theme_ui.child(
+            text("暂无插件主题：在插件的 plugin.json 中声明 themes 后，可在这里选用。")
+                .font(T_MICRO)
+                .color(muted())
+                .px(2.0)
+                .wrap(),
+        );
+    } else {
+        plugin_theme_ui = plugin_theme_ui.child(plugin_theme_cards);
+    }
+
+    let (palette_label, palette_desc) = if let Some((theme, manifest)) = s.active_plugin_theme() {
+        (
+            format!("{} · 插件「{}」", theme.name, manifest.name),
+            theme.description.clone(),
+        )
+    } else {
+        (
+            current_palette.label().to_string(),
+            current_palette.desc().to_string(),
+        )
+    };
     let appearance = col()
         .w_full()
         .gap(8.0)
@@ -989,21 +894,20 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .child(theme_buttons)
         .child(section_label("配色主题"))
         .child(palette_cards)
+        .child(plugin_theme_ui)
         .child(
             text(format!(
-                "配色：{} · {}",
-                current_palette.label(),
-                current_palette.desc()
+                "当前生效：{effective} · 配色：{}",
+                if palette_desc.trim().is_empty() {
+                    palette_label.clone()
+                } else {
+                    format!("{} · {}", palette_label, palette_desc.trim())
+                }
             ))
-            .font(T_MICRO)
-            .color(muted())
-            .px(2.0),
-        )
-        .child(
-            text(format!("当前生效：{effective} · {}配色", current_palette.label()))
                 .font(T_MICRO)
                 .color(muted())
-                .px(2.0),
+                .px(2.0)
+                .wrap(),
         )
         .child(section_label("桌面网格"))
         .child(grid_size_control(s, accent))
@@ -1358,31 +1262,167 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 ),
         );
 
-    let body = col()
-        .key("settings-body")
+    let selected_section = s.settings_section;
+    let mut sidebar = col()
+        .key("settings-nav")
+        .w(184.0)
+        .h_full()
+        .min_h(0.0)
+        .padding(12.0)
+        .gap(5.0)
+        .fill(overlay(0.025))
+        .border_sides([0.0, 0.0, 0.0, 1.0], overlay(0.06));
+    for section in SettingsSection::ALL {
+        let active = selected_section == section;
+        let ic = section_icon(section);
+        sidebar = sidebar.child(
+            col()
+                .key(format!("settings-nav-{}", section.key()))
+                .role("button")
+                .label(format!("设置分类：{}", section_title(section)))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .padding(9.0)
+                .gap(2.0)
+                .radius(10.0)
+                .fill(if active {
+                    accent.alpha(0.12)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if active {
+                        accent.alpha(0.24)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_fill(if active {
+                    accent.alpha(0.16)
+                } else {
+                    overlay(0.05)
+                })
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.settings_section = section;
+                })
+                .child(
+                    row()
+                        .w_full()
+                        .gap(9.0)
+                        .items_center()
+                        .child(
+                            el().size(28.0, 28.0)
+                                .radius(8.0)
+                                .fill(if active {
+                                    accent.alpha(0.16)
+                                } else {
+                                    overlay(0.045)
+                                })
+                                .center()
+                                .child(icon(ic, 15.0).color(if active {
+                                    accent_ink(accent)
+                                } else {
+                                    text2()
+                                })),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(
+                                    text(section_title(section))
+                                        .font(TextStyle::new(
+                                            12.5,
+                                            if active { 700.0 } else { 550.0 },
+                                        ))
+                                        .color(if active {
+                                            foreground()
+                                        } else {
+                                            text2()
+                                        })
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(section_desc(section))
+                                        .font(TextStyle::new(9.5, 500.0))
+                                        .color(muted())
+                                        .truncate(),
+                                ),
+                        ),
+                ),
+        );
+    }
+
+    let selected_content = match selected_section {
+        SettingsSection::Appearance => appearance,
+        SettingsSection::Behavior => col()
+            .w_full()
+            .gap(16.0)
+            .child(behavior)
+            .child(actions)
+            .child(app_update),
+        SettingsSection::Ai => ai_section,
+        SettingsSection::Plugins => plugins,
+        SettingsSection::About => about,
+    };
+    let selected_icon = section_icon(selected_section);
+    let content_header = row()
+        .w_full()
+        .gap(10.0)
+        .items_center()
+        .child(
+            el().size(36.0, 36.0)
+                .radius(10.0)
+                .fill(accent.alpha(0.12))
+                .center()
+                .child(icon(selected_icon, 18.0).color(accent_ink(accent))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(section_title(selected_section))
+                        .font(TextStyle::new(17.0, 720.0).tracking(-0.2))
+                        .color(foreground()),
+                )
+                .child(
+                    text(section_desc(selected_section))
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap(),
+                ),
+        );
+    let content_body = col()
+        .key("settings-content")
         .w_full()
         .shrink_by(0.0)
         .px(22.0)
-        .pt(14.0)
-        .pb(22.0)
-        .gap(18.0)
-        .child(appearance)
-        .child(behavior)
-        .child(actions)
-        .child(ai_section)
-        .child(plugins)
-        .child(app_update)
-        .child(about);
-
-    let body_scroll = col()
+        .py(16.0)
+        .gap(16.0)
+        .child(content_header)
+        .child(selected_content);
+    let content_scroll = col()
         .key("settings-scroll")
-        .w_full()
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(body);
+        .child(content_body);
+    let body = row()
+        .key("settings-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(sidebar)
+        .child(content_scroll);
 
     let dialog = col()
         .key("settings-panel")
@@ -1398,21 +1438,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .modal_tx(true, |s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
         .on_escape(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
         .child(header)
-        .child(body_scroll)
-        .child(
-            row()
-                .w_full()
-                .px(22.0)
-                .pt(12.0)
-                .pb(14.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.06))
-                .child(
-                    text("图标与背景来自本机真实图标 · 更新由 winget 执行")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
-                ),
-        );
+        .child(body);
 
     el().key("settings-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

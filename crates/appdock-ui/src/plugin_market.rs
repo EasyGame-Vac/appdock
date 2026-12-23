@@ -1,4 +1,4 @@
-//! 插件市场 / GitHub 发现状态：
+//! 插件管理 / GitHub 发现状态：
 //! 官方索引发现（带本地缓存/搜索/兼容性）、GitHub topic 探索、多插件仓库选择与安装预览。
 
 use std::collections::{HashMap, HashSet};
@@ -10,7 +10,7 @@ use appdock_core::github::{
     self, DiscoveredPlugin, GitHubPluginSearch, GitHubRepoSummary, GitHubSource, IndexEntry,
     RepoDiscovery,
 };
-use appdock_core::plugins::{PLUGIN_API_VERSION, PluginManifest};
+use appdock_core::plugins::{PLUGIN_API_VERSION, PluginCatalogEntry, PluginManifest};
 use rune::{TextEdit, Waker};
 use serde_json::Value;
 
@@ -22,6 +22,8 @@ pub const EXPLORE_PAGE_SIZE: u32 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarketTab {
+    /// 已安装的外部插件管理列表（插件界面默认入口）。
+    Installed,
     Discover,
     Explore,
     GitHub,
@@ -32,6 +34,13 @@ pub struct InstallPreview {
     pub source: GitHubSource,
     pub manifest: PluginManifest,
     pub update_of: Option<String>,
+}
+
+/// 从本地目录添加插件前的确认预览：根目录与其中发现的插件清单。
+#[derive(Clone, Debug)]
+pub struct LocalPluginPreview {
+    pub root: PathBuf,
+    pub entries: Vec<PluginCatalogEntry>,
 }
 
 /// 多插件仓库发现结果视图（根目录 `appdock-plugins.json` 或根 `plugin.json`）。
@@ -218,6 +227,7 @@ pub struct PluginMarketState {
     pub explore_expanded: HashMap<String, RepoPluginsState>,
     pub repo_discovery: Option<RepoDiscoveryView>,
     pub repo_input: TextEdit,
+    pub local_preview: Option<LocalPluginPreview>,
     pub preview: Option<InstallPreview>,
     pub preview_loading: bool,
     pub preview_error: Option<String>,
@@ -242,7 +252,7 @@ impl PluginMarketState {
         let (tx, rx) = channel();
         Self {
             open: false,
-            tab: MarketTab::Discover,
+            tab: MarketTab::Installed,
             index_entries: Vec::new(),
             index_loaded: false,
             index_loading: false,
@@ -262,6 +272,7 @@ impl PluginMarketState {
             explore_expanded: HashMap::new(),
             repo_discovery: None,
             repo_input: TextEdit::default(),
+            local_preview: None,
             preview: None,
             preview_loading: false,
             preview_error: None,
@@ -309,6 +320,7 @@ impl PluginMarketState {
 
     pub fn open_dialog(&mut self, tab: MarketTab) {
         self.open = true;
+        self.local_preview = None;
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -318,8 +330,12 @@ impl PluginMarketState {
     }
 
     pub fn switch_tab(&mut self, tab: MarketTab) {
+        if tab != MarketTab::Installed {
+            self.local_preview = None;
+        }
         self.tab = tab;
         match tab {
+            MarketTab::Installed => {}
             MarketTab::Discover => self.ensure_index_loaded(),
             MarketTab::Explore => self.ensure_explore_loaded(),
             MarketTab::GitHub => {}
@@ -328,6 +344,7 @@ impl PluginMarketState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.local_preview = None;
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -921,5 +938,15 @@ mod tests {
         let old = PluginMarketState::entry_incompatible_reason(&index_entry(1, Some("99.0.0"))).unwrap();
         assert!(old.contains("99.0.0"), "{old}");
         assert!(PluginMarketState::entry_incompatible_reason(&index_entry(1, Some("0.0.1"))).is_none());
+    }
+
+    #[test]
+    fn defaults_to_installed_tab_and_keeps_it_selectable() {
+        let mut state = PluginMarketState::new();
+        assert_eq!(state.tab, MarketTab::Installed);
+        state.switch_tab(MarketTab::GitHub);
+        assert_eq!(state.tab, MarketTab::GitHub);
+        state.switch_tab(MarketTab::Installed);
+        assert_eq!(state.tab, MarketTab::Installed);
     }
 }

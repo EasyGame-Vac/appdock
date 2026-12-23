@@ -7,7 +7,9 @@
 
 use appdock_core::{ToastIcon, ToastKind};
 use appdock_ui::{AppState, Page, update as app_update};
-use rune::{App, AppSpec, Key, KeyEvent, Tx};
+use rune::{
+    App, AppHandle, AppSpec, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
+};
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
@@ -19,6 +21,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_host_activity();
     changed |= s.prune_navigation();
     changed |= s.poll_console();
+    changed |= s.poll_console_drag_edge(tx);
     changed |= s.poll_ai();
     changed |= s.poll_assistant();
     if s.assistant.busy {
@@ -110,6 +113,14 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.toggle_big_picture(tx);
         return true;
     }
+    if matches!(ev.key, Key::Function(12)) {
+        if s.debug_open {
+            s.close_debug_panel();
+        } else {
+            s.open_debug_panel();
+        }
+        return true;
+    }
     if s.assistant.open && !matches!(ev.key, Key::Escape) {
         return false;
     }
@@ -158,6 +169,10 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.settings_open = false;
             return true;
         }
+        if s.debug_open {
+            s.close_debug_panel();
+            return true;
+        }
         if s.dock.modal_app.is_some() {
             s.dock.close_modal();
             return true;
@@ -186,6 +201,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.detail_app.is_none()
         && s.detail_modal.is_none()
         && !s.settings_open
+        && !s.debug_open
         && !s.dock.drawer_open
         && !s.console.picker_open
         && !s.console.background_open
@@ -581,6 +597,59 @@ fn scene_toast(s: &mut AppState) {
     );
 }
 
+fn tray_menu() -> Vec<TrayItem> {
+    vec![
+        TrayItem::action("toggle-window", "显示/隐藏窗口"),
+        TrayItem::Separator,
+        TrayItem::action("quit", format!("退出 {}", app_update::APP_NAME)),
+    ]
+}
+
+fn toggle_main_window(app: &AppHandle<AppState>, token: Option<String>) {
+    if app.is_visible() && app.is_minimized() != Some(true) {
+        app.hide();
+    } else if let Some(token) = token {
+        app.activate(token);
+    } else {
+        app.open();
+    }
+}
+
+fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
+    let png = include_bytes!("../../../assets/icon.png");
+    let icon = match (
+        TrayIcon::from_png_resized(png, 32),
+        TrayIcon::from_png_resized(png, 16),
+    ) {
+        (Ok(icon32), Ok(icon16)) => icon32.with_representation(icon16),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("AppDock: 解码托盘图标失败：{e}");
+            return None;
+        }
+    };
+    let spec = TraySpec::new(app_update::APP_ID, app_update::APP_NAME, icon)
+        .tooltip(format!(
+            "{} — 左键显示/隐藏窗口，右键打开菜单",
+            app_update::APP_NAME
+        ))
+        .menu(tray_menu());
+    match Tray::new(spec, move |event| match event {
+        TrayEvent::Activate { token } => toggle_main_window(&app, token),
+        TrayEvent::Menu(id) => match id.as_str() {
+            "toggle-window" => toggle_main_window(&app, None),
+            "quit" => app.quit(),
+            _ => {}
+        },
+        _ => {}
+    }) {
+        Ok(tray) => Some(tray),
+        Err(e) => {
+            eprintln!("AppDock: 创建托盘图标失败：{e}");
+            None
+        }
+    }
+}
+
 fn main() {
     // 更新器/安装器的预启动开关必须在任何窗口、线程和单实例检查之前处理。
     if handle_version_flag() {
@@ -656,8 +725,15 @@ fn main() {
     };
     let app = App::new(spec)
         .strict_keys(true)
+        .keep_running()
         .titlebar(rune::Titlebar::new(
             appdock_ui::components::topbar::TOPBAR_HEIGHT,
         ));
+    let tray = if headless {
+        None
+    } else {
+        setup_tray(app.handle())
+    };
     app.on_quit(app_on_quit).run();
+    drop(tray);
 }

@@ -5,6 +5,7 @@ pub mod ai_modal;
 pub mod assistant;
 pub mod common;
 pub mod console;
+pub mod debug_panel;
 pub mod detail;
 pub mod drawer;
 pub mod library;
@@ -80,10 +81,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         crate::MotionPref::Reduce => cx.reduced_motion(true),
         crate::MotionPref::Full => cx.reduced_motion(false),
     }
-    // 主题：跟随系统时每帧读取 Rune 的 system_dark；配色主题与明暗模式组合使用。
-    theme::set_theme(
+    // 主题：跟随系统时每帧读取 Rune 的 system_dark；插件自定义主题不可用时回退内置配色。
+    let custom_palette = s.active_plugin_theme().map(|(theme, _)| {
+        (
+            theme::Palette::from(&theme.dark),
+            theme::Palette::from(&theme.light),
+        )
+    });
+    theme::set_active_theme(
         s.prefs.color_theme,
         s.prefs.theme.is_dark(cx.system_dark()),
+        custom_palette,
     );
     theme::set_ui_opacity(s.prefs.ui_opacity);
     cx.caption_color(if theme::is_dark() {
@@ -254,6 +262,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.ai_pending_plan().is_some() {
         root = root.child(ai_modal::ai_confirm_backdrop());
         root = root.child(ai_modal::ai_confirm_dialog(s, viewport));
+    }
+    if s.debug_open {
+        root = root.child(debug_panel::debug_backdrop());
+        root = root.child(debug_panel::debug_panel(s, viewport));
     }
     // 始终挂载 Toast 栈，让最后一条 Toast 关闭/过期时也能播放退场动效。
     root = root.child(toasts::toasts_overlay(s));

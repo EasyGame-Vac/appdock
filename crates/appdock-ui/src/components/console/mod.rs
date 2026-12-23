@@ -14,7 +14,7 @@ pub mod widgets;
 use rune::tok::TextStyle;
 use rune::{
     Anim, Color, Cursor, Curve, Easing, El, ScrollSnapAlign, ScrollSnapStop, ScrollSnapType,
-    Transition, Tx, col, el, icon, row, text,
+    Transition, Tx, WheelEvent, col, el, icon, row, text,
 };
 
 use crate::AppState;
@@ -55,6 +55,25 @@ fn dock_bar(s: &AppState) -> El {
         };
         let launch_id = app.id.clone();
         let menu_id = app.id.clone();
+        let dock_accent = accent_color();
+        let icon_shell = el()
+            .key(format!("dock-icon-shell-{}", app.id))
+            .size(52.0, 52.0)
+            .origin(0.5, 1.0)
+            .group_scale(1.08)
+            .group_press_scale(0.88)
+            .press_brightness(0.94)
+            .child(
+                el().key(format!("dock-icon-glow-{}", app.id))
+                    .pin(Some(-3.0), Some(-3.0), None, None)
+                    .size(58.0, 58.0)
+                    .radius(16.0)
+                    .fill(dock_accent.alpha(0.16))
+                    .shadow(8.0, 16.0, dock_accent.alpha(0.22))
+                    .inert()
+                    .group_opacity(0.0, 1.0),
+            )
+            .child(crate::art::app_icon_tile(s, app, 52.0, 14.5, 18.0));
         let mut btn = el().key(format!("console-dock-{}", app.id))
             .role("button")
             .label(format!("{}，点击启动，右键更多操作", app.name))
@@ -64,21 +83,30 @@ fn dock_bar(s: &AppState) -> El {
             .size(52.0, 52.0)
             .radius(13.0)
             .center()
-            .hover_fill(overlay(0.06))
-            .press_scale(0.94)
+            .fill(Color::TRANSPARENT)
+            .border(1.0, Color::TRANSPARENT)
+            .hover_group()
+            .press_group()
+            .hover_motion(HOVER_IN, HOVER_OUT)
+            .press_motion(PRESS_IN, PRESS_OUT)
+            .hover_fill(overlay(0.08))
+            .press_fill(overlay(0.12))
+            .hover_border(dock_accent.alpha(0.18))
+            .press_border(dock_accent.alpha(0.30))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 s.console_launch_app(&launch_id)
             })
             .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
                 s.console_open_app_menu_at(&menu_id, [p.x, p.y, 0.0, 0.0]);
             })
-            .child(crate::art::app_icon_tile(s, app, 52.0, 14.5, 18.0));
+            .child(icon_shell);
         if s.dock.is_running(&app.id) {
             btn = btn.child(
                 el().pin(Some(23.0), None, None, Some(-3.0))
                     .size(6.0, 6.0)
                     .radius(3.0)
-                    .fill(ok()),
+                    .fill(ok())
+                    .shadow(4.0, 0.0, ok().alpha(0.55)),
             );
         }
         if s.dock.update_for_app(&app.id).is_some() {
@@ -198,10 +226,16 @@ pub fn console_view(s: &AppState) -> El {
             layout = base;
         }
     }
-    let pages = layout.page_count();
-    let active_page = s.console.page.min(pages.saturating_sub(1));
-    let editing = s.console.edit_mode;
     let drag_active = s.console.drag.as_ref().filter(|drag| drag.active);
+    // 拖拽可临时预览尚未落盘的新页（target_page == layout.page_count()）。
+    let pages = layout
+        .page_count()
+        .max(drag_active.map_or(1, |drag| drag.target_page + 1));
+    let active_page = drag_active
+        .map(|drag| drag.target_page)
+        .unwrap_or(s.console.page)
+        .min(pages.saturating_sub(1));
+    let editing = s.console.edit_mode;
     let resizing = s.console.resize.as_ref();
 
     /* ---------- 横向分页桌面 ---------- */
@@ -213,16 +247,52 @@ pub fn console_view(s: &AppState) -> El {
         .scroll_x()
         .scroll_x_wheel(true)
         .scroll_snap_type(ScrollSnapType::x_mandatory())
+        .on_wheel(|s: &mut AppState, e: WheelEvent, tx: &mut Tx| {
+            // 触控板 / 高精度连续横滑交给原生 scroll_x，只把离散鼠标滚轮档位接到同一套翻页动画。
+            if e.touch || (e.precise && !e.notch) {
+                return false;
+            }
+            if s.console.drag.as_ref().is_some_and(|drag| drag.active) {
+                return true;
+            }
+            let dir = if e.dy < -0.01 || (e.dy.abs() <= 0.01 && e.dx < -0.01) {
+                1isize
+            } else if e.dy > 0.01 || (e.dy.abs() <= 0.01 && e.dx > 0.01) {
+                -1isize
+            } else {
+                0
+            };
+            if dir == 0 {
+                return false;
+            }
+            let pages = s.console.page_count().max(1);
+            let current = s.console.page.min(pages - 1) as isize;
+            let target = (current + dir).clamp(0, pages as isize - 1) as usize;
+            if target != s.console.page {
+                s.console_go_page(target, tx);
+            }
+            true
+        })
         .on_scroll_snap(|s: &mut AppState, key: Option<&str>| {
             if let Some(page) = key
                 .and_then(|k| k.strip_prefix("console-page-"))
                 .and_then(|n| n.parse::<usize>().ok())
             {
-                s.console.page = page;
+                let max_page = match s.console.drag.as_ref().filter(|drag| drag.active) {
+                    Some(drag) => s.console.page_count().max(drag.target_page + 1),
+                    None => s.console.page_count(),
+                }
+                .saturating_sub(1);
+                s.console.page = page.min(max_page);
             }
         });
 
-    for (pi, entries) in layout.pages.iter().enumerate() {
+    for pi in 0..pages {
+        let entries = layout
+            .pages
+            .get(pi)
+            .map(|entries| entries.as_slice())
+            .unwrap_or(&[]);
         let mut grid = el()
             .key(format!("desk-grid-{pi}"))
             .w(layout.metrics.grid_w)
@@ -245,11 +315,8 @@ pub fn console_view(s: &AppState) -> El {
                     Curve::tween(0.18, Easing::EASE_OUT),
                     Curve::tween(0.13, Easing::EASE_IN),
                 )
-                .frame_motion(if resizing.is_some() {
-                    Anim::INSTANT
-                } else {
-                    Anim::from(Curve::tween(0.20, Easing::EASE_OUT))
-                });
+                // 拖拽落点由 ghost 跟手 + 蓝色目标框预览；松手直接落到目标槽位，避免从旧槽位滑行。
+                .frame_motion(Anim::INSTANT);
             if editing && !is_resizing_item {
                 item_el = item_el
                     .scale(0.985)
@@ -369,10 +436,10 @@ pub fn console_view(s: &AppState) -> El {
             .items_center()
             .justify_center()
             // 左右切屏：当前页放大提亮，前后页缩小压暗，配合 pager 弹簧滑动。
-            .opacity(if is_active { 1.0 } else { 0.58 })
-            .opacity_motion(Curve::tween(0.24, Easing::EASE_OUT))
-            .scale(if is_active { 1.0 } else { 0.965 })
-            .scale_motion(Curve::tween(0.28, Easing::EASE_OUT))
+            .opacity(if is_active { 1.0 } else { 0.48 })
+            .opacity_motion(Curve::tween(0.22, Easing::EASE_OUT))
+            .scale(if is_active { 1.0 } else { 0.94 })
+            .scale_motion(rune::Spring::new(0.34, 0.0))
             .scroll_snap_align(ScrollSnapAlign::Start)
             .scroll_snap_stop(ScrollSnapStop::Always)
             .child(grid);
@@ -383,10 +450,10 @@ pub fn console_view(s: &AppState) -> El {
     let mut dots = row()
         .key("console-pager-dots")
         .w_full()
-        .h(22.0)
+        .h(28.0)
         .justify_center()
         .items_center()
-        .gap(6.0);
+        .gap(0.0);
     if pages > 1 {
         for i in 0..pages {
             let active = i == active_page;
@@ -397,26 +464,22 @@ pub fn console_view(s: &AppState) -> El {
                     .focusable(true)
                     .press_on_return()
                     .cursor(Cursor::Pointer)
-                    .size(if active { 20.0 } else { 5.0 }, 5.0)
-                    .radius(2.5)
-                    .fill(if active { accent_color() } else { overlay(0.20) })
-                    .hover_fill(if active { accent_color() } else { overlay(0.38) })
-                    .frame_motion(Curve::tween(0.15, Easing::EASE_OUT))
+                    .size(28.0, 28.0)
+                    .radius(9.0)
+                    .hover_fill(overlay(0.07))
+                    .press_scale(0.94)
+                    .center()
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        let pages = s.console.page_count();
-                        let p = i.min(pages.saturating_sub(1));
-                        s.console.page = p;
-                        let width = s.console.root_rect[2].max(360.0);
-                        // 程序切页走弹簧滑动（跨多页连续滑过去），而不是瞬间跳转。
-                        tx.scroll_to_glide(
-                            "console-pager",
-                            p as f32 * width,
-                            0.0,
-                            rune::ScrollGlide::new()
-                                .spring(rune::Spring::new(0.32, 0.06))
-                                .pre_jump(false),
-                        );
-                    }),
+                        let p = i.min(s.console.page_count().saturating_sub(1));
+                        s.console_go_page(p, tx);
+                    })
+                    .child(
+                        el().key(format!("console-dot-pill-{i}"))
+                            .size(if active { 22.0 } else { 6.0 }, 6.0)
+                            .radius(3.0)
+                            .fill(if active { accent_color() } else { overlay(0.24) })
+                            .frame_motion(Curve::tween(0.15, Easing::EASE_OUT)),
+                    ),
             );
         }
     }
@@ -499,9 +562,13 @@ pub fn console_view(s: &AppState) -> El {
         && let Some(item) = s.console.item(drag.item_id)
     {
         let [ghost_w, ghost_h] = drag.ghost_size;
-        // 拖拽图标实时跟手；整数网格落点由桌面上的蓝色目标框单独展示。
-        let left = drag.pointer[0] - layout.root[0] - drag.grab_offset[0];
-        let top = drag.pointer[1] - layout.root[1] - drag.grab_offset[1];
+        const GHOST_SCALE: f32 = 1.04;
+        // 拖拽跟手：ghost 以中心放大，指针抓取点也按同样比例缩放，补偿后抓取点始终在指针下。
+        let left = drag.pointer[0] - layout.root[0] - drag.grab_offset[0] * GHOST_SCALE
+            + ghost_w * (GHOST_SCALE - 1.0) * 0.5;
+        let top = drag.pointer[1] - layout.root[1] - drag.grab_offset[1] * GHOST_SCALE
+            + ghost_h * (GHOST_SCALE - 1.0) * 0.5;
+        // 不挂 enter/exit transition：ghost 必须立刻满不透明度跟手，松手立即消失，避免拖影与残留淡出。
         root = root.child(
             el().key("console-drag-ghost")
                 .pin(Some(left), Some(top), None, None)
@@ -509,13 +576,9 @@ pub fn console_view(s: &AppState) -> El {
                 .h(ghost_h)
                 .inert()
                 .opacity(1.0)
-                .scale(1.04)
-                .transition(Transition::scale(0.94).combined(Transition::opacity()))
-                .transition_motion(
-                    Curve::tween(0.24, Easing::EASE_OUT),
-                    Curve::tween(0.12, Easing::EASE_IN),
-                )
+                .scale(GHOST_SCALE)
                 .frame_motion(Anim::INSTANT)
+                .transition(Transition::none())
                 .child(items::render_ghost(s, item, ghost_w, ghost_h)),
         );
     }

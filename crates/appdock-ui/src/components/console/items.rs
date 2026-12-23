@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, Drag, El, Icon, Phase, Tx, col, el, icon, row, text,
+    Align, Color, Cursor, Drag, El, Icon, LoopSpec, Phase, Tx, col, el, icon, row, text,
 };
 
 use crate::AppState;
@@ -18,6 +18,7 @@ fn accent_color() -> Color {
     crate::theme::accent()
 }
 const CAPTION_H: f32 = 22.0;
+const FOLDER_PREVIEW_DRAG_SLOP: f32 = 6.0;
 
 fn grid_visual_scale(w_px: f32, h_px: f32) -> f32 {
     (w_px.min(h_px) / 100.0).clamp(0.78, 1.38)
@@ -87,7 +88,7 @@ fn drag_distance_exceeded(dx: f32, dy: f32, touch: bool) -> bool {
 /// 桌面项直接拖拽：按下并移动超过 ~6px 才进入拖拽；未超过阈值时事件留给单击 / 长按。
 /// `click_slop(DIRECT_DRAG_SLOP)` 让 Rune 在超过阈值后自动抑制 on_press 并取消长按。
 fn item_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static {
-    move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
+    move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
         Phase::Down => {
             d.set_data_xy(d.window_point());
         }
@@ -98,7 +99,7 @@ fn item_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx)
                 .as_ref()
                 .is_some_and(|drag| drag.active && drag.item_id == item_id);
             if active {
-                s.console_update_drag(d.window_point());
+                s.console_update_drag(d.window_point(), tx);
                 return;
             }
             if !drag_distance_exceeded(d.dx, d.dy, d.touch()) {
@@ -118,7 +119,7 @@ fn item_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx)
                 .as_ref()
                 .is_some_and(|drag| drag.active && drag.item_id == item_id)
             {
-                s.console_update_drag(pointer);
+                s.console_update_drag(pointer, tx);
             }
         }
         Phase::Up => {
@@ -128,7 +129,7 @@ fn item_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut Tx)
                 .as_ref()
                 .is_some_and(|drag| drag.item_id == item_id)
             {
-                s.console_end_drag(d.cancelled());
+                s.console_end_drag(d.cancelled(), tx);
             }
         }
     }
@@ -145,6 +146,7 @@ fn widget_drag_claims(item_id: u64, content: El) -> El {
         .min_h(0.0)
         .drag_threshold(DIRECT_DRAG_SLOP)
         .claims_drag_axis(false)
+        .press_group()
         .on_drag(item_drag_handler(item_id))
         .child(
             el().key(format!("desk-drag-claim-h-{item_id}"))
@@ -154,6 +156,7 @@ fn widget_drag_claims(item_id: u64, content: El) -> El {
                 .min_h(0.0)
                 .drag_threshold(DIRECT_DRAG_SLOP)
                 .claims_drag_axis(true)
+                .press_group()
                 .on_drag(item_drag_handler(item_id))
                 .child(content),
         )
@@ -168,20 +171,40 @@ fn resize_drag_handler(item_id: u64) -> impl Fn(&mut AppState, &mut Drag, &mut T
 }
 
 fn resize_handle(item_id: u64) -> El {
+    // 平时完全隐藏为一个透明角落热区；鼠标移入时才显示轻量文字提示，避免常驻蓝色圆形手柄。
+    let tip = row()
+        .key(format!("desk-resize-tip-{item_id}"))
+        .pin(None, None, Some(0.0), Some(30.0))
+        .h(24.0)
+        .px(8.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(floating_bg())
+        .border(1.0, overlay(0.14))
+        .shadow(4.0, 10.0, black(0.28))
+        .center()
+        .inert()
+        .group_opacity(0.0, 1.0)
+        .child(
+            text("拖动调整大小")
+                .font(TextStyle::new(10.5, 550.0))
+                .color(foreground()),
+        );
     el().key(format!("desk-resize-{item_id}"))
         .role("button")
-        .label("拖动调整大小")
+        .label("拖动右下角调整大小")
         .focusable(true)
         .cursor(Cursor::ResizeNwse)
-        .pin(None, None, Some(-7.0), Some(18.0))
+        .pin(None, None, Some(4.0), Some(4.0))
         .size(24.0, 24.0)
-        .radius(12.0)
-        .fill(accent_color())
-        .border(2.0, bg())
-        .center()
-        .shadow(4.0, 10.0, black(0.35))
+        .radius(8.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(overlay(0.07))
+        .hover_group_pointer()
+        // 空白 on_press 防止普通态点击热区穿透到卡片触发启动 / 打开面板。
+        .on_press(|_: &mut AppState, _: &mut Tx| {})
         .on_drag(resize_drag_handler(item_id))
-        .child(icon(&icons::NEXT, 11.0).color(Color::WHITE))
+        .child(tip)
 }
 
 fn remove_badge(key: String, label: String, action: impl Fn(&mut AppState, &mut Tx) + 'static) -> El {
@@ -295,13 +318,31 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
     let visual_scale = grid_visual_scale(w_px, h_px);
     let glyph_font = icon_side * 0.255;
     let name_font = TextStyle::new((12.5 * visual_scale).clamp(10.0, 17.5), 500.0);
-    let mut shell = el().size(icon_side, icon_side).child(crate::art::app_icon_tile(
-        s,
-        app,
-        icon_side,
-        icon_side * 0.26,
-        glyph_font,
-    ));
+    let accent = accent_color();
+    let halo = el()
+        .key(format!("app-icon-glow-{item_id}"))
+        .pin(Some(-3.0), Some(-3.0), None, None)
+        .size(icon_side + 6.0, icon_side + 6.0)
+        .radius(icon_side * 0.30 + 3.0)
+        .fill(accent.alpha(0.16))
+        .shadow(8.0, 18.0, accent.alpha(0.24))
+        .inert()
+        .group_opacity(0.0, 1.0);
+    let mut shell = el()
+        .key(format!("app-icon-shell-{item_id}"))
+        .size(icon_side, icon_side)
+        .origin(0.5, 1.0)
+        .group_scale(1.06)
+        .group_press_scale(0.88)
+        .press_brightness(0.94)
+        .child(halo)
+        .child(crate::art::app_icon_tile(
+            s,
+            app,
+            icon_side,
+            icon_side * 0.26,
+            glyph_font,
+        ));
     if let Some(b) = app_badge(s, &app.id, visual_scale) {
         shell = shell.child(b);
     }
@@ -316,24 +357,34 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         .child(
             text(app.name.clone())
                 .font(name_font)
-                .color(foreground())
+                .color(if editing || ghost {
+                    foreground()
+                } else {
+                    foreground().alpha(0.84)
+                })
+                .group_color(foreground())
                 .align(Align::Center)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
         );
-    let is_source = s
-        .console
-        .drag
-        .as_ref()
-        .is_some_and(|d| d.active && d.item_id == item_id);
-    let merge_target = s
-        .console
-        .drag
-        .as_ref()
-        .is_some_and(|d| d.active && d.merge_target == Some(item_id));
+    let is_source = !ghost
+        && s.console
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.active && d.item_id == item_id);
+    let merge_target = !ghost
+        && s
+            .console
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.active && d.merge_target == Some(item_id));
     let mut root = col()
-        .key(format!("desk-item-{item_id}"))
+        .key(if ghost {
+            format!("desk-drag-ghost-item-{item_id}")
+        } else {
+            format!("desk-item-{item_id}")
+        })
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -341,11 +392,23 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         .items_center()
         .justify_center()
         .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .border(1.0, Color::TRANSPARENT)
         .child(inner);
     if merge_target {
         root = root
             .fill(accent_color().alpha(0.16))
             .border(2.0, accent_color());
+        if !ghost {
+            root = root.child(
+                el().key(format!("app-merge-pulse-{item_id}"))
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(20.0)
+                    .border(2.0, accent_color().alpha(0.85))
+                    .looping(LoopSpec::opacity(1.5, 0.0, 0.30, 0.90))
+                    .inert(),
+            );
+        }
     }
     if is_source {
         root = root.opacity(0.28);
@@ -359,6 +422,9 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
                 .center()
                 .child(text("合并为文件夹").font(T_MICRO).color(Color::WHITE)),
         );
+    }
+    if ghost {
+        return root;
     }
     if editing {
         let remove_app_id = app.id.clone();
@@ -383,8 +449,14 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         .label(format!("{}，单击启动，右键或长按更多操作", app.name))
         .focusable(true)
         .press_on_return()
-        .hover_fill(overlay(0.04))
-        .press_scale(0.97)
+        .hover_group()
+        .press_group()
+        .hover_motion(HOVER_IN, HOVER_OUT)
+        .press_motion(PRESS_IN, PRESS_OUT)
+        .hover_fill(overlay(0.055))
+        .press_fill(overlay(0.085))
+        .hover_border(accent.alpha(0.16))
+        .press_border(accent.alpha(0.26))
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.console_app_press(item_id, &press_app_id)
         })
@@ -483,6 +555,7 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     // 固定图标尺寸，按可用宽度尽量多排；按行从左到右、从上到下铺开并锚定左上角。
     let cols = max_cols.min(slot_count.max(1));
     let rows = ((slot_count.max(1) + cols - 1) / cols).max(1);
+    let direct_icons = s.console.folder_direct_icons && !editing && !ghost;
     let mut grid_col = col().gap(row_gap).items_start().justify_start();
     for r in 0..rows {
         let start = r * cols;
@@ -497,9 +570,14 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                 if let Some(app) = apps.get(idx).and_then(|id| s.dock.app(id)) {
                     let mut slot = col()
                         .w(mini)
+                        .h(slot_h)
                         .items_center()
+                        .justify_start()
                         .gap(label_gap)
-                        .child(crate::art::app_icon_tile(s, app, mini, mini * 0.28, mini * 0.42));
+                        .child(
+                            crate::art::app_icon_tile(s, app, mini, mini * 0.28, mini * 0.42)
+                                .group_scale(1.04),
+                        );
                     if show_names {
                         slot = slot.child(
                             text(app.name.clone())
@@ -509,6 +587,36 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                                 .truncate()
                                 .w(mini),
                         );
+                    }
+                    if direct_icons {
+                        let press_app_id = app.id.clone();
+                        let drag_app_id = app.id.clone();
+                        let dragging_this = s.console.folder_drag.as_ref().is_some_and(|d| {
+                            d.folder_id == item_id && d.app_id == app.id
+                        });
+                        slot = slot
+                            .role("button")
+                            .label(format!(
+                                "{}，单击启动，拖到桌面移出文件夹",
+                                app.name
+                            ))
+                            .focusable(true)
+                            .press_on_return()
+                            .cursor(Cursor::Pointer)
+                            .radius(10.0)
+                            .hover_fill(overlay(0.05))
+                            .press_scale(0.93)
+                            .click_slop(FOLDER_PREVIEW_DRAG_SLOP)
+                            .on_drag(super::overlays::folder_app_drag_handler(
+                                item_id,
+                                drag_app_id,
+                            ))
+                            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                                s.console_folder_preview_app_press(&press_app_id)
+                            });
+                        if dragging_this {
+                            slot = slot.opacity(0.28);
+                        }
                     }
                     slot
                 } else if show_names {
@@ -530,7 +638,9 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                 if show_names {
                     col()
                         .w(mini)
+                        .h(slot_h)
                         .items_center()
+                        .justify_start()
                         .gap(label_gap)
                         .child(plus_tile)
                         .child(
@@ -573,6 +683,14 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                 card_border()
             },
         )
+        .group_border(if editing {
+            accent_color().alpha(0.45)
+        } else {
+            accent_color().alpha(0.32)
+        })
+        .group_scale(1.012)
+        .group_press_scale(0.96)
+        .press_brightness(0.97)
         .shadow(6.0, 18.0, card_shadow())
         .items_start()
         .justify_start()
@@ -595,6 +713,14 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .min_w(0.0)
         .min_h(0.0)
         .child(folder_tile);
+    let folder_glow = el()
+        .key(format!("folder-hover-glow-{item_id}"))
+        .pin(Some(-4.0), Some(-1.0), Some(-4.0), Some(4.0))
+        .radius(20.0)
+        .fill(accent_color().alpha(0.10))
+        .shadow(10.0, 22.0, accent_color().alpha(0.20))
+        .inert()
+        .group_opacity(0.0, 1.0);
     let is_source = s
         .console
         .drag
@@ -618,6 +744,8 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .items_center()
         .justify_center()
         .radius(20.0)
+        .fill(Color::TRANSPARENT)
+        .child(folder_glow)
         .child(inner);
     if ghost {
         return root;
@@ -626,6 +754,14 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         root = root
             .fill(accent_color().alpha(0.16))
             .border(2.0, accent_color());
+        root = root.child(
+            el().key(format!("folder-merge-pulse-{item_id}"))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(16.0)
+                .border(2.0, accent_color().alpha(0.85))
+                .looping(LoopSpec::opacity(1.5, 0.0, 0.30, 0.90))
+                .inert(),
+        );
         if !editing {
             root = root.child(
                 el().pin(Some(0.0), None, Some(0.0), Some(2.0))
@@ -649,7 +785,6 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .focusable(true)
         .press_on_return()
         .hover_fill(overlay(0.04))
-        .press_scale(0.97)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             if s.console.edit_mode {
                 return;
@@ -664,6 +799,7 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     if editing {
         root = root
             .cursor(Cursor::Grab)
+            .press_scale(0.97)
             .click_slop(DIRECT_DRAG_SLOP)
             .on_drag(item_drag_handler(item_id))
             .child(rename_badge(format!("edit-folder-rename-{item_id}"), item_id))
@@ -675,12 +811,18 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
             .child(resize_handle(item_id));
     } else {
         root = root
+            .hover_group()
+            .press_group()
+            .hover_motion(HOVER_IN, HOVER_OUT)
+            .press_motion(PRESS_IN, PRESS_OUT)
+            .hover_fill(overlay(0.05))
             .click_slop(DIRECT_DRAG_SLOP)
             .on_drag(item_drag_handler(item_id))
             .long_press_delay(Duration::from_millis(480))
             .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
                 s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
-            });
+            })
+            .child(resize_handle(item_id));
     }
     root
 }
@@ -720,6 +862,17 @@ fn widget_header(item_id: u64, title: String, ic: &'static Icon) -> El {
         )
 }
 
+/// 小组件卡片悬停时淡入的额外阴影 / 强调色光晕层，放在卡片背后只做合成动画。
+fn card_hover_shadow(item_id: u64) -> El {
+    el().key(format!("card-hover-shadow-{item_id}"))
+        .pin(Some(-3.0), Some(1.0), Some(-3.0), Some(5.0))
+        .radius(18.0)
+        .fill(accent_color().alpha(0.07))
+        .shadow(14.0, 24.0, black(if is_dark() { 0.30 } else { 0.12 }))
+        .inert()
+        .group_opacity(0.0, 1.0)
+}
+
 fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> El {
     let (item_title, item_icon): (String, &'static Icon) = match &item.kind {
         DeskItemKind::Plugin {
@@ -753,6 +906,15 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
                 card_border()
             },
         )
+        .group_border(if editing {
+            accent_color().alpha(0.45)
+        } else {
+            accent_color().alpha(0.34)
+        })
+        .group_press_scale(0.985)
+        .press_brightness(0.985)
+        .hover_brightness(1.03)
+        .hover_motion(HOVER_IN, HOVER_OUT)
         .shadow(6.0, 18.0, card_shadow())
         .padding(12.0)
         .gap(8.0)
@@ -782,6 +944,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
     } else {
         inner
     };
+    let hover_shadow = card_hover_shadow(item_id);
     let mut root = col()
         .key(if ghost {
             format!("desk-drag-ghost-item-{item_id}")
@@ -792,6 +955,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
+        .child(hover_shadow)
         .child(content);
     if ghost {
         return root;
@@ -812,12 +976,17 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
             .child(resize_handle(item_id));
     } else {
         root = root
+            .hover_group()
+            .press_group()
+            .hover_motion(HOVER_IN, HOVER_OUT)
+            .press_motion(PRESS_IN, PRESS_OUT)
             .click_slop(DIRECT_DRAG_SLOP)
             .on_drag(item_drag_handler(item_id))
             .long_press_delay(Duration::from_millis(480))
             .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
                 s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
-            });
+            })
+            .child(resize_handle(item_id));
     }
     root
 }
@@ -956,6 +1125,15 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                 card_border()
             },
         )
+        .group_border(if editing {
+            accent_color().alpha(0.45)
+        } else {
+            accent_color().alpha(0.34)
+        })
+        .group_press_scale(0.985)
+        .press_brightness(0.985)
+        .hover_brightness(1.03)
+        .hover_motion(HOVER_IN, HOVER_OUT)
         .shadow(6.0, 18.0, card_shadow())
         .padding(grid.pad)
         .gap(grid.header_gap)
@@ -986,6 +1164,7 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     } else {
         inner
     };
+    let hover_shadow = card_hover_shadow(item_id);
     let mut root = col()
         .key(if ghost {
             format!("desk-drag-ghost-item-{item_id}")
@@ -996,6 +1175,7 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
+        .child(hover_shadow)
         .child(content);
     if ghost {
         return root;
@@ -1016,12 +1196,17 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
             .child(resize_handle(item_id));
     } else {
         root = root
+            .hover_group()
+            .press_group()
+            .hover_motion(HOVER_IN, HOVER_OUT)
+            .press_motion(PRESS_IN, PRESS_OUT)
             .click_slop(DIRECT_DRAG_SLOP)
             .on_drag(item_drag_handler(item_id))
             .long_press_delay(Duration::from_millis(480))
             .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
                 s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
-            });
+            })
+            .child(resize_handle(item_id));
     }
     root
 }

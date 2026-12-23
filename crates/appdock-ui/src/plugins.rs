@@ -1,7 +1,7 @@
 //! 插件宿主状态：发现插件、启停配置、后台 render / action 调用与组件渲染缓存。
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -11,8 +11,8 @@ use std::time::Duration;
 use appdock_core::github::GitHubSource;
 use appdock_core::plugins::{
     self, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
-    PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginUiNode,
-    PluginWidgetDef,
+    PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginThemeDef,
+    PluginUiNode, PluginWidgetDef,
 };
 use appdock_core::{ToastIcon, ToastKind};
 use rune::{TextEdit, Waker};
@@ -271,6 +271,8 @@ fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String)>) {
 pub struct PluginState {
     pub plugins: Vec<PluginInfo>,
     pub sources: HashMap<String, PluginSourceInfo>,
+    /// 用户通过插件界面添加的本地插件目录（持久化在 plugin-local-dirs.ini）。
+    pub local_dirs: Vec<PathBuf>,
     disabled: HashSet<String>,
     pub renders: HashMap<u64, WidgetRender>,
     /// 顶级插件页面的渲染 / 操作状态，key 为 `plugin_id:page_id`。
@@ -387,6 +389,7 @@ impl PluginState {
         let mut state = Self {
             plugins: Vec::new(),
             sources: load_sources(),
+            local_dirs: Vec::new(),
             disabled,
             renders: HashMap::new(),
             page_renders: HashMap::new(),
@@ -409,6 +412,7 @@ impl PluginState {
     }
 
     fn discover(&mut self) {
+        self.local_dirs = plugins::load_local_plugin_dirs();
         let entries = plugins::discover_plugins();
         self.plugins = entries
             .into_iter()
@@ -675,6 +679,83 @@ impl PluginState {
         })
     }
 
+    /* ---------------- 本地插件目录 ---------------- */
+
+    fn same_local_dir(a: &Path, b: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        #[cfg(not(windows))]
+        {
+            a == b
+        }
+    }
+
+    /// 是否已登记该本地插件目录。
+    pub fn has_local_dir(&self, dir: &Path) -> bool {
+        self.local_dirs
+            .iter()
+            .any(|existing| Self::same_local_dir(existing, dir))
+    }
+
+    fn path_within_dir(path: &Path, root: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            let path = path.to_string_lossy().to_lowercase();
+            let root = root
+                .to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_lowercase();
+            path == root
+                || path.starts_with(&format!("{root}\\"))
+                || path.starts_with(&format!("{root}/"))
+        }
+        #[cfg(not(windows))]
+        {
+            path == root || path.starts_with(root)
+        }
+    }
+
+    /// 插件所在目录若位于已登记的本地目录内（含集合仓库的 plugins/<name> 子目录），
+    /// 返回最具体的本地根目录。
+    pub fn local_dir_root_for(&self, plugin_dir: &Path) -> Option<&PathBuf> {
+        self.local_dirs
+            .iter()
+            .filter(|root| Self::path_within_dir(plugin_dir, root))
+            .max_by_key(|root| root.as_os_str().len())
+    }
+
+    /// 持久化添加本地插件目录并重新发现插件；源目录不会被复制或修改。
+    pub fn add_local_dir(&mut self, dir: PathBuf) -> Result<(), String> {
+        if self.has_local_dir(&dir) {
+            return Err(format!("该本地目录已添加：{}", dir.display()));
+        }
+        let mut dirs = self.local_dirs.clone();
+        dirs.push(dir);
+        plugins::save_local_plugin_dirs(&dirs)?;
+        self.local_dirs = dirs;
+        self.reload();
+        Ok(())
+    }
+
+    /// 移除本地插件目录登记（不删除磁盘上的源目录），并重新发现插件。
+    pub fn remove_local_dir(&mut self, dir: &Path) -> Result<(), String> {
+        let dirs: Vec<PathBuf> = self
+            .local_dirs
+            .iter()
+            .filter(|existing| !Self::same_local_dir(existing, dir))
+            .cloned()
+            .collect();
+        if dirs.len() == self.local_dirs.len() {
+            return Err(format!("找不到本地插件目录：{}", dir.display()));
+        }
+        plugins::save_local_plugin_dirs(&dirs)?;
+        self.local_dirs = dirs;
+        self.reload();
+        Ok(())
+    }
+
     pub fn uninstall(&mut self, plugin_id: &str) -> Result<(), String> {
         let Some(info) = self
             .plugins
@@ -928,6 +1009,77 @@ impl PluginState {
             .and_then(|p| p.manifest.as_ref())
             .map(|m| m.widget_title(widget_id))
             .unwrap_or_else(|| widget_id.to_string())
+    }
+
+    /* ---------------- 自定义主题 ---------------- */
+
+    /// 自定义主题无法使用时的明确原因（插件缺失 / 清单无效 / 禁用 / 主题不存在）。
+    pub fn theme_blocked_reason(&self, plugin_id: &str, theme_id: &str) -> Option<String> {
+        let Some(info) = self.plugins.iter().find(|p| p.id() == Some(plugin_id)) else {
+            // 清单解析失败时拿不到 id，按插件目录名（通常等于插件 id）尽量保留原始错误。
+            if let Some(bad) = self.plugins.iter().find(|p| {
+                p.manifest.is_none()
+                    && p.dir.file_name().and_then(|s| s.to_str()) == Some(plugin_id)
+            }) {
+                return Some(
+                    bad.error
+                        .clone()
+                        .unwrap_or_else(|| "插件清单无效".to_string()),
+                );
+            }
+            return Some(format!("插件 {plugin_id} 未安装或目录已移除"));
+        };
+        let Some(manifest) = &info.manifest else {
+            return Some(
+                info.error
+                    .clone()
+                    .unwrap_or_else(|| "插件清单无效".to_string()),
+            );
+        };
+        if !info.enabled {
+            return Some(format!("插件 {} 已禁用", manifest.name));
+        }
+        if manifest.theme(theme_id).is_none() {
+            return Some(format!("插件 {} 未声明主题 {theme_id}", manifest.name));
+        }
+        None
+    }
+
+    /// 取出已启用插件声明的主题及其清单；不可用时返回具体原因。
+    pub fn enabled_theme(
+        &self,
+        plugin_id: &str,
+        theme_id: &str,
+    ) -> Result<(&PluginThemeDef, &PluginManifest), String> {
+        if let Some(reason) = self.theme_blocked_reason(plugin_id, theme_id) {
+            return Err(reason);
+        }
+        let manifest = self
+            .plugins
+            .iter()
+            .find(|p| p.id() == Some(plugin_id))
+            .and_then(|p| p.manifest.as_ref())
+            .ok_or_else(|| format!("插件 {plugin_id} 未安装"))?;
+        let theme = manifest
+            .theme(theme_id)
+            .ok_or_else(|| format!("插件 {} 未声明主题 {theme_id}", manifest.name))?;
+        Ok((theme, manifest))
+    }
+
+    /// 所有已启用插件提供的自定义主题（供设置页配色主题列表展示）。
+    pub fn enabled_themes(&self) -> Vec<(&PluginThemeDef, &PluginManifest)> {
+        let mut out = Vec::new();
+        for info in &self.plugins {
+            if !info.enabled {
+                continue;
+            }
+            if let Some(manifest) = &info.manifest {
+                for theme in &manifest.themes {
+                    out.push((theme, manifest));
+                }
+            }
+        }
+        out
     }
 
     /* ---------------- 输入框状态 ---------------- */
@@ -2783,6 +2935,70 @@ mod tests {
         assert_eq!(checkbox_checked(render.ui.as_ref().unwrap()), Some(true));
         assert!(render.action_error.is_none());
         assert!(render.pending_action.is_none());
+    }
+
+    fn theme_manifest() -> PluginManifest {
+        let palette = |accent: &str| {
+            json!({
+                "bg": "#0b1020", "topbar": "#0f172a", "sidebar": "#0a0f1c",
+                "drawerBg": "#111827", "drawerBgDeep": "#0b1120",
+                "modalBg": "#131c2e", "modalBgDeep": "#0d1424",
+                "toastBg": "#121a2b", "text": "#e6edf7", "text2": "#b3c0d4",
+                "muted": "#7a8aa3", "ink": "#080c14", "accent": accent,
+                "accent2": "#818cf8", "warn": "#fbbf24", "warnSoft": "#fde68a",
+                "ok": "#34d399", "okSoft": "#a7f3d0", "danger": "#f87171",
+                "dangerSoft": "#fecaca", "overlayRgb": "#ffffff",
+                "overlayGain": 1.0, "scrim": "#020617", "scrimGain": 0.5
+            })
+        };
+        let manifest = json!({
+            "id": "theme.aurora",
+            "name": "极光主题",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "themes": [{
+                "id": "aurora",
+                "name": "极光",
+                "description": "冷调极光",
+                "dark": palette("#22d3ee"),
+                "light": palette("#0284c7")
+            }]
+        });
+        plugins::parse_manifest(&manifest, std::path::Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn plugin_theme_lookup_reports_missing_disabled_and_unknown_theme() {
+        let manifest = theme_manifest();
+        let mut state = PluginState::load();
+        state.plugins = vec![PluginInfo {
+            dir: std::path::PathBuf::from("."),
+            manifest: Some(manifest),
+            error: None,
+            enabled: true,
+        }];
+        let (theme, owner) = state.enabled_theme("theme.aurora", "aurora").unwrap();
+        assert_eq!(theme.name, "极光");
+        assert_eq!(owner.id, "theme.aurora");
+        assert_eq!(state.enabled_themes().len(), 1);
+        assert!(state.theme_blocked_reason("theme.aurora", "aurora").is_none());
+
+        let err = state.enabled_theme("theme.aurora", "missing").unwrap_err();
+        assert!(err.contains("未声明主题"), "err={err}");
+        let err = state.enabled_theme("missing.theme", "aurora").unwrap_err();
+        assert!(err.contains("未安装"), "err={err}");
+
+        state.plugins[0].enabled = false;
+        let err = state.enabled_theme("theme.aurora", "aurora").unwrap_err();
+        assert!(err.contains("已禁用"), "err={err}");
+        assert!(state.enabled_themes().is_empty());
+
+        state.plugins[0].enabled = true;
+        state.plugins[0].dir = std::path::PathBuf::from("theme.aurora");
+        state.plugins[0].manifest = None;
+        state.plugins[0].error = Some("plugin.json 非法".into());
+        let err = state.enabled_theme("theme.aurora", "aurora").unwrap_err();
+        assert!(err.contains("plugin.json 非法"), "err={err}");
     }
 
     #[test]

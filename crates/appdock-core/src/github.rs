@@ -1017,12 +1017,19 @@ pub fn install_github_plugin(
                 ));
             }
             if !manifest.same_definition(expected) {
+                let label = |m: &PluginManifest| {
+                    if m.entry.is_empty() {
+                        "（无入口，主题包）".to_string()
+                    } else {
+                        m.entry.join(" ")
+                    }
+                };
                 return Err(format!(
                     "仓库中的 plugin.json 与确认预览不一致（预览 v{} / 入口 {}，实际 v{} / 入口 {}）；仓库可能已更新，请重新读取插件信息后再确认安装",
                     expected.version,
-                    expected.entry.join(" "),
+                    label(expected),
                     manifest.version,
-                    manifest.entry.join(" ")
+                    label(&manifest)
                 ));
             }
         }

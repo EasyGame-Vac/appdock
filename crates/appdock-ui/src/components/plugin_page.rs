@@ -109,6 +109,7 @@ fn error_card(
                 .child(icon(&icons::GEAR, 13.0).color(text2()))
                 .child(text("插件设置").font(T_BTN).color(foreground())),
             |s: &mut AppState, _tx: &mut Tx| {
+                s.settings_section = crate::SettingsSection::Plugins;
                 s.settings_open = true;
             },
         ));

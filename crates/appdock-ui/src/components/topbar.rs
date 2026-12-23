@@ -26,7 +26,7 @@ const ROW_GAP: f32 = 10.0;
 /// 品牌区固定宽度（仅头像），页面切换菜单据此对齐到下拉按钮左侧。
 const BRAND_W: f32 = 28.0;
 const PAGE_SELECTOR_W: f32 = 154.0;
-const ACTIONS_W: f32 = 5.0 * 34.0 + 4.0 * 4.0;
+const ACTIONS_W: f32 = 6.0 * 34.0 + 5.0 * 4.0;
 const LIBRARY_ACTIONS_W: f32 = 106.0;
 const ICON_SIZE: f32 = 18.0;
 const SEARCH_MAX_W: f32 = 420.0;
@@ -266,8 +266,8 @@ fn actions(s: &AppState) -> El {
     let plugins_btn = action_button(
         "topbar-plugins",
         &icons::PUZZLE,
-        "插件市场".into(),
-        "插件市场",
+        "插件管理".into(),
+        "插件管理",
         s.market.open,
         None,
         |s: &mut AppState, _tx: &mut Tx| {
@@ -276,7 +276,7 @@ fn actions(s: &AppState) -> El {
             s.dock.close_drawer();
             s.console.picker_open = false;
             s.console.app_menu = None;
-            s.plugin_market_open(MarketTab::Discover);
+            s.plugin_market_open(MarketTab::Installed);
         },
     );
     let unread = s.activity.unread_count();
@@ -333,6 +333,21 @@ fn actions(s: &AppState) -> El {
         None,
         |s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx),
     );
+    let debug_btn = action_button(
+        "topbar-debug",
+        &icons::CODE,
+        "Debug 面板".into(),
+        "打开 Debug 调试面板（F12）",
+        s.debug_open,
+        None,
+        |s: &mut AppState, _tx: &mut Tx| {
+            if s.debug_open {
+                s.close_debug_panel();
+            } else {
+                s.open_debug_panel();
+            }
+        },
+    );
     let settings_btn = action_button(
         "topbar-settings",
         &icons::GEAR,
@@ -356,6 +371,7 @@ fn actions(s: &AppState) -> El {
         .child(plugins_btn)
         .child(activity_btn)
         .child(big_picture_btn)
+        .child(debug_btn)
         .child(settings_btn);
     row()
         .key("topbar-actions")
