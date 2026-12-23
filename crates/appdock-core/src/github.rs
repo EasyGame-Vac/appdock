@@ -1057,6 +1057,78 @@ pub fn install_github_plugin(
     result
 }
 
+/// 从本地插件目录安装/覆盖到受管目录 `plugins_dir/<plugin.id>`：
+/// 读取并校验 `plugin.json`，复制到临时 staging，再把旧目录移动到备份后原子替换。
+pub fn install_local_plugin(
+    source_dir: &Path,
+    plugins_dir: &Path,
+    expected: Option<&PluginManifest>,
+) -> Result<PluginManifest, String> {
+    std::fs::create_dir_all(plugins_dir)
+        .map_err(|e| format!("无法创建插件目录 {}：{e}", plugins_dir.display()))?;
+    let root = source_dir.to_path_buf();
+    let manifest = load_manifest_from_dir(&root)
+        .map_err(|e| format!("读取本地插件目录 {} 失败：{e}", source_dir.display()))?;
+    if let Some(expected) = expected {
+        if manifest.id != expected.id {
+            return Err(format!(
+                "本地插件目录中的插件 id 为 {}，与预期 {} 不一致",
+                manifest.id, expected.id
+            ));
+        }
+        if !manifest.same_definition(expected) {
+            return Err(format!(
+                "本地插件目录中的 plugin.json 与扫描结果不一致（扫描 v{}，实际 v{}）；请重新扫描后再添加",
+                expected.version, manifest.version
+            ));
+        }
+    }
+    let plugin_id = manifest.id.clone();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let staging = plugins_dir.join(format!(
+        ".{}.staging-{}-{}",
+        plugin_id,
+        std::process::id(),
+        stamp
+    ));
+    if staging.exists() {
+        cleanup_dir(&staging);
+    }
+    copy_dir_recursive(&root, &staging)?;
+    let target = plugins_dir.join(&plugin_id);
+    let backup = plugins_dir.join(format!(
+        ".{}.backup-{}-{}",
+        plugin_id,
+        std::process::id(),
+        stamp
+    ));
+    let mut had_backup = false;
+    if target.exists() {
+        if backup.exists() {
+            cleanup_dir(&backup);
+        }
+        if let Err(e) = std::fs::rename(&target, &backup) {
+            cleanup_dir(&staging);
+            return Err(format!("无法备份旧插件目录 {}：{e}", target.display()));
+        }
+        had_backup = true;
+    }
+    if let Err(e) = std::fs::rename(&staging, &target) {
+        if had_backup {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        cleanup_dir(&staging);
+        return Err(format!("安装插件目录失败 {}：{e}", target.display()));
+    }
+    if had_backup {
+        cleanup_dir(&backup);
+    }
+    load_manifest_from_dir(&target)
+}
+
 /// 版本号比较（宽松的数字段比较；无法解析时按不相等处理）。
 pub fn version_newer(latest: &str, current: &str) -> bool {
     let parse = |s: &str| -> Option<Vec<u64>> {
@@ -1232,5 +1304,37 @@ mod tests {
         assert!(!version_newer("1.0.0", "1.0.0"));
         assert!(!version_newer("0.9.0", "1.0.0"));
         assert!(version_newer("v2.0", "1.9"));
+    }
+
+    #[test]
+    fn installs_local_plugin_by_copying_into_managed_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-local-install-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let source = base.join("source");
+        let plugins = base.join("plugins");
+        std::fs::create_dir_all(&source).unwrap();
+        let text = r#"{"id":"local.demo","name":"本地演示","version":"1.0.0","apiVersion":1,"entry":["node","main.js"],"widgets":[{"id":"main","title":"Main"}]}"#;
+        let value: Value = serde_json::from_str(text).unwrap();
+        let expected = crate::plugins::parse_manifest(&value, &source).unwrap();
+        std::fs::write(source.join("plugin.json"), text).unwrap();
+        std::fs::write(source.join("main.js"), "console.log('ok');").unwrap();
+
+        let installed = install_local_plugin(&source, &plugins, Some(&expected)).unwrap();
+        assert_eq!(installed.id, "local.demo");
+        assert!(plugins.join("local.demo").join("plugin.json").is_file());
+        assert!(plugins.join("local.demo").join("main.js").is_file());
+
+        let mut wrong = expected.clone();
+        wrong.version = "9.9.9".into();
+        let err = install_local_plugin(&source, &plugins, Some(&wrong)).unwrap_err();
+        assert!(err.contains("不一致"), "err={err}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

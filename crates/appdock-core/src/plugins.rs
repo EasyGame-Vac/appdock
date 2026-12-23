@@ -348,74 +348,86 @@ pub fn default_plugin_data_dir(plugin_id: &str) -> PathBuf {
     base.join("AppDock").join("plugin-data").join(plugin_id)
 }
 
-/// 用户添加的本地插件目录配置：`%APPDATA%\AppDock\plugin-local-dirs.ini`。
-pub fn local_plugin_dirs_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("AppDock").join("plugin-local-dirs.ini")
-}
-
-fn parse_local_plugin_dirs(text: &str) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() != "dir" {
-            continue;
-        }
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        let path = PathBuf::from(value);
-        if !dirs.iter().any(|existing| same_path(existing, &path)) {
-            dirs.push(path);
-        }
+/// 规范化本地插件来源目录路径。
+fn normalize_local_plugin_dir(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("无法获取当前目录：{e}"))?
+            .join(path)
+    };
+    let canonical = std::fs::canonicalize(&absolute)
+        .map_err(|e| format!("无法访问目录 {}：{e}", absolute.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("{} 不是目录", absolute.display()));
     }
-    dirs
-}
-
-fn format_local_plugin_dirs(dirs: &[PathBuf]) -> String {
-    let mut out = String::from("version=1\n");
-    for dir in dirs {
-        let text = dir.to_string_lossy();
-        if !text.trim().is_empty() {
-            out.push_str(&format!("dir={text}\n"));
-        }
+    let raw = canonical.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return Ok(PathBuf::from(format!(r"\\{rest}")));
     }
-    out
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(canonical)
 }
 
-pub fn load_local_plugin_dirs() -> Vec<PathBuf> {
-    let path = local_plugin_dirs_path();
-    match std::fs::read_to_string(&path) {
-        Ok(text) => parse_local_plugin_dirs(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            eprintln!(
-                "AppDock: 无法读取本地插件目录配置 {}：{e}",
-                path.display()
-            );
-            Vec::new()
-        }
+fn path_within(path: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let path = path.to_string_lossy().to_lowercase();
+        let root = root
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        path == root
+            || path.starts_with(&format!("{root}\\"))
+            || path.starts_with(&format!("{root}/"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(root)
     }
 }
 
-pub fn save_local_plugin_dirs(dirs: &[PathBuf]) -> Result<(), String> {
-    let path = local_plugin_dirs_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("无法创建配置目录 {}：{e}", parent.display()))?;
+/// 扫描用户输入的本地插件来源目录：支持直接含 plugin.json 的插件目录、
+/// 含 appdock-plugins.json 的多插件集合仓库目录，或其直接上级目录。
+/// 每个候选目录都会校验清单；返回目录根与候选条目（含加载失败条目）。
+pub fn scan_local_plugin_dir(
+    path: &Path,
+) -> Result<(PathBuf, Vec<PluginCatalogEntry>), String> {
+    let root = normalize_local_plugin_dir(path)?;
+    if let Ok(default_dir) = normalize_local_plugin_dir(&default_plugins_dir())
+        && path_within(&root, &default_dir)
+    {
+        return Err(format!(
+            "目录 {} 位于 AppDock 受管插件目录内，不能作为本地插件来源",
+            root.display()
+        ));
     }
-    std::fs::write(&path, format_local_plugin_dirs(dirs))
-        .map_err(|e| format!("无法写入 {}：{e}", path.display()))
+    let candidates = local_plugin_candidate_dirs(&root)?;
+    if candidates.is_empty() {
+        return Err(format!(
+            "目录 {} 中没有找到可添加的插件：需要含 plugin.json 的插件目录、含 appdock-plugins.json 的多插件仓库根目录，或其直接上级目录",
+            root.display()
+        ));
+    }
+    let mut entries = Vec::with_capacity(candidates.len());
+    for dir in candidates {
+        match load_manifest_from_dir(&dir) {
+            Ok(manifest) => entries.push(PluginCatalogEntry {
+                dir,
+                manifest: Some(manifest),
+                error: None,
+            }),
+            Err(error) => entries.push(PluginCatalogEntry {
+                dir,
+                manifest: None,
+                error: Some(error),
+            }),
+        }
+    }
+    Ok((root, entries))
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -455,13 +467,9 @@ fn push_search_root(
     }
 }
 
-/// 插件搜索根目录顺序：用户添加的本地目录 → 环境变量 `APPDOCK_PLUGIN_DIRS` → 默认插件目录。
-/// 本地开发目录优先于默认插件目录中的同 ID 已安装插件。
+/// 插件搜索根目录顺序：环境变量 `APPDOCK_PLUGIN_DIRS` → 默认插件目录。
 fn plugin_search_roots() -> Vec<PluginSearchRoot> {
     let mut roots = Vec::new();
-    for path in load_local_plugin_dirs() {
-        push_search_root(&mut roots, path, true, false);
-    }
     if let Some(raw) = std::env::var_os("APPDOCK_PLUGIN_DIRS") {
         for path in std::env::split_paths(&raw) {
             push_search_root(&mut roots, path, true, false);
@@ -3199,18 +3207,6 @@ mod tests {
         changed["themes"][0]["dark"]["accent"] = json!("#000000");
         let c = parse_manifest(&changed, Path::new("a")).unwrap();
         assert!(!a.same_definition(&c));
-    }
-
-    #[test]
-    fn local_plugin_dirs_config_roundtrip_and_dedupe() {
-        let dirs = vec![
-            PathBuf::from(r"D:\Plugins\one"),
-            PathBuf::from(r"D:\Plugins\two"),
-        ];
-        let text = format_local_plugin_dirs(&dirs);
-        assert_eq!(parse_local_plugin_dirs(&text), dirs);
-        let messy = "# comment\nversion=1\ndir=\nunknown=1\ndir=D:\\Plugins\\one\n  dir = D:\\Plugins\\two \ndir=D:\\Plugins\\one\n";
-        assert_eq!(parse_local_plugin_dirs(messy), dirs);
     }
 
     #[test]

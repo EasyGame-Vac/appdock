@@ -479,8 +479,7 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
         .iter()
         .filter(|p| p.manifest.is_some() && p.enabled)
         .count();
-    let local_dirs = s.plugins.local_dirs.len();
-    let summary = format!("已启用 {enabled} / {total} 个插件 · 本地目录 {local_dirs} 个");
+    let summary = format!("已启用 {enabled} / {total} 个插件");
     let open_btn = small_chip_button("settings-plugins-open-center", "打开插件管理", true, false)
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.plugin_market_open(MarketTab::Installed));
     let dir_btn = small_chip_button("settings-plugins-open", "打开插件目录", false, false)
@@ -528,7 +527,7 @@ fn plugins_section(s: &AppState, accent: Color) -> El {
                         .child(dir_btn),
                 )
                 .child(
-                    text("安装、启停、更新、卸载，以及添加本地开发目录都在「插件中心」统一管理。")
+                    text("添加本地 / GitHub 插件、查看详情、启停、更新与卸载都在「插件中心」统一管理。")
                         .font(T_MICRO)
                         .color(muted())
                         .wrap(),

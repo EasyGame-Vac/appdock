@@ -10,13 +10,16 @@ use appdock_core::github::{
     self, DiscoveredPlugin, GitHubPluginSearch, GitHubRepoSummary, GitHubSource, IndexEntry,
     RepoDiscovery,
 };
-use appdock_core::plugins::{PLUGIN_API_VERSION, PluginCatalogEntry, PluginManifest};
+use appdock_core::plugins::{PLUGIN_API_VERSION, PluginManifest};
 use rune::{TextEdit, Waker};
 use serde_json::Value;
 
 use crate::plugins::PluginState;
 
+// 旧「发现插件 / GitHub 探索」状态保留给无头诊断场景；当前添加插件界面统一使用来源字符串扫描。
+#[allow(dead_code)]
 const INDEX_CACHE_TTL_SECS: f64 = 6.0 * 3600.0;
+#[allow(dead_code)]
 const EXPLORE_CACHE_TTL_SECS: f64 = 30.0 * 60.0;
 pub const EXPLORE_PAGE_SIZE: u32 = 20;
 
@@ -41,13 +44,6 @@ pub struct InstallPreview {
     pub update_of: Option<String>,
 }
 
-/// 从本地目录添加插件前的确认预览：根目录与其中发现的插件清单。
-#[derive(Clone, Debug)]
-pub struct LocalPluginPreview {
-    pub root: PathBuf,
-    pub entries: Vec<PluginCatalogEntry>,
-}
-
 /// 多插件仓库发现结果视图（根目录 `appdock-plugins.json` 或根 `plugin.json`）。
 #[derive(Clone, Debug)]
 pub struct RepoDiscoveryView {
@@ -66,6 +62,39 @@ pub enum RepoPluginsState {
     Error(String),
 }
 
+/// 已添加待安装条目的来源目标。
+#[derive(Clone, Debug)]
+pub enum PendingInstallTarget {
+    Local { source_dir: PathBuf },
+    GitHub { source: GitHubSource },
+}
+
+/// 待添加插件条目的来源。
+#[derive(Clone, Debug)]
+pub enum PendingPluginOrigin {
+    Local { dir: PathBuf },
+    GitHub { source: GitHubSource },
+}
+
+/// 待添加插件列表中的一项。
+#[derive(Clone, Debug)]
+pub struct PendingPluginEntry {
+    pub origin: PendingPluginOrigin,
+    pub manifest: Option<PluginManifest>,
+    pub error: Option<String>,
+}
+
+/// 用户输入的一个待添加来源（本地目录或 GitHub 地址）及其扫描出的插件。
+#[derive(Clone, Debug)]
+pub struct AddPluginSource {
+    pub id: u64,
+    pub input: String,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub errors: Vec<String>,
+    pub entries: Vec<PendingPluginEntry>,
+}
+
 pub enum MarketEffect {
     /// 插件安装失败（error 为完整原始错误）。
     InstallFailed { error: String },
@@ -79,6 +108,13 @@ pub enum MarketEffect {
         source: GitHubSource,
         manifest: PluginManifest,
     },
+    /// 待添加列表中的插件安装成功（本地来源或 GitHub 来源）。
+    PendingInstalled {
+        target: PendingInstallTarget,
+        manifest: PluginManifest,
+    },
+    /// 待添加列表中的插件安装失败。
+    PendingInstallFailed { error: String },
 }
 
 enum MarketMsg {
@@ -110,10 +146,38 @@ enum MarketMsg {
         full_name: String,
         result: Result<RepoDiscovery, String>,
     },
+    AddSourceScanned {
+        source_id: u64,
+        result: Result<RepoDiscovery, String>,
+    },
+    PendingInstalled {
+        target: PendingInstallTarget,
+        result: Result<PluginManifest, String>,
+    },
 }
 
 fn now_secs() -> f64 {
     crate::activity::now_secs()
+}
+
+fn looks_like_local_path(input: &str) -> bool {
+    let trimmed = input.trim();
+    trimmed.starts_with("file://")
+        || trimmed.starts_with('.')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.starts_with("~/")
+        || trimmed.contains(":\\")
+        || trimmed.contains(":/")
+}
+
+fn local_source_path(input: &str) -> PathBuf {
+    let trimmed = input.trim().trim_matches('"');
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        return PathBuf::from(rest);
+    }
+    PathBuf::from(trimmed)
 }
 
 fn index_cache_path() -> PathBuf {
@@ -176,6 +240,7 @@ fn save_index_cache(raw: &str) -> Result<(), String> {
     )
 }
 
+#[allow(dead_code)]
 fn load_explore_cache() -> Result<Option<(GitHubPluginSearch, f64)>, String> {
     let Some(text) = read_optional_cache(&explore_cache_path())? else {
         return Ok(None);
@@ -234,7 +299,11 @@ pub struct PluginMarketState {
     pub explore_expanded: HashMap<String, RepoPluginsState>,
     pub repo_discovery: Option<RepoDiscoveryView>,
     pub repo_input: TextEdit,
-    pub local_preview: Option<LocalPluginPreview>,
+    /// 添加插件的来源输入框。
+    pub add_input: TextEdit,
+    pub add_input_error: Option<String>,
+    /// 所有用户输入并扫描过的来源（仅当前弹窗会话内保留，不落盘）。
+    pub add_sources: Vec<AddPluginSource>,
     pub preview: Option<InstallPreview>,
     pub preview_loading: bool,
     pub preview_error: Option<String>,
@@ -243,6 +312,7 @@ pub struct PluginMarketState {
     pub install_error: Option<String>,
     pub update_checking: Option<String>,
     pub confirm_uninstall: Option<String>,
+    add_source_next_id: u64,
     tx: Sender<MarketMsg>,
     rx: Receiver<MarketMsg>,
     waker: Option<Waker>,
@@ -280,7 +350,9 @@ impl PluginMarketState {
             explore_expanded: HashMap::new(),
             repo_discovery: None,
             repo_input: TextEdit::default(),
-            local_preview: None,
+            add_input: TextEdit::default(),
+            add_input_error: None,
+            add_sources: Vec::new(),
             preview: None,
             preview_loading: false,
             preview_error: None,
@@ -289,10 +361,143 @@ impl PluginMarketState {
             install_error: None,
             update_checking: None,
             confirm_uninstall: None,
+            add_source_next_id: 0,
             tx,
             rx,
             waker: None,
         }
+    }
+
+    /// 扫描输入框中的本地目录 / GitHub 地址，并把发现的插件加入待添加列表。
+    pub fn submit_add_source(&mut self) {
+        let raw = self.add_input.text.trim().to_string();
+        let cleaned = raw.trim_matches('"').trim().to_string();
+        if cleaned.is_empty() {
+            self.add_input_error = Some("请输入本地目录或 GitHub 地址".into());
+            return;
+        }
+        if self
+            .add_sources
+            .iter()
+            .any(|source| source.input.eq_ignore_ascii_case(&cleaned))
+        {
+            self.add_input_error = Some("该来源已在待添加列表中".into());
+            return;
+        }
+        self.add_input_error = None;
+        let local_path = local_source_path(&cleaned);
+        let treat_local = cleaned.starts_with("file://")
+            || local_path.exists()
+            || looks_like_local_path(&cleaned);
+        if treat_local {
+            match appdock_core::plugins::scan_local_plugin_dir(&local_path) {
+                Ok((_root, entries)) => {
+                    let entries = entries
+                        .into_iter()
+                        .map(|entry| PendingPluginEntry {
+                            origin: PendingPluginOrigin::Local { dir: entry.dir },
+                            manifest: entry.manifest,
+                            error: entry.error,
+                        })
+                        .collect();
+                    self.add_source_next_id = self.add_source_next_id.saturating_add(1);
+                    self.add_sources.push(AddPluginSource {
+                        id: self.add_source_next_id,
+                        input: cleaned,
+                        loading: false,
+                        error: None,
+                        errors: Vec::new(),
+                        entries,
+                    });
+                    self.add_input = TextEdit::default();
+                }
+                Err(e) => {
+                    self.add_input_error = Some(format!("无法扫描本地目录：{e}"));
+                }
+            }
+            return;
+        }
+        match GitHubSource::parse(&cleaned) {
+            Ok(source) => {
+                self.add_source_next_id = self.add_source_next_id.saturating_add(1);
+                let source_id = self.add_source_next_id;
+                self.add_sources.push(AddPluginSource {
+                    id: source_id,
+                    input: cleaned,
+                    loading: true,
+                    error: None,
+                    errors: Vec::new(),
+                    entries: Vec::new(),
+                });
+                self.add_input = TextEdit::default();
+                let tx = self.tx.clone();
+                let wake = self.waker.clone();
+                thread::spawn(move || {
+                    let result = github::discover_repo_plugins(&source);
+                    let _ = tx.send(MarketMsg::AddSourceScanned { source_id, result });
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                });
+            }
+            Err(e) => {
+                self.add_input_error =
+                    Some(format!("无法识别为本地目录或 GitHub 地址：{e}"));
+            }
+        }
+    }
+
+    /// 填入一个来源字符串并立即扫描（用于「选择本地目录」与官方仓库快捷入口）。
+    pub fn queue_add_source(&mut self, input: &str) {
+        self.add_input = TextEdit::default();
+        self.add_input.replace_text(input);
+        self.submit_add_source();
+    }
+
+    pub fn remove_add_source(&mut self, source_id: u64) {
+        self.add_sources.retain(|source| source.id != source_id);
+        self.install_error = None;
+    }
+
+    /// 安装待添加列表中的一个插件（本地来源复制到受管目录，GitHub 来源下载安装）。
+    pub fn install_pending(&mut self, entry: PendingPluginEntry) {
+        if self.installing {
+            return;
+        }
+        let Some(manifest) = entry.manifest else {
+            return;
+        };
+        let target = match entry.origin {
+            PendingPluginOrigin::Local { dir } => PendingInstallTarget::Local { source_dir: dir },
+            PendingPluginOrigin::GitHub { source } => PendingInstallTarget::GitHub { source },
+        };
+        self.installing = true;
+        self.install_error = None;
+        let target_for_thread = target.clone();
+        let expected = manifest.clone();
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = match &target_for_thread {
+                PendingInstallTarget::Local { source_dir } => github::install_local_plugin(
+                    source_dir,
+                    &PluginState::plugins_dir(),
+                    Some(&expected),
+                ),
+                PendingInstallTarget::GitHub { source } => github::install_github_plugin(
+                    source,
+                    &PluginState::plugins_dir(),
+                    Some(&expected),
+                ),
+            };
+            let _ = tx.send(MarketMsg::PendingInstalled {
+                target: target_for_thread,
+                result,
+            });
+            if let Some(wake) = &wake {
+                wake();
+            }
+        });
     }
 
     pub fn set_waker(&mut self, waker: Waker) {
@@ -334,7 +539,9 @@ impl PluginMarketState {
     pub fn open_dialog(&mut self, tab: MarketTab) {
         self.open = true;
         self.detail_dir = None;
-        self.local_preview = None;
+        self.add_input = TextEdit::default();
+        self.add_input_error = None;
+        self.add_sources.clear();
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -348,7 +555,6 @@ impl PluginMarketState {
         self.tab = MarketTab::Installed;
         self.detail_dir = Some(dir);
         self.confirm_uninstall = None;
-        self.local_preview = None;
     }
 
     pub fn close_detail(&mut self) {
@@ -356,36 +562,29 @@ impl PluginMarketState {
         self.confirm_uninstall = None;
     }
 
-    pub fn open_add(&mut self, tab: MarketTab) {
+    pub fn open_add(&mut self, _tab: MarketTab) {
         self.detail_dir = None;
         self.confirm_uninstall = None;
-        self.switch_tab(if tab == MarketTab::Installed {
-            MarketTab::Local
-        } else {
-            tab
-        });
+        self.add_input_error = None;
+        self.tab = MarketTab::Local;
     }
 
     pub fn switch_tab(&mut self, tab: MarketTab) {
-        if tab != MarketTab::Local {
-            self.local_preview = None;
-        }
         self.detail_dir = None;
         self.confirm_uninstall = None;
-        self.tab = tab;
-        match tab {
-            MarketTab::Installed => {}
-            MarketTab::Local => {}
-            MarketTab::Discover => self.ensure_index_loaded(),
-            MarketTab::Explore => self.ensure_explore_loaded(),
-            MarketTab::GitHub => {}
-        }
+        self.tab = if tab == MarketTab::Installed {
+            MarketTab::Installed
+        } else {
+            MarketTab::Local
+        };
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.detail_dir = None;
-        self.local_preview = None;
+        self.add_input = TextEdit::default();
+        self.add_input_error = None;
+        self.add_sources.clear();
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -394,6 +593,7 @@ impl PluginMarketState {
         self.confirm_uninstall = None;
     }
 
+    #[allow(dead_code)]
     fn ensure_index_loaded(&mut self) {
         if self.index_loading || self.index_loaded {
             return;
@@ -436,6 +636,7 @@ impl PluginMarketState {
         });
     }
 
+    #[allow(dead_code)]
     fn ensure_explore_loaded(&mut self) {
         if self.explore_loaded || self.explore_loading {
             return;
@@ -880,6 +1081,53 @@ impl PluginMarketState {
                     };
                     self.explore_expanded.insert(full_name, state);
                 }
+                Ok(MarketMsg::AddSourceScanned { source_id, result }) => {
+                    changed = true;
+                    let Some(source) = self
+                        .add_sources
+                        .iter_mut()
+                        .find(|source| source.id == source_id)
+                    else {
+                        continue;
+                    };
+                    source.loading = false;
+                    match result {
+                        Ok(discovery) => {
+                            source.error = None;
+                            source.errors = discovery.errors;
+                            source.entries = discovery
+                                .plugins
+                                .into_iter()
+                                .map(|plugin| PendingPluginEntry {
+                                    origin: PendingPluginOrigin::GitHub {
+                                        source: plugin.source,
+                                    },
+                                    manifest: Some(plugin.manifest),
+                                    error: None,
+                                })
+                                .collect();
+                        }
+                        Err(e) => {
+                            source.error = Some(e);
+                            source.errors.clear();
+                            source.entries.clear();
+                        }
+                    }
+                }
+                Ok(MarketMsg::PendingInstalled { target, result }) => {
+                    changed = true;
+                    self.installing = false;
+                    match result {
+                        Ok(manifest) => {
+                            self.install_error = None;
+                            effects.push(MarketEffect::PendingInstalled { target, manifest });
+                        }
+                        Err(e) => {
+                            self.install_error = Some(e.clone());
+                            effects.push(MarketEffect::PendingInstallFailed { error: e });
+                        }
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
@@ -987,11 +1235,11 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_installed_tab_and_keeps_it_selectable() {
+    fn defaults_to_installed_tab_and_opens_add_flow() {
         let mut state = PluginMarketState::new();
         assert_eq!(state.tab, MarketTab::Installed);
-        state.switch_tab(MarketTab::GitHub);
-        assert_eq!(state.tab, MarketTab::GitHub);
+        state.open_add(MarketTab::Discover);
+        assert_eq!(state.tab, MarketTab::Local);
         state.switch_tab(MarketTab::Installed);
         assert_eq!(state.tab, MarketTab::Installed);
     }
@@ -1011,5 +1259,48 @@ mod tests {
         assert_eq!(state.tab, MarketTab::Installed);
         state.open_add(MarketTab::Installed);
         assert_eq!(state.tab, MarketTab::Local);
+    }
+
+    #[test]
+    fn scans_local_source_into_pending_list_and_removes_it() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-pending-source-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let plugin = base.join("plugins").join("demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"id":"pending.demo","name":"待添加演示","version":"1.0.0","apiVersion":1,"entry":["node","main.js"],"widgets":[{"id":"main","title":"Main"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("appdock-plugins.json"),
+            r#"{"schemaVersion":1,"plugins":[{"path":"plugins/demo"}]}"#,
+        )
+        .unwrap();
+
+        let mut state = PluginMarketState::new();
+        state.queue_add_source(&base.display().to_string());
+        assert_eq!(state.add_sources.len(), 1);
+        let source = &state.add_sources[0];
+        assert_eq!(source.entries.len(), 1);
+        assert_eq!(
+            source.entries[0].manifest.as_ref().map(|m| m.id.as_str()),
+            Some("pending.demo")
+        );
+        assert!(matches!(
+            source.entries[0].origin,
+            PendingPluginOrigin::Local { .. }
+        ));
+        let source_id = source.id;
+        state.remove_add_source(source_id);
+        assert!(state.add_sources.is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

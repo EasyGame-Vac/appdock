@@ -1,7 +1,7 @@
 //! 插件宿主状态：发现插件、启停配置、后台 render / action 调用与组件渲染缓存。
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -281,9 +281,9 @@ fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String)>) {
 pub struct PluginState {
     pub plugins: Vec<PluginInfo>,
     pub sources: HashMap<String, PluginSourceInfo>,
-    /// 用户通过插件界面添加的本地插件目录（持久化在 plugin-local-dirs.ini）。
-    pub local_dirs: Vec<PathBuf>,
     disabled: HashSet<String>,
+    /// 通过本地来源安装的插件 ID（与 GitHub 来源记录区分，避免来源补全后误判为可检查更新）。
+    local_installed: HashSet<String>,
     /// 预安装列表是否已在本进程启动过，避免重复触发后台安装。
     preinstall_started: bool,
     /// 正在后台预安装的插件 ID（用于默认桌面组件显示准备中而非缺失错误）。
@@ -329,6 +329,47 @@ fn disabled_config_path() -> PathBuf {
 
 fn sources_config_path() -> PathBuf {
     crate::config_dir().join("plugin-sources.json")
+}
+
+fn local_installed_config_path() -> PathBuf {
+    crate::config_dir().join("plugin-local-installed.json")
+}
+
+fn load_local_installed() -> HashSet<String> {
+    let path = local_installed_config_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashSet::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return HashSet::new();
+    };
+    value
+        .get("plugins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_local_installed(ids: &HashSet<String>) -> Result<(), String> {
+    let dir = crate::config_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
+    let mut sorted: Vec<&String> = ids.iter().collect();
+    sorted.sort();
+    let text = serde_json::to_string_pretty(&json!({
+        "schemaVersion": 1,
+        "plugins": sorted,
+    }))
+    .map_err(|e| format!("序列化本地安装记录失败：{e}"))?;
+    std::fs::write(local_installed_config_path(), text)
+        .map_err(|e| format!("无法写入本地安装记录：{e}"))
 }
 
 fn load_sources() -> HashMap<String, PluginSourceInfo> {
@@ -469,8 +510,8 @@ impl PluginState {
         let mut state = Self {
             plugins: Vec::new(),
             sources: load_sources(),
-            local_dirs: Vec::new(),
             disabled,
+            local_installed: load_local_installed(),
             preinstall_started: false,
             preinstall_pending: HashSet::new(),
             renders: HashMap::new(),
@@ -494,7 +535,6 @@ impl PluginState {
     }
 
     fn discover(&mut self) {
-        self.local_dirs = plugins::load_local_plugin_dirs();
         let entries = plugins::discover_plugins();
         self.plugins = entries
             .into_iter()
@@ -799,15 +839,12 @@ impl PluginState {
         let defs = plugins::preinstall_plugins()?;
         let mut changed = false;
         for def in defs {
-            if self.sources.contains_key(&def.id) {
+            if self.sources.contains_key(&def.id) || self.local_installed.contains(&def.id) {
                 continue;
             }
             let Some(info) = self.plugins.iter().find(|p| p.id() == Some(def.id.as_str())) else {
                 continue;
             };
-            if self.local_dir_root_for(&info.dir).is_some() {
-                continue;
-            }
             let Some(manifest) = &info.manifest else {
                 continue;
             };
@@ -835,15 +872,12 @@ impl PluginState {
     ) -> Result<bool, String> {
         let mut changed = false;
         for entry in entries {
-            if self.sources.contains_key(&entry.id) {
+            if self.sources.contains_key(&entry.id) || self.local_installed.contains(&entry.id) {
                 continue;
             }
             let Some(info) = self.plugins.iter().find(|p| p.id() == Some(entry.id.as_str())) else {
                 continue;
             };
-            if self.local_dir_root_for(&info.dir).is_some() {
-                continue;
-            }
             let Some(manifest) = &info.manifest else {
                 continue;
             };
@@ -864,12 +898,27 @@ impl PluginState {
         Ok(changed)
     }
 
+    /// 记录插件从本地来源安装：清除 GitHub 来源并记录本地安装标记。
+    pub fn mark_local_installed(&mut self, plugin_id: &str) -> Result<(), String> {
+        let source_changed = self.sources.remove(plugin_id).is_some();
+        if source_changed {
+            self.save_sources()?;
+        }
+        if self.local_installed.insert(plugin_id.to_string()) {
+            save_local_installed(&self.local_installed)?;
+        }
+        Ok(())
+    }
+
     pub fn record_source(
         &mut self,
         plugin_id: &str,
         source: &GitHubSource,
         manifest: &PluginManifest,
     ) -> Result<(), String> {
+        if self.local_installed.remove(plugin_id) {
+            save_local_installed(&self.local_installed)?;
+        }
         self.sources.insert(
             plugin_id.to_string(),
             PluginSourceInfo {
@@ -893,83 +942,6 @@ impl PluginState {
         })
     }
 
-    /* ---------------- 本地插件目录 ---------------- */
-
-    fn same_local_dir(a: &Path, b: &Path) -> bool {
-        #[cfg(windows)]
-        {
-            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
-        }
-        #[cfg(not(windows))]
-        {
-            a == b
-        }
-    }
-
-    /// 是否已登记该本地插件目录。
-    pub fn has_local_dir(&self, dir: &Path) -> bool {
-        self.local_dirs
-            .iter()
-            .any(|existing| Self::same_local_dir(existing, dir))
-    }
-
-    fn path_within_dir(path: &Path, root: &Path) -> bool {
-        #[cfg(windows)]
-        {
-            let path = path.to_string_lossy().to_lowercase();
-            let root = root
-                .to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_lowercase();
-            path == root
-                || path.starts_with(&format!("{root}\\"))
-                || path.starts_with(&format!("{root}/"))
-        }
-        #[cfg(not(windows))]
-        {
-            path == root || path.starts_with(root)
-        }
-    }
-
-    /// 插件所在目录若位于已登记的本地目录内（含集合仓库的 plugins/<name> 子目录），
-    /// 返回最具体的本地根目录。
-    pub fn local_dir_root_for(&self, plugin_dir: &Path) -> Option<&PathBuf> {
-        self.local_dirs
-            .iter()
-            .filter(|root| Self::path_within_dir(plugin_dir, root))
-            .max_by_key(|root| root.as_os_str().len())
-    }
-
-    /// 持久化添加本地插件目录并重新发现插件；源目录不会被复制或修改。
-    pub fn add_local_dir(&mut self, dir: PathBuf) -> Result<(), String> {
-        if self.has_local_dir(&dir) {
-            return Err(format!("该本地目录已添加：{}", dir.display()));
-        }
-        let mut dirs = self.local_dirs.clone();
-        dirs.push(dir);
-        plugins::save_local_plugin_dirs(&dirs)?;
-        self.local_dirs = dirs;
-        self.reload();
-        Ok(())
-    }
-
-    /// 移除本地插件目录登记（不删除磁盘上的源目录），并重新发现插件。
-    pub fn remove_local_dir(&mut self, dir: &Path) -> Result<(), String> {
-        let dirs: Vec<PathBuf> = self
-            .local_dirs
-            .iter()
-            .filter(|existing| !Self::same_local_dir(existing, dir))
-            .cloned()
-            .collect();
-        if dirs.len() == self.local_dirs.len() {
-            return Err(format!("找不到本地插件目录：{}", dir.display()));
-        }
-        plugins::save_local_plugin_dirs(&dirs)?;
-        self.local_dirs = dirs;
-        self.reload();
-        Ok(())
-    }
-
     pub fn uninstall(&mut self, plugin_id: &str) -> Result<(), String> {
         let Some(info) = self
             .plugins
@@ -990,6 +962,9 @@ impl PluginState {
         self.disabled.remove(plugin_id);
         if self.sources.remove(plugin_id).is_some() {
             let _ = self.save_sources();
+        }
+        if self.local_installed.remove(plugin_id) {
+            let _ = save_local_installed(&self.local_installed);
         }
         let _ = self.save_disabled();
         self.cancel_plugin_tasks(plugin_id);

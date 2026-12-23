@@ -37,7 +37,7 @@ use console::{
 };
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
-use plugin_market::{LocalPluginPreview, MarketEffect, MarketTab, PluginMarketState};
+use plugin_market::{MarketEffect, MarketTab, PendingInstallTarget, PluginMarketState};
 use plugins::PluginState;
 use rune::{Pixels, TextEdit, Tx, Waker};
 use serde_json::{Value, json};
@@ -598,97 +598,11 @@ fn hydrate_scan_cache(dock: &mut Dock) {
     }
 }
 
-/// 规范化本地插件目录路径：转绝对路径与规范路径，并去掉 Windows canonicalize 的 `\\?\` 前缀。
-fn normalize_local_plugin_dir(path: &Path) -> Result<PathBuf, String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| format!("无法获取当前目录：{e}"))?
-            .join(path)
-    };
-    let canonical = std::fs::canonicalize(&absolute)
-        .map_err(|e| format!("无法访问目录 {}：{e}", absolute.display()))?;
-    if !canonical.is_dir() {
-        return Err(format!("{} 不是目录", absolute.display()));
-    }
-    let raw = canonical.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        return Ok(PathBuf::from(format!(r"\\{rest}")));
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        return Ok(PathBuf::from(rest));
-    }
-    Ok(canonical)
-}
-
-fn path_within(path: &Path, root: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let path = path.to_string_lossy().to_lowercase();
-        let root = root
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_lowercase();
-        path == root
-            || path.starts_with(&format!("{root}\\"))
-            || path.starts_with(&format!("{root}/"))
-    }
-    #[cfg(not(windows))]
-    {
-        path.starts_with(root)
-    }
-}
-
-/// 扫描用户选择的本地目录：支持直接包含 plugin.json 的插件目录，或其直接上级目录。
-/// 每个候选插件的清单校验错误都会保留在预览条目中，不静默忽略。
+#[cfg(test)]
 fn scan_local_plugin_dir(
     path: &Path,
 ) -> Result<(PathBuf, Vec<appdock_core::plugins::PluginCatalogEntry>), String> {
-    let root = normalize_local_plugin_dir(path)?;
-    if let Ok(default_dir) = normalize_local_plugin_dir(&appdock_core::plugins::default_plugins_dir())
-        && path_within(&root, &default_dir)
-    {
-        return Err(format!(
-            "目录 {} 位于 AppDock 插件目录内，无需重复添加本地目录",
-            root.display()
-        ));
-    }
-    let candidates = appdock_core::plugins::local_plugin_candidate_dirs(&root)?;
-    if candidates.is_empty() {
-        return Err(format!(
-            "目录 {} 下没有找到插件；请选择含 plugin.json 的插件目录、含 appdock-plugins.json 的多插件仓库根目录，或其直接上级目录",
-            root.display()
-        ));
-    }
-    let mut entries = Vec::with_capacity(candidates.len());
-    let mut valid = 0usize;
-    for dir in candidates {
-        match appdock_core::plugins::load_manifest_from_dir(&dir) {
-            Ok(manifest) => {
-                valid += 1;
-                entries.push(appdock_core::plugins::PluginCatalogEntry {
-                    dir,
-                    manifest: Some(manifest),
-                    error: None,
-                });
-            }
-            Err(error) => entries.push(appdock_core::plugins::PluginCatalogEntry {
-                dir,
-                manifest: None,
-                error: Some(error),
-            }),
-        }
-    }
-    if valid == 0 {
-        let reason = entries
-            .iter()
-            .filter_map(|entry| entry.error.as_deref())
-            .next()
-            .unwrap_or("没有可用插件");
-        return Err(format!("所选目录中没有可用插件：{reason}"));
-    }
-    Ok((root, entries))
+    appdock_core::plugins::scan_local_plugin_dir(path)
 }
 
 /// 整个客户端的状态：核心领域状态 + 仅属于 UI 的输入框、设置与图标缓存。
@@ -3964,8 +3878,8 @@ impl AppState {
         }
     }
 
-    /// 弹出目录选择器，选择本地插件目录（直接含 plugin.json，或其直接上级目录）。
-    pub fn plugin_pick_local_dir(&mut self, tx: &mut Tx) {
+    /// 弹出目录选择器，选中后把目录字符串填入添加插件来源框并立即扫描。
+    pub fn plugin_pick_add_source_dir(&mut self, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
             title: "选择本地插件目录".into(),
             ..rune::FileDialogOptions::new()
@@ -3973,7 +3887,7 @@ impl AppState {
         tx.open_folder(
             options,
             |s: &mut AppState, result, _tx| match result {
-                Ok(Some(path)) => s.plugin_local_dir_selected(path),
+                Ok(Some(path)) => s.market.queue_add_source(&path.display().to_string()),
                 Ok(None) => {}
                 Err(e) => s.dock.push_toast(
                     ToastKind::Warn,
@@ -3982,99 +3896,6 @@ impl AppState {
                 ),
             },
         );
-    }
-
-    /// 校验所选本地目录并展示确认预览；确认前不会写配置或加载插件。
-    pub fn plugin_local_dir_selected(&mut self, path: PathBuf) {
-        match scan_local_plugin_dir(&path) {
-            Ok((root, entries)) => {
-                if self.plugins.has_local_dir(&root) {
-                    let message = format!("目录已在本地目录列表中：{}", root.display());
-                    if !self.dock.toasts.iter().any(|toast| toast.text == message) {
-                        self.dock
-                            .push_toast(ToastKind::Info, ToastIcon::Folder, message);
-                    }
-                    return;
-                }
-                self.market.local_preview = Some(LocalPluginPreview { root, entries });
-            }
-            Err(e) => self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Folder,
-                format!("无法添加本地插件目录：{e}"),
-            ),
-        }
-    }
-
-    /// 确认添加预览中的本地插件目录：持久化登记并立即重新加载插件。
-    pub fn plugin_confirm_local_dir(&mut self) {
-        let Some(preview) = self.market.local_preview.clone() else {
-            return;
-        };
-        match self.plugins.add_local_dir(preview.root.clone()) {
-            Ok(()) => {
-                self.market.local_preview = None;
-                self.market.switch_tab(MarketTab::Installed);
-                self.select_first_plugin_if_none();
-                if self.clamp_console_plugin_sizes() {
-                    self.persist_console();
-                }
-                let names: Vec<String> = preview
-                    .entries
-                    .iter()
-                    .filter_map(|entry| {
-                        entry
-                            .manifest
-                            .as_ref()
-                            .map(|m| format!("{} v{}", m.name, m.version))
-                    })
-                    .collect();
-                self.dock.push_toast(
-                    ToastKind::Info,
-                    ToastIcon::Folder,
-                    format!(
-                        "已添加本地插件目录 {}（{}）",
-                        preview.root.display(),
-                        names.join("、")
-                    ),
-                );
-            }
-            Err(e) => self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Folder,
-                format!("添加本地插件目录失败：{e}"),
-            ),
-        }
-    }
-
-    pub fn plugin_cancel_local_dir(&mut self) {
-        self.market.local_preview = None;
-    }
-
-    /// 移除本地插件目录引用并重新加载插件；不会删除磁盘上的源目录。
-    pub fn plugin_remove_local_dir(&mut self, dir: &Path) {
-        match self.plugins.remove_local_dir(dir) {
-            Ok(()) => {
-                if self.clamp_console_plugin_sizes() {
-                    self.persist_console();
-                }
-                self.market.close_detail();
-                self.select_first_plugin_if_none();
-                self.dock.push_toast(
-                    ToastKind::Info,
-                    ToastIcon::Folder,
-                    format!(
-                        "已移除本地插件目录引用 {}（未删除源文件）",
-                        dir.display()
-                    ),
-                );
-            }
-            Err(e) => self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Folder,
-                format!("移除本地插件目录失败：{e}"),
-            ),
-        }
     }
 
     /// 无头场景 / 诊断用：同步渲染控制台里的插件组件与当前插件页面。
@@ -4167,6 +3988,58 @@ impl AppState {
                             format!("当前版本 v{version}。"),
                         )
                         .key(format!("plugin-update-check-{plugin_id}")),
+                    );
+                }
+                MarketEffect::PendingInstalled { target, manifest } => {
+                    let id = manifest.id.clone();
+                    self.plugins.reload();
+                    if self.clamp_console_plugin_sizes() {
+                        self.persist_console();
+                    }
+                    match target {
+                        PendingInstallTarget::GitHub { source } => {
+                            if let Err(e) = self.plugins.record_source(&id, &source, &manifest) {
+                                self.dock.push_toast(
+                                    ToastKind::Warn,
+                                    ToastIcon::Info,
+                                    format!("插件已添加，但保存来源记录失败：{e}"),
+                                );
+                            }
+                        }
+                        PendingInstallTarget::Local { .. } => {
+                            if let Err(e) = self.plugins.mark_local_installed(&id) {
+                                self.dock.push_toast(
+                                    ToastKind::Warn,
+                                    ToastIcon::Info,
+                                    format!("插件已添加，但保存本地来源记录失败：{e}"),
+                                );
+                            }
+                        }
+                    }
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件管理"),
+                            ActivityLevel::Success,
+                            format!("已添加插件 {}", manifest.name),
+                            format!("版本 v{}", manifest.version),
+                        )
+                        .key(format!("plugin-installed-{id}")),
+                    );
+                }
+                MarketEffect::PendingInstallFailed { error } => {
+                    self.dock.push_toast(
+                        ToastKind::Warn,
+                        ToastIcon::Info,
+                        "添加插件失败，详情见添加插件页面与活动中心",
+                    );
+                    changed |= self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件管理"),
+                            ActivityLevel::Error,
+                            "插件添加失败",
+                            error,
+                        )
+                        .key("plugin-install-result"),
                     );
                 }
             }
@@ -5996,26 +5869,6 @@ mod preference_tests {
         assert_eq!(
             repo_entries[0].manifest.as_ref().unwrap().id,
             "local.nested"
-        );
-
-        // 同一目录重复检测与来源目录反查。
-        let mut state = PluginState::load();
-        let local_root = std::path::PathBuf::from("local-plugins-root");
-        state.local_dirs = vec![local_root.clone()];
-        assert!(state.has_local_dir(&local_root));
-        assert_eq!(
-            state.local_dir_root_for(&local_root.join("my.plugin")),
-            Some(&local_root)
-        );
-        assert_eq!(
-            state.local_dir_root_for(&local_root.join("plugins").join("demo")),
-            Some(&local_root)
-        );
-        assert_eq!(state.local_dir_root_for(&local_root), Some(&local_root));
-        assert!(
-            state
-                .local_dir_root_for(std::path::Path::new("other").join("my.plugin").as_path())
-                .is_none()
         );
 
         let _ = std::fs::remove_dir_all(&base);

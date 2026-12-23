@@ -219,4 +219,4 @@ APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>
 
 - appdock-plugins 仓库 `plugins/demo`：计数、按钮、Toast、活动中心消息、流式任务。
 - appdock-plugins 仓库 `plugins/notes`：多行输入、`changeAction` 防抖自动保存、实例隔离、旧数据迁移；默认由 `preinstall-plugins.json` 预安装并出现在默认桌面，「添加小部件」中也可添加新实例。
-- 本地调试：把插件目录加入「插件管理 → 已安装 → 添加本地目录」，修改 `main.mjs` 后点「重新加载」即可；登记保存在 `plugin-local-dirs.ini`。
+- 本地调试：插件管理 →「添加插件」输入本地插件目录并扫描，确认添加后复制到受管插件目录；开发中也可设置 `APPDOCK_PLUGIN_DIRS` 直接引用开发目录，修改 `main.mjs` 后点「重新加载」生效。
