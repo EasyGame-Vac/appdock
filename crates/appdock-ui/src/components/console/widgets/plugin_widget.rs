@@ -1320,7 +1320,7 @@ fn md_inline(input: &str, accent: Color) -> (String, Vec<Span>) {
 
 fn md_rich_line(raw: &str, size: f32, weight: f32, color: Color, accent: Color) -> El {
     let (plain, spans) = md_inline(raw, accent);
-    let mut line = if spans.is_empty() {
+    let line = if spans.is_empty() {
         text(plain)
     } else {
         rich(plain, spans)
@@ -1545,7 +1545,7 @@ fn render_markdown_markup(key: String, raw: &str) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use appdock_core::plugins::{PluginDrag, PluginManifest, PluginWidgetDef};
+    use appdock_core::plugins::{PluginClick, PluginDrag, PluginManifest, PluginWidgetDef};
     use rune::{Env, Runtime};
     use serde_json::json;
 
@@ -1701,5 +1701,140 @@ mod tests {
             .and_then(|r| r.pending_action.clone());
         assert!(dragging_before_up, "drag should be active before drop");
         assert_eq!(pending.as_deref(), Some("reorder"));
+    }
+
+    fn input_ui() -> PluginUiNode {
+        PluginUiNode::Col(empty_layout(
+            vec![PluginUiNode::Input {
+                key: "text".into(),
+                value: "hello".into(),
+                placeholder: String::new(),
+                label: "笔记内容".into(),
+                multiline: true,
+                submit_action: None,
+                submit_args: json!({}),
+                change_action: None,
+                change_args: json!({}),
+                change_delay_ms: 600,
+                grow: true,
+            }],
+            None,
+        ))
+    }
+
+    fn input_center(rt: &mut Runtime<AppState>) -> (f32, f32) {
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root-0-input-text"))
+            .expect("input exists")
+            .rect;
+        (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5)
+    }
+
+    #[test]
+    fn plugin_input_press_and_drag_do_not_press_or_drag_card() {
+        let s = fake_widget_state(input_ui());
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        let (x, y) = input_center(&mut rt);
+
+        // 1. 点击输入框不应触发整卡按压动画。
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        assert!(
+            rt.state.console_widget_press.is_none(),
+            "pressing an input must not trigger card press animation"
+        );
+
+        // 2. 从输入框内拖到页面边缘不应启动桌面卡片拖拽 / 翻页逻辑。
+        rt.pointer_move(x + 40.0, y);
+        rt.frame(0.016);
+        rt.pointer_move(1435.0, y);
+        rt.frame(0.016);
+        rt.pointer_move(1439.0, y);
+        rt.frame(0.016);
+        assert!(
+            rt.state.console.drag.is_none(),
+            "dragging text inside an input must not start console item drag"
+        );
+        rt.pointer_up(1439.0, y);
+        rt.frame(0.016);
+    }
+
+    fn markdown_click_ui() -> PluginUiNode {
+        let mut layout = empty_layout(
+            vec![PluginUiNode::Text {
+                text: "## 标题\n**重点**".into(),
+                tone: PluginTone::Default,
+                size: PluginTextSize::Body,
+                grow: false,
+                truncate: false,
+                wrap: true,
+                max_lines: None,
+                mono: false,
+                background: None,
+                markdown: true,
+            }],
+            None,
+        );
+        layout.height = Some(160.0);
+        layout.click = Some(PluginClick {
+            action: "editSingle".into(),
+            args: json!({"from": "preview"}),
+        });
+        PluginUiNode::Col(layout)
+    }
+
+    #[test]
+    fn plugin_click_layout_action_and_markdown_render_work() {
+        let s = fake_widget_state(markdown_click_ui());
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root"))
+            .expect("clickable layout exists")
+            .rect;
+        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .plugins
+                .renders
+                .get(&77)
+                .and_then(|r| r.pending_action.as_deref()),
+            Some("editSingle")
+        );
+    }
+
+    #[test]
+    fn hide_header_widget_omits_default_caption() {
+        let mut s = fake_widget_state(input_ui());
+        s.plugins.plugins[0]
+            .manifest
+            .as_mut()
+            .unwrap()
+            .widgets[0]
+            .hide_header = true;
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("desk-caption-77")),
+            "hideHeader widget must not render the fixed caption"
+        );
     }
 }

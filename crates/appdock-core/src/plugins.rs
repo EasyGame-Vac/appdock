@@ -3981,6 +3981,47 @@ mod tests {
     }
 
     #[test]
+    fn parses_layout_click_actions_and_markdown_text() {
+        let value = json!({
+            "ok": true,
+            "ui": {
+                "type": "col",
+                "action": "editSingle",
+                "args": {"from": "preview"},
+                "children": [
+                    {"type": "text", "text": "## 标题\n**重点**", "markdown": true}
+                ]
+            }
+        });
+        let PluginUiNode::Col(layout) = parse_render_response(&value).unwrap().ui else {
+            panic!("expected col");
+        };
+        let click = layout.click.expect("click action parsed");
+        assert_eq!(click.action, "editSingle");
+        assert_eq!(click.args, json!({"from": "preview"}));
+        assert!(matches!(
+            &layout.children[0],
+            PluginUiNode::Text { markdown: true, .. }
+        ));
+
+        let bad_markdown = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "x", "markdown": "yes"}
+        });
+        assert!(parse_render_response(&bad_markdown).unwrap_err().contains("markdown"));
+        let bad_click = json!({
+            "ok": true,
+            "ui": {"type": "col", "action": 7, "children": []}
+        });
+        assert!(parse_render_response(&bad_click).unwrap_err().contains("action"));
+        let orphan_args = json!({
+            "ok": true,
+            "ui": {"type": "col", "args": {"a": 1}, "children": []}
+        });
+        assert!(parse_render_response(&orphan_args).unwrap_err().contains("action"));
+    }
+
+    #[test]
     fn parses_and_limits_declarative_ui() {
         let value = json!({
             "ok": true,
