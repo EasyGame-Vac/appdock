@@ -2859,11 +2859,11 @@ impl AppState {
             } => self.widget_min_size(plugin_id, widget_id),
             _ => None,
         };
+        let max_w = metrics.cols.max(1) as u8;
+        let max_h = metrics.rows.max(1) as u8;
         let (new_w, new_h) = match kind {
             DeskItemKind::App { .. } => (1, 1),
             DeskItemKind::Folder { .. } => {
-                let max_w = console::MAX_WIDGET_W.min(metrics.cols as u8).max(1);
-                let max_h = console::MAX_WIDGET_H.min(metrics.rows as u8).max(1);
                 let w = (ctx.start_w as i32 + d_w).clamp(1, max_w as i32) as u8;
                 let h = (ctx.start_h as i32 + d_h).clamp(1, max_h as i32) as u8;
                 (w, h)
@@ -2876,8 +2876,6 @@ impl AppState {
                     }
                     _ => (1, 1),
                 };
-                let max_w = console::MAX_WIDGET_W.min(metrics.cols as u8).max(1);
-                let max_h = console::MAX_WIDGET_H.min(metrics.rows as u8).max(1);
                 let min_w = min_w.min(max_w) as i32;
                 let min_h = min_h.min(max_h) as i32;
                 let w = (ctx.start_w as i32 + d_w).clamp(min_w, max_w as i32) as u8;
@@ -6185,6 +6183,47 @@ mod preference_tests {
         s.console_end_resize(true);
         let widget = s.console.item(2).unwrap();
         assert_eq!((widget.w, widget.h), (3, 2));
+    }
+
+    #[test]
+    fn widget_resize_cap_follows_current_grid_rows_and_cols() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.grid_size = console::GridSize::Small;
+        s.console.page = 0;
+        s.console.slots.clear();
+        s.console.items = vec![console::DeskItem {
+            id: 1,
+            kind: console::DeskItemKind::System,
+            w: 3,
+            h: 2,
+        }];
+        let metrics = s.console.metrics();
+        assert!(metrics.rows > 6, "small grid should exceed the old 6-row cap");
+        assert!(metrics.cols > 8, "small grid should exceed the old 8-col cap");
+        let pitch = metrics.cell + metrics.gap;
+        let far = 20.0 * pitch;
+
+        s.console_begin_resize(1, [200.0, 200.0]);
+        s.console_update_resize([200.0 + far, 200.0 + far]);
+        let widget = s.console.item(1).unwrap();
+        assert_eq!((widget.w, widget.h), (metrics.cols as u8, metrics.rows as u8));
+        s.console_end_resize(true);
+        assert_eq!((s.console.item(1).unwrap().w, s.console.item(1).unwrap().h), (3, 2));
+
+        s.console.items[0].kind = console::DeskItemKind::Folder {
+            name: "F".into(),
+            apps: vec!["a".into(), "b".into()],
+        };
+        s.console.items[0].w = 2;
+        s.console.items[0].h = 2;
+        s.console_begin_resize(1, [200.0, 200.0]);
+        s.console_update_resize([200.0 + far, 200.0 + far]);
+        let folder = s.console.item(1).unwrap();
+        assert_eq!((folder.w, folder.h), (metrics.cols as u8, metrics.rows as u8));
+        s.console_end_resize(true);
     }
 
     #[test]

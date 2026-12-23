@@ -152,8 +152,10 @@ pub const SYSTEM_MIN_SIZE: (u8, u8) = (3, 2);
 pub const SYSTEM_DEFAULT_SIZE: (u8, u8) = (3, 2);
 /// 插件组件的通用最小尺寸（更具体的尺寸由插件清单在添加时决定，加载时按此下限兜底）。
 pub const PLUGIN_MIN_SIZE: (u8, u8) = (2, 2);
-pub const MAX_WIDGET_W: u8 = 8;
-pub const MAX_WIDGET_H: u8 = 6;
+/// 配置存储的兜底上限（覆盖所有网格档位/窗口下可能出现的最大行列数）；
+/// 桌面元素实际的缩放上限由当前网格的 `DeskMetrics.cols / rows` 决定。
+pub const MAX_WIDGET_W: u8 = 18;
+pub const MAX_WIDGET_H: u8 = 16;
 pub const MAX_ICON_LEVEL: u8 = 3;
 
 /// 桌面元素种类（桌面上只允许：系统功能、插件小组件、AppIcon、文件夹）。
@@ -165,7 +167,7 @@ pub enum DeskItemKind {
     Plugin { plugin_id: String, widget_id: String },
     /// 本机软件图标：1×1 / 2×2 / 3×3。
     App { app_id: String },
-    /// 多个 AppIcon 合并成的文件夹：任意 n×m 网格尺寸（1~8 宽 × 1~6 高），可自定义名称。
+    /// 多个 AppIcon 合并成的文件夹：任意 n×m 网格尺寸（不超过当前网格的行列数），可自定义名称。
     Folder { name: String, apps: Vec<String> },
 }
 
