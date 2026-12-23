@@ -574,6 +574,92 @@ fn curl_program() -> &'static str {
     if cfg!(windows) { "curl.exe" } else { "curl" }
 }
 
+fn has_env_proxy() -> bool {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ]
+    .iter()
+    .any(|key| {
+        std::env::var_os(key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+    })
+}
+
+fn normalize_proxy_addr(addr: &str, scheme: Option<&str>) -> String {
+    let addr = addr.trim().trim_end_matches('/');
+    if addr.contains("://") {
+        return addr.to_string();
+    }
+    match scheme {
+        Some("socks") | Some("socks5") => format!("socks5://{addr}"),
+        _ => format!("http://{addr}"),
+    }
+}
+
+fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if !raw.contains('=') {
+        return Some(normalize_proxy_addr(raw, None));
+    }
+    let mut http = None;
+    let mut https = None;
+    let mut socks = None;
+    for part in raw.split(';') {
+        let Some((kind, value)) = part.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "https" => https = Some(normalize_proxy_addr(value, None)),
+            "http" => http = Some(normalize_proxy_addr(value, None)),
+            "socks" => socks = Some(normalize_proxy_addr(value, Some("socks"))),
+            _ => {}
+        }
+    }
+    https.or(http).or(socks)
+}
+
+#[cfg(windows)]
+fn windows_system_proxy() -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let settings = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    let enabled: u32 = settings.get_value("ProxyEnable").unwrap_or(0);
+    if enabled == 0 {
+        return None;
+    }
+    let raw: String = settings.get_value("ProxyServer").ok()?;
+    parse_windows_proxy_server(&raw)
+}
+
+#[cfg(not(windows))]
+fn windows_system_proxy() -> Option<String> {
+    None
+}
+
+/// curl 不读取 Windows「Internet 选项」里的系统代理；未显式设置代理环境变量时补上系统代理。
+fn apply_curl_proxy(cmd: &mut Command) {
+    if has_env_proxy() {
+        return;
+    }
+    if let Some(proxy) = windows_system_proxy() {
+        cmd.args(["--proxy", &proxy]);
+    }
+}
+
 /// 读取远程文本（http/https 用 curl；也支持本地文件路径 / `file://`，便于测试与离线索引）。
 pub fn fetch_text(url: &str, timeout: Duration) -> Result<String, String> {
     let trimmed = url.trim();
@@ -596,6 +682,7 @@ pub fn fetch_text(url: &str, timeout: Duration) -> Result<String, String> {
         "AppDock-PluginFetcher/0.1",
         trimmed,
     ]);
+    apply_curl_proxy(&mut cmd);
     let (status, stdout, stderr) = run_capture(cmd, timeout + Duration::from_secs(5))
         .map_err(|e| format!("请求 {trimmed} 失败：{e}"))?;
     if !status.success() {
@@ -727,6 +814,7 @@ pub fn fetch_plugin_search_raw(page: u32, per_page: u32) -> Result<String, Strin
         "X-GitHub-Api-Version: 2022-11-28",
         &url,
     ]);
+    apply_curl_proxy(&mut cmd);
     let (status, stdout, stderr) = run_capture(cmd, Duration::from_secs(25))
         .map_err(|e| format!("请求 GitHub 仓库搜索失败：{e}"))?;
     if !status.success() {
@@ -974,6 +1062,7 @@ pub fn install_github_plugin(
             &zip_path.to_string_lossy(),
             &archive_url,
         ]);
+        apply_curl_proxy(&mut curl);
         let (status, _out, err) = run_capture(curl, Duration::from_secs(130))
             .map_err(|e| format!("下载 {archive_url} 失败：{e}"))?;
         if !status.success() {
@@ -1304,6 +1393,24 @@ mod tests {
         assert!(!version_newer("1.0.0", "1.0.0"));
         assert!(!version_newer("0.9.0", "1.0.0"));
         assert!(version_newer("v2.0", "1.9"));
+    }
+
+    #[test]
+    fn parses_windows_system_proxy_server() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(parse_windows_proxy_server(" https://127.0.0.1:7897/ ").as_deref(), Some("https://127.0.0.1:7897"));
+        assert_eq!(parse_windows_proxy_server(""), None);
     }
 
     #[test]
