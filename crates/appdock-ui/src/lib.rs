@@ -851,6 +851,7 @@ impl AppState {
 
     /// 按内置预安装插件列表在后台从官方插件仓库安装必要插件（无头场景不触发）。
     pub fn start_plugin_preinstall(&mut self) {
+        self.repair_plugin_sources();
         if let Err(e) = self.plugins.start_preinstall_plugins() {
             self.dock.push_toast(
                 ToastKind::Warn,
@@ -866,6 +867,34 @@ impl AppState {
                 )
                 .key("plugin-preinstall-list-error"),
             );
+        }
+    }
+
+    /// 为已安装但缺少来源记录的官方插件补全 `plugin-sources.json`，避免「检查更新」丢失。
+    fn repair_plugin_sources(&mut self) {
+        if let Err(e) = self.plugins.repair_sources_from_preinstall() {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("补全插件来源记录失败：{e}"),
+            );
+        }
+        match crate::plugin_market::PluginMarketState::cached_index_entries() {
+            Ok(Some(entries)) => {
+                if let Err(e) = self.plugins.repair_sources_from_entries(&entries) {
+                    self.dock.push_toast(
+                        ToastKind::Warn,
+                        ToastIcon::Info,
+                        format!("补全插件来源记录失败：{e}"),
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("读取官方目录缓存失败：{e}"),
+            ),
         }
     }
 
@@ -3905,6 +3934,7 @@ impl AppState {
 
     pub fn plugin_reload(&mut self) {
         self.plugins.reload();
+        self.repair_plugin_sources();
         if self.clamp_console_plugin_sizes() {
             self.persist_console();
         }
@@ -3912,7 +3942,12 @@ impl AppState {
 
     pub fn plugin_open_dir(&mut self) {
         let dir = PluginState::plugins_dir();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
+        self.plugin_open_dir_at(&dir);
+    }
+
+    /// 打开指定插件的安装目录（插件详情页「打开目录」使用）。
+    pub fn plugin_open_dir_at(&mut self, dir: &Path) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
             self.dock.push_toast(
                 ToastKind::Warn,
                 ToastIcon::Folder,
@@ -3979,6 +4014,7 @@ impl AppState {
         match self.plugins.add_local_dir(preview.root.clone()) {
             Ok(()) => {
                 self.market.local_preview = None;
+                self.market.switch_tab(MarketTab::Installed);
                 if self.clamp_console_plugin_sizes() {
                     self.persist_console();
                 }
@@ -4021,6 +4057,7 @@ impl AppState {
                 if self.clamp_console_plugin_sizes() {
                     self.persist_console();
                 }
+                self.market.close_detail();
                 self.dock.push_toast(
                     ToastKind::Info,
                     ToastIcon::Folder,
@@ -4132,12 +4169,23 @@ impl AppState {
                 }
             }
         }
+        if changed && self.market.index_loaded {
+            let entries = self.market.index_entries.clone();
+            if let Err(e) = self.plugins.repair_sources_from_entries(&entries) {
+                self.dock.push_toast(
+                    ToastKind::Warn,
+                    ToastIcon::Info,
+                    format!("补全插件来源记录失败：{e}"),
+                );
+            }
+        }
         changed
     }
 
     pub fn plugin_market_open(&mut self, tab: MarketTab) {
         self.console.picker_open = false;
         self.console.app_menu = None;
+        self.repair_plugin_sources();
         self.market.open_dialog(tab);
     }
 
@@ -4193,6 +4241,7 @@ impl AppState {
         match self.plugins.uninstall(plugin_id) {
             Ok(()) => {
                 self.market.confirm_uninstall = None;
+                self.market.close_detail();
                 self.market.preview = None;
                 self.activity.post_message(
                     NewMessage::new(

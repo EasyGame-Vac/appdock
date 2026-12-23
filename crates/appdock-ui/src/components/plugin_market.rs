@@ -205,6 +205,7 @@ fn small_button(
 fn tab_button(label: &'static str, active: bool, tab: MarketTab) -> El {
     let key = match tab {
         MarketTab::Installed => "market-tab-installed",
+        MarketTab::Local => "market-tab-local",
         MarketTab::Discover => "market-tab-discover",
         MarketTab::Explore => "market-tab-explore",
         MarketTab::GitHub => "market-tab-github",
@@ -660,6 +661,7 @@ fn installed_plugin_icon(info: &PluginInfo, size: f32, radius: f32) -> El {
         )
 }
 
+#[allow(dead_code)]
 fn installed_plugin_card(s: &AppState, info: &PluginInfo) -> El {
     let accent = accent_color();
     let id = info.id().map(str::to_string);
@@ -848,6 +850,7 @@ fn installed_plugin_card(s: &AppState, info: &PluginInfo) -> El {
 }
 
 /// 本地开发目录分组：目录级操作（移除目录）与其中插件的启停状态。
+#[allow(dead_code)]
 fn local_dir_group_card(index: usize, root: &std::path::Path, plugins: &[&PluginInfo]) -> El {
     let accent = accent_color();
     let valid_count = plugins
@@ -918,6 +921,7 @@ fn local_dir_group_card(index: usize, root: &std::path::Path, plugins: &[&Plugin
     card
 }
 
+#[allow(dead_code)]
 fn local_plugin_row(info: &PluginInfo) -> El {
     let id = info.id().map(str::to_string);
     let version = info
@@ -1225,6 +1229,500 @@ fn local_preview_card(s: &AppState, preview: &LocalPluginPreview) -> El {
         )
 }
 
+fn plugin_source_summary(s: &AppState, info: &PluginInfo) -> String {
+    if let Some(id) = info.id()
+        && let Some(src) = s.plugins.source_for(id)
+    {
+        let mut line = format!("GitHub · {}", src.repo);
+        if let Some(r) = &src.ref_ {
+            line.push('@');
+            line.push_str(r);
+        }
+        if let Some(sub) = &src.subdir {
+            line.push_str(" · ");
+            line.push_str(sub);
+        }
+        return line;
+    }
+    if let Some(root) = s.plugins.local_dir_root_for(&info.dir) {
+        return format!("本地目录 · {}", root.display());
+    }
+    "受管插件目录".to_string()
+}
+
+fn installed_plugin_row(s: &AppState, info: &PluginInfo) -> El {
+    let dir = info.dir.clone();
+    let key_dir = key_part(&dir.display().to_string());
+    let version = info
+        .manifest
+        .as_ref()
+        .map(|m| format!("v{}", m.version))
+        .unwrap_or_default();
+    let description = info
+        .manifest
+        .as_ref()
+        .map(|m| m.description.trim().to_string())
+        .unwrap_or_default();
+    let mut title_row = row()
+        .gap(6.0)
+        .items_center()
+        .child(
+            text(info.display_name())
+                .font(T_CARD_NAME)
+                .color(foreground())
+                .truncate(),
+        );
+    if !version.is_empty() {
+        title_row = title_row.child(text(version).font(T_MICRO).color(muted()));
+    }
+    title_row = title_row.child(installed_status_pill(info));
+
+    let mut info_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title_row);
+    if !description.is_empty() {
+        info_col = info_col.child(
+            text(description)
+                .font(T_SMALL)
+                .color(text2())
+                .wrap()
+                .max_lines(2),
+        );
+    }
+    info_col = info_col.child(
+        text(plugin_source_summary(s, info))
+            .font(T_MICRO)
+            .color(muted())
+            .truncate(),
+    );
+    if let Some(err) = &info.error {
+        info_col = info_col.child(
+            text(format!("加载失败：{err}"))
+                .font(T_MICRO)
+                .color(danger_soft())
+                .wrap()
+                .max_lines(2),
+        );
+    }
+
+    row().key(format!("market-installed-plugin-{key_dir}"))
+        .role("button")
+        .label(format!("查看插件详情：{}", info.display_name()))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .padding(12.0)
+        .gap(11.0)
+        .items_center()
+        .radius(14.0)
+        .fill(overlay(0.035))
+        .border(1.0, overlay(0.07))
+        .hover_fill(overlay(0.06))
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            s.market.open_detail(dir.clone());
+        })
+        .child(installed_plugin_icon(info, 38.0, 11.0))
+        .child(info_col)
+        .child(icon(&crate::icons::ARROW_RIGHT, 16.0).color(muted()))
+}
+
+fn detail_meta_line(label: &str, value: String) -> El {
+    row()
+        .w_full()
+        .gap(6.0)
+        .items_start()
+        .child(text(format!("{label}：")).font(T_MICRO).color(muted()))
+        .child(
+            text(value)
+                .font(T_MICRO)
+                .color(foreground())
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+fn plugin_detail_view(s: &AppState) -> El {
+    let accent = accent_color();
+    let Some(dir) = s.market.detail_dir.as_ref() else {
+        return col();
+    };
+    let Some(info) = s.plugins.plugins.iter().find(|p| p.dir == *dir) else {
+        return col()
+            .key("market-detail-missing")
+            .w_full()
+            .grow(1.0)
+            .items_center()
+            .justify_center()
+            .gap(8.0)
+            .child(icon(&crate::icons::PUZZLE, 24.0).color(muted()))
+            .child(
+                text("插件已不在已安装列表中")
+                    .font(T_EMPTY_TITLE)
+                    .color(foreground()),
+            )
+            .child(small_button(
+                "market-detail-missing-back",
+                "返回插件列表",
+                true,
+                true,
+                |s: &mut AppState, _tx: &mut Tx| s.market.close_detail(),
+            ));
+    };
+    let pid = info.id().map(str::to_string);
+    let version = info
+        .manifest
+        .as_ref()
+        .map(|m| format!("v{}", m.version))
+        .unwrap_or_default();
+    let description = info
+        .manifest
+        .as_ref()
+        .map(|m| m.description.trim().to_string())
+        .unwrap_or_default();
+    let author = info
+        .manifest
+        .as_ref()
+        .map(|m| m.author.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "未提供".to_string());
+    let plugin_id = info
+        .manifest
+        .as_ref()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| "未知".to_string());
+    let entry = info
+        .manifest
+        .as_ref()
+        .map(|m| {
+            if m.entry.is_empty() {
+                "无（纯主题包不启动外部进程）".to_string()
+            } else {
+                m.entry.join(" ")
+            }
+        })
+        .unwrap_or_else(|| "未知".to_string());
+    let features = info
+        .manifest
+        .as_ref()
+        .map(installed_feature_text)
+        .unwrap_or_default();
+    let source_line = plugin_source_summary(s, info);
+
+    let mut info_card = col()
+        .key("market-detail-info")
+        .w_full()
+        .padding(14.0)
+        .gap(9.0)
+        .radius(14.0)
+        .fill(panel_muted_bg())
+        .border(1.0, accent.alpha(0.22));
+    let mut title_row = row()
+        .gap(6.0)
+        .items_center()
+        .child(
+            text(info.display_name())
+                .font(T_SECTION)
+                .color(foreground())
+                .truncate(),
+        );
+    if !version.is_empty() {
+        title_row = title_row.child(text(version).font(T_MICRO).color(muted()));
+    }
+    title_row = title_row.child(installed_status_pill(info));
+    let mut heading_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(title_row);
+    if !description.is_empty() {
+        heading_col = heading_col.child(
+            text(description)
+                .font(T_SMALL)
+                .color(text2())
+                .wrap()
+                .max_lines(4),
+        );
+    }
+    info_card = info_card.child(
+        row()
+            .w_full()
+            .gap(11.0)
+            .items_start()
+            .child(installed_plugin_icon(info, 46.0, 13.0))
+            .child(heading_col),
+    );
+    info_card = info_card
+        .child(detail_meta_line("插件 ID", plugin_id))
+        .child(detail_meta_line("作者", author))
+        .child(detail_meta_line("来源", source_line))
+        .child(detail_meta_line("安装目录", info.dir.display().to_string()))
+        .child(detail_meta_line("入口命令", entry))
+        .child(detail_meta_line(
+            "提供功能",
+            if features.is_empty() {
+                "无".to_string()
+            } else {
+                features
+            },
+        ));
+    if let Some(err) = &info.error {
+        info_card = info_card.child(notice_row(
+            "market-detail-error",
+            "插件加载失败",
+            err,
+            true,
+        ));
+    }
+
+    let has_source = pid
+        .as_deref()
+        .is_some_and(|id| s.plugins.source_for(id).is_some());
+    let mut actions = row().w_full().flex_wrap().gap(8.0).items_center();
+    if let Some(pid) = pid.clone()
+        && info.manifest.is_some()
+    {
+        let on = info.enabled;
+        actions = actions.child(small_button(
+            format!("market-detail-toggle-{pid}"),
+            if on { "禁用插件" } else { "启用插件" },
+            true,
+            false,
+            move |s: &mut AppState, _tx: &mut Tx| s.plugin_set_enabled(&pid, !on),
+        ));
+    }
+    if let Some(pid) = pid.clone() {
+        if has_source {
+            let checking = s.market.update_checking.as_deref() == Some(pid.as_str());
+            let label = if checking { "检查中…" } else { "检查更新" };
+            if checking || s.market.update_checking.is_some() {
+                actions = actions.child(small_button(
+                    format!("market-detail-update-{pid}"),
+                    label,
+                    false,
+                    false,
+                    |_s: &mut AppState, _tx: &mut Tx| {},
+                ));
+            } else {
+                let check_pid = pid.clone();
+                actions = actions.child(small_button(
+                    format!("market-detail-update-{pid}"),
+                    label,
+                    true,
+                    false,
+                    move |s: &mut AppState, _tx: &mut Tx| s.plugin_check_update(&check_pid),
+                ));
+            }
+        } else {
+            actions = actions.child(small_button(
+                format!("market-detail-update-{pid}"),
+                "检查更新",
+                false,
+                false,
+                |_s: &mut AppState, _tx: &mut Tx| {},
+            ));
+        }
+    }
+    let open_dir = info.dir.clone();
+    actions = actions.child(small_button(
+        "market-detail-open-dir",
+        "打开目录",
+        true,
+        false,
+        move |s: &mut AppState, _tx: &mut Tx| s.plugin_open_dir_at(&open_dir),
+    ));
+    actions = actions.child(small_button(
+        "market-detail-reload",
+        "重新加载插件",
+        true,
+        false,
+        |s: &mut AppState, _tx: &mut Tx| s.plugin_reload(),
+    ));
+
+    let local_root = s
+        .plugins
+        .local_dir_root_for(&info.dir)
+        .map(|p| p.to_path_buf());
+    let mut uninstall_hint: Option<String> = None;
+    if let Some(pid) = pid.clone() {
+        if s.plugins.can_uninstall(&pid) {
+            if s.market.confirm_uninstall.as_deref() == Some(pid.as_str()) {
+                let cancel_pid = pid.clone();
+                let confirm_pid = pid.clone();
+                actions = actions
+                    .child(small_button(
+                        format!("market-detail-uninstall-cancel-{pid}"),
+                        "取消",
+                        true,
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            if s.market.confirm_uninstall.as_deref() == Some(cancel_pid.as_str())
+                            {
+                                s.market.confirm_uninstall = None;
+                            }
+                        },
+                    ))
+                    .child(small_button(
+                        format!("market-detail-uninstall-confirm-{pid}"),
+                        "确认卸载",
+                        true,
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.plugin_uninstall(&confirm_pid),
+                    ));
+            } else {
+                let target = pid.clone();
+                actions = actions.child(small_button(
+                    format!("market-detail-uninstall-{pid}"),
+                    "卸载插件",
+                    true,
+                    false,
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        s.market.confirm_uninstall = Some(target.clone());
+                    },
+                ));
+            }
+        } else if let Some(root) = local_root {
+            actions = actions.child(small_button(
+                "market-detail-remove-local",
+                "移除本地目录引用",
+                true,
+                false,
+                move |s: &mut AppState, _tx: &mut Tx| {
+                    s.plugin_remove_local_dir(&root);
+                    s.market.close_detail();
+                },
+            ));
+            uninstall_hint = Some(
+                "该插件从本地目录直接引用；移除引用不会删除磁盘上的源文件。".to_string(),
+            );
+        }
+    }
+
+    let mut settings = col()
+        .key("market-detail-settings")
+        .w_full()
+        .padding(14.0)
+        .gap(9.0)
+        .radius(14.0)
+        .fill(overlay(0.03))
+        .border(1.0, overlay(0.07))
+        .child(
+            text("插件设置")
+                .font(T_CARD_NAME)
+                .color(foreground()),
+        )
+        .child(
+            text("宿主级设置：启用/禁用、检查更新、打开目录与卸载。")
+                .font(T_MICRO)
+                .color(muted())
+                .wrap(),
+        )
+        .child(actions);
+    if !has_source {
+        settings = settings.child(
+            text("该插件没有记录 GitHub 来源，无法检查更新；本地目录插件不参与 GitHub 更新检查。")
+                .font(T_MICRO)
+                .color(muted())
+                .wrap(),
+        );
+    }
+    if let Some(hint) = uninstall_hint {
+        settings = settings.child(text(hint).font(T_MICRO).color(muted()).wrap());
+    }
+    if let Some(pid) = pid.as_deref()
+        && s.market.confirm_uninstall.as_deref() == Some(pid)
+    {
+        settings = settings.child(
+            text("确认卸载会删除受管插件目录与来源记录，插件数据目录保留。")
+                .font(T_MICRO)
+                .color(warn_soft())
+                .wrap(),
+        );
+    }
+
+    col()
+        .key("market-plugin-detail")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .transition(rise_transition())
+        .child(
+            col()
+                .key("market-detail-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(10.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(info_card)
+                .child(settings),
+        )
+}
+
+fn local_add_tab(s: &AppState) -> El {
+    let accent = accent_color();
+    let mut root = col()
+        .key("market-add-local")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .transition(rise_transition())
+        .child(
+            col()
+                .w_full()
+                .padding(14.0)
+                .gap(8.0)
+                .radius(14.0)
+                .fill(accent.alpha(0.045))
+                .border(1.0, accent.alpha(0.20))
+                .child(
+                    text("从本地目录添加插件")
+                        .font(T_CARD_NAME)
+                        .color(foreground()),
+                )
+                .child(
+                    text("选择含 plugin.json 的插件目录、含 appdock-plugins.json 的多插件仓库根目录，或其直接上级目录；确认预览后会直接引用源目录，不复制也不删除。")
+                        .font(T_SMALL)
+                        .color(text2())
+                        .wrap()
+                        .max_lines(3),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .items_center()
+                        .child(small_button(
+                            "market-local-pick",
+                            "选择本地目录",
+                            true,
+                            true,
+                            |s: &mut AppState, tx: &mut Tx| s.plugin_pick_local_dir(tx),
+                        )),
+                ),
+        );
+    if let Some(preview) = &s.market.local_preview {
+        root = root.child(
+            col()
+                .key("market-local-preview-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(local_preview_card(s, preview)),
+        );
+    }
+    root
+}
+
 fn installed_tab(s: &AppState) -> El {
     let total = s.plugins.plugins.len();
     let enabled_count = s
@@ -1233,11 +1731,8 @@ fn installed_tab(s: &AppState) -> El {
         .iter()
         .filter(|p| p.manifest.is_some() && p.enabled)
         .count();
-    let local_dirs = s.plugins.local_dirs.clone();
-    let summary = format!(
-        "已启用 {enabled_count} / {total} 个插件 · 本地目录 {} 个",
-        local_dirs.len()
-    );
+    let local_dirs = s.plugins.local_dirs.len();
+    let summary = format!("已启用 {enabled_count} / {total} 个插件 · 本地目录 {local_dirs} 个");
     let header = row()
         .w_full()
         .gap(8.0)
@@ -1246,14 +1741,20 @@ fn installed_tab(s: &AppState) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(summary).font(T_SMALL).color(text2())),
+                .gap(2.0)
+                .child(text(summary).font(T_SMALL).color(text2()))
+                .child(
+                    text("点击插件查看详情与设置；列表只显示已安装插件。")
+                        .font(T_MICRO)
+                        .color(muted()),
+                ),
         )
         .child(small_button(
-            "market-installed-add-local",
-            "添加本地目录",
+            "market-installed-add",
+            "添加插件",
             true,
             true,
-            |s: &mut AppState, tx: &mut Tx| s.plugin_pick_local_dir(tx),
+            |s: &mut AppState, _tx: &mut Tx| s.market.open_add(MarketTab::Local),
         ))
         .child(small_button(
             "market-installed-open-dir",
@@ -1270,7 +1771,7 @@ fn installed_tab(s: &AppState) -> El {
             |s: &mut AppState, _tx: &mut Tx| s.plugin_reload(),
         ));
 
-    let mut root = col()
+    let root = col()
         .key("market-installed")
         .w_full()
         .grow(1.0)
@@ -1278,11 +1779,8 @@ fn installed_tab(s: &AppState) -> El {
         .gap(10.0)
         .transition(rise_transition())
         .child(header);
-    if let Some(preview) = &s.market.local_preview {
-        root = root.child(local_preview_card(s, preview));
-    }
 
-    if total == 0 && local_dirs.is_empty() {
+    if total == 0 {
         return root.child(
             col()
                 .key("market-installed-empty")
@@ -1294,7 +1792,7 @@ fn installed_tab(s: &AppState) -> El {
                 .child(icon(&crate::icons::PUZZLE, 24.0).color(muted()))
                 .child(text("还没有插件").font(T_EMPTY_TITLE).color(foreground()))
                 .child(
-                    text("点击上方「添加本地目录」直接引用本地插件目录，也可以从「发现插件」或「GitHub 仓库」安装。")
+                    text("点击「添加插件」从本地目录引用插件，或从 GitHub 安装官方 / 第三方插件。")
                         .font(T_SMALL)
                         .color(muted())
                         .align(Align::Center)
@@ -1305,21 +1803,12 @@ fn installed_tab(s: &AppState) -> El {
                     row()
                         .gap(8.0)
                         .child(small_button(
-                            "market-installed-go-discover",
-                            "去发现插件",
+                            "market-installed-empty-add",
+                            "添加插件",
                             true,
                             true,
                             |s: &mut AppState, _tx: &mut Tx| {
-                                s.market.switch_tab(MarketTab::Discover);
-                            },
-                        ))
-                        .child(small_button(
-                            "market-installed-go-github",
-                            "GitHub 仓库",
-                            true,
-                            false,
-                            |s: &mut AppState, _tx: &mut Tx| {
-                                s.market.switch_tab(MarketTab::GitHub);
+                                s.market.open_add(MarketTab::Local);
                             },
                         )),
                 ),
@@ -1334,46 +1823,15 @@ fn installed_tab(s: &AppState) -> El {
         .gap(8.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
-        });
-
-    if !local_dirs.is_empty() {
-        list = list.child(
-            text("本地目录")
-                .font(T_MICRO)
-                .color(muted())
-                .px(2.0),
-        );
-        for (index, dir) in local_dirs.iter().enumerate() {
-            let dir_plugins: Vec<&PluginInfo> = s
-                .plugins
-                .plugins
-                .iter()
-                .filter(|info| {
-                    s.plugins
-                        .local_dir_root_for(&info.dir)
-                        .is_some_and(|root| root == dir)
-                })
-                .collect();
-            list = list.child(local_dir_group_card(index, dir, &dir_plugins));
-        }
-    }
-
-    let other_plugins: Vec<&PluginInfo> = s
-        .plugins
-        .plugins
-        .iter()
-        .filter(|info| s.plugins.local_dir_root_for(&info.dir).is_none())
-        .collect();
-    if !other_plugins.is_empty() {
-        list = list.child(
+        })
+        .child(
             text("已安装插件")
                 .font(T_MICRO)
                 .color(muted())
                 .px(2.0),
         );
-        for info in other_plugins {
-            list = list.child(installed_plugin_card(s, info));
-        }
+    for info in &s.plugins.plugins {
+        list = list.child(installed_plugin_row(s, info));
     }
     list = list.child(
         text("内置插件（软件库、本地项目、音乐、系统媒体）随客户端提供，不在此管理。")
@@ -2216,6 +2674,8 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
     }
     let (dialog_w, dialog_h) = viewport.fit_dialog(860.0, 680.0);
     let pad = if viewport.is_compact() { 16.0 } else { 22.0 };
+    let in_detail = s.market.detail_dir.is_some();
+    let in_add = !in_detail && s.market.tab != MarketTab::Installed;
     let close_btn = el().key("market-close")
         .role("button")
         .label("关闭插件管理")
@@ -2231,6 +2691,25 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_plugin_market(tx))
         .child(icon(&crate::icons::CLOSE, 15.0).color(text2()));
 
+    let (title, subtitle) = if in_detail {
+        ("插件详情", "查看插件信息并管理宿主级设置")
+    } else if in_add {
+        ("添加插件", "从本地目录或 GitHub 仓库添加插件")
+    } else {
+        ("插件管理", "管理已安装插件的设置，或添加本地 / GitHub 插件")
+    };
+    let mut header_actions = row().gap(8.0).items_center();
+    if in_detail || in_add {
+        header_actions = header_actions.child(small_button(
+            "market-back",
+            "返回插件列表",
+            true,
+            false,
+            |s: &mut AppState, _tx: &mut Tx| s.market.switch_tab(MarketTab::Installed),
+        ));
+    }
+    header_actions = header_actions.child(close_btn);
+
     let header = row()
         .w_full()
         .justify_between()
@@ -2245,19 +2724,19 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
                         .color(accent_color()),
                 )
                 .child(
-                    text("插件管理")
+                    text(title)
                         .font(TextStyle::new(22.0, 750.0).tracking(-0.3))
                         .color(foreground()),
                 )
                 .child(
-                    text("管理已安装插件与本地目录，或发现并安装新插件")
+                    text(subtitle)
                         .font(T_SMALL)
                         .color(muted()),
                 ),
         )
-        .child(close_btn);
+        .child(header_actions);
 
-    let tabs = row()
+    let add_tabs = row()
         .w_full()
         .h(38.0)
         .padding(3.0)
@@ -2267,12 +2746,12 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
         .fill(overlay(0.05))
         .border(1.0, overlay(0.06))
         .child(tab_button(
-            "已安装",
-            s.market.tab == MarketTab::Installed,
-            MarketTab::Installed,
+            "本地添加",
+            s.market.tab == MarketTab::Local,
+            MarketTab::Local,
         ))
         .child(tab_button(
-            "发现插件",
+            "官方目录",
             s.market.tab == MarketTab::Discover,
             MarketTab::Discover,
         ))
@@ -2282,16 +2761,21 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
             MarketTab::Explore,
         ))
         .child(tab_button(
-            "GitHub 仓库",
+            "仓库地址",
             s.market.tab == MarketTab::GitHub,
             MarketTab::GitHub,
         ));
 
-    let content = match s.market.tab {
-        MarketTab::Installed => installed_tab(s),
-        MarketTab::Discover => discover_tab(s),
-        MarketTab::Explore => explore_tab(s),
-        MarketTab::GitHub => github_tab(s),
+    let content = if in_detail {
+        plugin_detail_view(s)
+    } else {
+        match s.market.tab {
+            MarketTab::Installed => installed_tab(s),
+            MarketTab::Local => local_add_tab(s),
+            MarketTab::Discover => discover_tab(s),
+            MarketTab::Explore => explore_tab(s),
+            MarketTab::GitHub => github_tab(s),
+        }
     };
 
     let footer = row()
@@ -2309,7 +2793,7 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
                 .grow(1.0),
         );
 
-    let dialog = col()
+    let mut dialog = col()
         .key("market-dialog")
         .role("dialog")
         .label("插件管理")
@@ -2324,10 +2808,11 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
         .shadow(20.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .modal_tx(true, AppState::close_plugin_market)
         .on_escape(AppState::close_plugin_market)
-        .child(header)
-        .child(tabs)
-        .child(content)
-        .child(footer);
+        .child(header);
+    if in_add {
+        dialog = dialog.child(add_tabs);
+    }
+    dialog = dialog.child(content).child(footer);
 
     el().key("market-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

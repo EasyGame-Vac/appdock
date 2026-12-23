@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use appdock_core::github::{self, GitHubSource};
+use appdock_core::github::{self, GitHubSource, IndexEntry};
 use appdock_core::plugins::{
     self, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
     PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginThemeDef,
@@ -792,6 +792,76 @@ impl PluginState {
             .map_err(|e| format!("序列化插件来源失败：{e}"))?;
         std::fs::write(sources_config_path(), text)
             .map_err(|e| format!("无法写入插件来源记录：{e}"))
+    }
+
+    /// 按内置预安装列表为已安装但缺少来源记录的官方插件补全 `plugin-sources.json`。
+    pub fn repair_sources_from_preinstall(&mut self) -> Result<bool, String> {
+        let defs = plugins::preinstall_plugins()?;
+        let mut changed = false;
+        for def in defs {
+            if self.sources.contains_key(&def.id) {
+                continue;
+            }
+            let Some(info) = self.plugins.iter().find(|p| p.id() == Some(def.id.as_str())) else {
+                continue;
+            };
+            if self.local_dir_root_for(&info.dir).is_some() {
+                continue;
+            }
+            let Some(manifest) = &info.manifest else {
+                continue;
+            };
+            self.sources.insert(
+                def.id.clone(),
+                PluginSourceInfo {
+                    repo: def.source.repo_label(),
+                    ref_: def.source.ref_.clone(),
+                    subdir: def.source.subdir.clone(),
+                    installed_version: manifest.version.clone(),
+                },
+            );
+            changed = true;
+        }
+        if changed {
+            self.save_sources()?;
+        }
+        Ok(changed)
+    }
+
+    /// 用官方目录条目为已安装但缺少来源记录的插件补全 `plugin-sources.json`。
+    pub fn repair_sources_from_entries(
+        &mut self,
+        entries: &[IndexEntry],
+    ) -> Result<bool, String> {
+        let mut changed = false;
+        for entry in entries {
+            if self.sources.contains_key(&entry.id) {
+                continue;
+            }
+            let Some(info) = self.plugins.iter().find(|p| p.id() == Some(entry.id.as_str())) else {
+                continue;
+            };
+            if self.local_dir_root_for(&info.dir).is_some() {
+                continue;
+            }
+            let Some(manifest) = &info.manifest else {
+                continue;
+            };
+            self.sources.insert(
+                entry.id.clone(),
+                PluginSourceInfo {
+                    repo: entry.source.repo_label(),
+                    ref_: entry.source.ref_.clone(),
+                    subdir: entry.source.subdir.clone(),
+                    installed_version: manifest.version.clone(),
+                },
+            );
+            changed = true;
+        }
+        if changed {
+            self.save_sources()?;
+        }
+        Ok(changed)
     }
 
     pub fn record_source(

@@ -22,10 +22,15 @@ pub const EXPLORE_PAGE_SIZE: u32 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarketTab {
-    /// 已安装的外部插件管理列表（插件界面默认入口）。
+    /// 已安装插件列表（插件界面默认入口）。
     Installed,
+    /// 添加插件：从本地目录添加。
+    Local,
+    /// 添加插件：官方目录发现。
     Discover,
+    /// 添加插件：GitHub topic 探索。
     Explore,
+    /// 添加插件：GitHub 仓库地址。
     GitHub,
 }
 
@@ -208,6 +213,8 @@ fn save_explore_cache(raw: &str) -> Result<(), String> {
 pub struct PluginMarketState {
     pub open: bool,
     pub tab: MarketTab,
+    /// 当前查看详情的已安装插件目录；`Some` 时弹窗显示插件详情而非列表/添加页。
+    pub detail_dir: Option<PathBuf>,
     pub index_entries: Vec<IndexEntry>,
     pub index_loaded: bool,
     pub index_loading: bool,
@@ -253,6 +260,7 @@ impl PluginMarketState {
         Self {
             open: false,
             tab: MarketTab::Installed,
+            detail_dir: None,
             index_entries: Vec::new(),
             index_loaded: false,
             index_loading: false,
@@ -295,6 +303,11 @@ impl PluginMarketState {
         github::index_url()
     }
 
+    /// 只读取已缓存的官方索引条目（不触发网络请求），用于补全已安装插件的 GitHub 来源。
+    pub fn cached_index_entries() -> Result<Option<Vec<IndexEntry>>, String> {
+        Ok(load_index_cache()?.map(|(entries, _)| entries))
+    }
+
     pub fn is_update(latest: &str, current: &str) -> bool {
         github::version_newer(latest, current)
     }
@@ -320,22 +333,48 @@ impl PluginMarketState {
 
     pub fn open_dialog(&mut self, tab: MarketTab) {
         self.open = true;
+        self.detail_dir = None;
         self.local_preview = None;
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
         self.install_error = None;
         self.repo_discovery = None;
+        self.confirm_uninstall = None;
         self.switch_tab(tab);
     }
 
+    pub fn open_detail(&mut self, dir: PathBuf) {
+        self.detail_dir = Some(dir);
+        self.confirm_uninstall = None;
+        self.local_preview = None;
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail_dir = None;
+        self.confirm_uninstall = None;
+    }
+
+    pub fn open_add(&mut self, tab: MarketTab) {
+        self.detail_dir = None;
+        self.confirm_uninstall = None;
+        self.switch_tab(if tab == MarketTab::Installed {
+            MarketTab::Local
+        } else {
+            tab
+        });
+    }
+
     pub fn switch_tab(&mut self, tab: MarketTab) {
-        if tab != MarketTab::Installed {
+        if tab != MarketTab::Local {
             self.local_preview = None;
         }
+        self.detail_dir = None;
+        self.confirm_uninstall = None;
         self.tab = tab;
         match tab {
             MarketTab::Installed => {}
+            MarketTab::Local => {}
             MarketTab::Discover => self.ensure_index_loaded(),
             MarketTab::Explore => self.ensure_explore_loaded(),
             MarketTab::GitHub => {}
@@ -344,12 +383,14 @@ impl PluginMarketState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.detail_dir = None;
         self.local_preview = None;
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
         self.install_error = None;
         self.repo_discovery = None;
+        self.confirm_uninstall = None;
     }
 
     fn ensure_index_loaded(&mut self) {
@@ -508,6 +549,7 @@ impl PluginMarketState {
 
     /// 读取指定 GitHub 仓库的插件集合（`appdock-plugins.json`）或兼容单插件根 `plugin.json`。
     pub fn start_repo_discovery(&mut self, source: GitHubSource) {
+        self.detail_dir = None;
         self.tab = MarketTab::GitHub;
         self.preview = None;
         self.repo_discovery = None;
@@ -530,6 +572,7 @@ impl PluginMarketState {
     pub fn start_preview(&mut self, source: GitHubSource, expected_id: Option<String>) {
         // 允许新预览覆盖旧请求：token 自增后，旧请求即使晚到也会被 `poll_messages` 丢弃。
         // 预览与确认安装统一展示在「GitHub 仓库」页，从发现页点击安装也会自动切过去。
+        self.detail_dir = None;
         self.tab = MarketTab::GitHub;
         self.repo_discovery = None;
         self.preview = None;
@@ -562,6 +605,7 @@ impl PluginMarketState {
 
     /// 直接展示已发现并校验过的插件（多插件仓库选择或 GitHub 探索展开结果）。
     pub fn preview_plugin(&mut self, source: GitHubSource, manifest: PluginManifest) {
+        self.detail_dir = None;
         self.tab = MarketTab::GitHub;
         self.preview_token = self.preview_token.saturating_add(1);
         self.preview_loading = false;
@@ -758,6 +802,7 @@ impl PluginMarketState {
                             if github::version_newer(&manifest.version, &current_version) {
                                 let version = manifest.version.clone();
                                 self.open = true;
+                                self.detail_dir = None;
                                 self.tab = MarketTab::GitHub;
                                 self.repo_discovery = None;
                                 self.preview = Some(InstallPreview {
@@ -948,5 +993,22 @@ mod tests {
         assert_eq!(state.tab, MarketTab::GitHub);
         state.switch_tab(MarketTab::Installed);
         assert_eq!(state.tab, MarketTab::Installed);
+    }
+
+    #[test]
+    fn detail_and_add_flow_return_to_installed_list() {
+        let mut state = PluginMarketState::new();
+        state.open_dialog(MarketTab::Installed);
+        state.open_detail(PathBuf::from(r"C:\plugins\demo"));
+        assert_eq!(state.detail_dir.as_deref(), Some(Path::new(r"C:\plugins\demo")));
+        state.open_add(MarketTab::Local);
+        assert!(state.detail_dir.is_none());
+        assert_eq!(state.tab, MarketTab::Local);
+        state.open_detail(PathBuf::from(r"C:\plugins\demo"));
+        state.switch_tab(MarketTab::Installed);
+        assert!(state.detail_dir.is_none());
+        assert_eq!(state.tab, MarketTab::Installed);
+        state.open_add(MarketTab::Installed);
+        assert_eq!(state.tab, MarketTab::Local);
     }
 }
