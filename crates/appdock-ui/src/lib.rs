@@ -4015,6 +4015,7 @@ impl AppState {
             Ok(()) => {
                 self.market.local_preview = None;
                 self.market.switch_tab(MarketTab::Installed);
+                self.select_first_plugin_if_none();
                 if self.clamp_console_plugin_sizes() {
                     self.persist_console();
                 }
@@ -4058,6 +4059,7 @@ impl AppState {
                     self.persist_console();
                 }
                 self.market.close_detail();
+                self.select_first_plugin_if_none();
                 self.dock.push_toast(
                     ToastKind::Info,
                     ToastIcon::Folder,
@@ -4182,11 +4184,28 @@ impl AppState {
         changed
     }
 
+    fn select_first_plugin_if_none(&mut self) {
+        if self.market.detail_dir.is_none()
+            && let Some(dir) = self.plugins.plugins.first().map(|info| info.dir.clone())
+        {
+            self.market.open_detail(dir);
+        }
+    }
+
+    /// 从添加页返回插件列表，并尽量保持右侧详情可见。
+    pub fn plugin_market_show_list(&mut self) {
+        self.market.switch_tab(MarketTab::Installed);
+        self.select_first_plugin_if_none();
+    }
+
     pub fn plugin_market_open(&mut self, tab: MarketTab) {
         self.console.picker_open = false;
         self.console.app_menu = None;
         self.repair_plugin_sources();
         self.market.open_dialog(tab);
+        if self.market.tab == MarketTab::Installed {
+            self.select_first_plugin_if_none();
+        }
     }
 
     pub fn close_plugin_market(&mut self, _tx: &mut Tx) {
@@ -4242,6 +4261,7 @@ impl AppState {
             Ok(()) => {
                 self.market.confirm_uninstall = None;
                 self.market.close_detail();
+                self.select_first_plugin_if_none();
                 self.market.preview = None;
                 self.activity.post_message(
                     NewMessage::new(

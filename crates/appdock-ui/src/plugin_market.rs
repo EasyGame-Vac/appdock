@@ -345,6 +345,7 @@ impl PluginMarketState {
     }
 
     pub fn open_detail(&mut self, dir: PathBuf) {
+        self.tab = MarketTab::Installed;
         self.detail_dir = Some(dir);
         self.confirm_uninstall = None;
         self.local_preview = None;
