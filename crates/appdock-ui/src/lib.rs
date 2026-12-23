@@ -6418,4 +6418,63 @@ mod preference_tests {
         assert!(!s.dock.drawer_open);
         assert!(!s.is_library_page());
     }
+
+    #[test]
+    fn modal_open_keeps_titlebar_drag_available() {
+        use rune::{Env, Runtime, TitlebarAction};
+
+        let mut s = AppState::default();
+        s.console.pinned_apps.clear();
+        s.settings_open = true;
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("topbar-modal-drag")),
+            "modal drag layer should mount while a modal is open"
+        );
+
+        // 标题栏空白区域：按住并移动应触发窗口拖动，且不能关闭弹窗。
+        rt.pointer_move(500.0, 26.0);
+        rt.pointer_down(500.0, 26.0);
+        let mut action = rt.take_titlebar_action();
+        if action.is_none() {
+            rt.pointer_move(510.0, 26.0);
+            action = rt.take_titlebar_action();
+        }
+        rt.pointer_up(510.0, 26.0);
+        rt.frame(0.016);
+        assert!(
+            matches!(action, Some(TitlebarAction::Drag)),
+            "dragging blank titlebar area should move the window: {action:?}"
+        );
+        assert!(rt.state.settings_open, "拖动标题栏不应关闭弹窗");
+
+        // 顶栏交互控件区域被拖拽层挡住：按下不应拖动窗口，也不应触发顶栏按钮。
+        let (bx, by) = rt
+            .find("topbar-settings")
+            .expect("topbar settings button exists");
+        rt.pointer_move(bx, by);
+        rt.pointer_down(bx, by);
+        let blocked = rt.take_titlebar_action();
+        rt.pointer_move(bx + 8.0, by);
+        let blocked_after_move = rt.take_titlebar_action();
+        rt.pointer_up(bx + 8.0, by);
+        rt.frame(0.016);
+        assert!(blocked.is_none() && blocked_after_move.is_none());
+        assert!(rt.state.settings_open);
+
+        // 弹窗面板仍位于拖拽层之上，关闭按钮可正常点击。
+        let (cx, cy) = rt
+            .find("settings-close")
+            .expect("settings close button exists");
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(!rt.state.settings_open);
+    }
 }

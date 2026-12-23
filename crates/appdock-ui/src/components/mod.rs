@@ -177,73 +177,79 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(assistant::mascot_button(s));
     }
 
+    // 所有遮罩与弹窗分层挂载：先铺全部遮罩，再放弹窗层的透明标题栏拖拽层，
+    // 最后挂弹窗面板。这样打开弹窗时标题栏空白区仍可拖动窗口，面板覆盖的区域
+    // 也不会被拖拽层抢走点击。
+    let mut backdrops: Vec<El> = Vec::new();
+    let mut panels: Vec<El> = Vec::new();
+
     if s.nav_menu_open {
-        root = root.child(topbar::nav_menu_backdrop());
-        root = root.child(topbar::nav_menu(s));
+        backdrops.push(topbar::nav_menu_backdrop());
+        panels.push(topbar::nav_menu(s));
     }
     if s.is_library_page() && s.dock.drawer_open {
-        root = root.child(drawer::drawer_backdrop());
-        root = root.child(drawer::drawer(s, viewport));
+        backdrops.push(drawer::drawer_backdrop());
+        panels.push(drawer::drawer(s, viewport));
     }
     if s.activity_open {
-        root = root.child(activity_center::activity_backdrop());
-        root = root.child(activity_center::activity_panel(s, viewport));
+        backdrops.push(activity_center::activity_backdrop());
+        panels.push(activity_center::activity_panel(s, viewport));
     }
     if s.settings_open {
-        root = root.child(settings::settings_backdrop());
-        root = root.child(settings::settings_panel(s, viewport));
+        backdrops.push(settings::settings_backdrop());
+        panels.push(settings::settings_panel(s, viewport));
     }
     if let Some(id) = s
         .detail_modal
         .as_deref()
         .filter(|id| s.dock.app(id).is_some())
     {
-        root = root.child(detail::detail_modal_backdrop());
-        root = root.child(detail::detail_modal(s, id, viewport));
+        backdrops.push(detail::detail_modal_backdrop());
+        panels.push(detail::detail_modal(s, id, viewport));
     }
     if s.console.undo.is_some()
         && s.page == Page::Console
         && s.detail_app.is_none()
         && s.detail_modal.is_none()
     {
-        root = root.child(console::console_undo_bar(s));
+        panels.push(console::console_undo_bar(s));
     }
     if s.console.background_open {
-        root = root.child(console::background_backdrop());
-        root = root.child(console::background_panel(s, viewport));
+        backdrops.push(console::background_backdrop());
+        panels.push(console::background_panel(s, viewport));
     }
     if s.console.picker_open {
-        root = root.child(console::widget_picker_backdrop());
-        root = root.child(console::widget_picker(s, viewport));
+        backdrops.push(console::widget_picker_backdrop());
+        panels.push(console::widget_picker(s, viewport));
     }
     if s.market.open {
-        root = root.child(plugin_market::market_backdrop());
-        root = root.child(plugin_market::market_modal(s, viewport));
+        backdrops.push(plugin_market::market_backdrop());
+        panels.push(plugin_market::market_modal(s, viewport));
     }
     if s.console.folder_panel.is_some() {
-        root = root.child(console::folder_backdrop(s));
-        root = root.child(console::folder_panel(s, viewport));
+        backdrops.push(console::folder_backdrop(s));
+        panels.push(console::folder_panel(s, viewport));
     }
     if s.console.folder_drag.is_some() {
-        root = root.child(console::folder_drag_overlay(s));
+        panels.push(console::folder_drag_overlay(s));
     }
     if s.console.rename_folder.is_some() {
-        root = root.child(console::rename_backdrop());
-        root = root.child(console::rename_dialog(s, viewport));
+        backdrops.push(console::rename_backdrop());
+        panels.push(console::rename_dialog(s, viewport));
     }
     if s.devctl.logs.is_some() {
-        root = root.child(console::widgets::devctl_logs_backdrop());
-        root = root.child(console::widgets::devctl_logs_modal(s, viewport));
+        backdrops.push(console::widgets::devctl_logs_backdrop());
+        panels.push(console::widgets::devctl_logs_modal(s, viewport));
     }
     if s.console.app_menu.is_some() {
-        root = root.child(console::app_action_menu(s));
+        panels.push(console::app_action_menu(s));
     }
     if s.console.desktop_menu.is_some() {
-        root = root.child(console::desktop_context_menu(s));
+        panels.push(console::desktop_context_menu(s));
     }
     if s.assistant.open {
-        root = root.child(assistant::assistant_backdrop());
-        root = root.child(
+        backdrops.push(assistant::assistant_backdrop());
+        panels.push(
             el().key("assistant-layer")
                 .pin(Some(0.0), Some(topbar::TOPBAR_HEIGHT), Some(0.0), Some(0.0))
                 .center()
@@ -252,16 +258,27 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         );
     }
     if s.dock.modal_app.is_some() {
-        root = root.child(modal::uninstall_backdrop());
-        root = root.child(modal::uninstall_modal(s, viewport));
+        backdrops.push(modal::uninstall_backdrop());
+        panels.push(modal::uninstall_modal(s, viewport));
     }
     if s.ai_pending_plan().is_some() {
-        root = root.child(ai_modal::ai_confirm_backdrop());
-        root = root.child(ai_modal::ai_confirm_dialog(s, viewport));
+        backdrops.push(ai_modal::ai_confirm_backdrop());
+        panels.push(ai_modal::ai_confirm_dialog(s, viewport));
     }
     if s.debug_open {
-        root = root.child(debug_panel::debug_backdrop());
-        root = root.child(debug_panel::debug_panel(s, viewport));
+        backdrops.push(debug_panel::debug_backdrop());
+        panels.push(debug_panel::debug_panel(s, viewport));
+    }
+
+    let has_modal_surface = !backdrops.is_empty();
+    for backdrop in backdrops {
+        root = root.child(backdrop);
+    }
+    if has_modal_surface && !s.big_picture {
+        root = root.child(topbar::modal_drag_layer(s, insets, window_width));
+    }
+    for panel in panels {
+        root = root.child(panel);
     }
     // 始终挂载 Toast 栈，让最后一条 Toast 关闭/过期时也能播放退场动效。
     root = root.child(toasts::toasts_overlay(s));

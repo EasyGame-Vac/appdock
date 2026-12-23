@@ -577,6 +577,85 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
     bar.child(actions(s))
 }
 
+fn modal_drag_blocker(key: &'static str, x: f32, width: f32) -> El {
+    el().key(key)
+        .pin(Some(x), Some(0.0), None, None)
+        .w(width.max(0.0))
+        .h(TOPBAR_HEIGHT)
+        .fill(Color::TRANSPARENT)
+        .no_window_drag()
+        .preserve_focus_on_press(true)
+        .on_press(|_s: &mut AppState, _tx: &mut Tx| {})
+}
+
+/// 弹窗 / 浮层打开时盖在所有遮罩之上、弹窗面板之下的透明标题栏拖拽层：
+/// 保持弹窗对顶栏交互控件的隔离，同时让标题栏空白区域仍可拖动窗口与双击最大化。
+pub fn modal_drag_layer(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
+    let content_w = (window_width - insets.leading - insets.trailing).max(0.0);
+    let mut layer = el().key("topbar-modal-drag")
+        .pin(Some(insets.leading), Some(0.0), Some(insets.trailing), None)
+        .h(TOPBAR_HEIGHT)
+        .fill(Color::TRANSPARENT)
+        .preserve_focus_on_press(true)
+        .modal_exempt(true)
+        .window_drag();
+
+    let page_left = TOPBAR_PAD + BRAND_W + ROW_GAP;
+    layer = layer.child(modal_drag_blocker(
+        "topbar-modal-block-page",
+        page_left,
+        PAGE_SELECTOR_W,
+    ));
+
+    let mut content_right = page_left + PAGE_SELECTOR_W;
+    if s.is_library_page() {
+        let fixed = TOPBAR_PAD * 2.0
+            + insets.leading
+            + insets.trailing
+            + BRAND_W
+            + PAGE_SELECTOR_W
+            + LIBRARY_ACTIONS_W
+            + 1.0
+            + ACTIONS_W
+            + ROW_GAP * 6.0;
+        let search_w = (window_width - fixed).clamp(SEARCH_MIN_W, SEARCH_MAX_W);
+        let search_left = content_right + ROW_GAP;
+        layer = layer.child(modal_drag_blocker(
+            "topbar-modal-block-search",
+            search_left,
+            search_w,
+        ));
+        content_right = search_left + search_w;
+    }
+
+    let actions_left = content_w - TOPBAR_PAD - ACTIONS_W;
+    layer = layer.child(modal_drag_blocker(
+        "topbar-modal-block-actions",
+        actions_left,
+        ACTIONS_W,
+    ));
+
+    let dynamic_width = if s.page == crate::Page::Console && !s.console.edit_mode {
+        Some(2.0 * 34.0 + 4.0)
+    } else if s.is_library_page() {
+        Some(LIBRARY_ACTIONS_W)
+    } else {
+        None
+    };
+    if let Some(width) = dynamic_width {
+        let dynamic_right = actions_left - ROW_GAP - 1.0 - ROW_GAP;
+        let left = dynamic_right - width;
+        if left >= content_right - 0.5 {
+            layer = layer.child(modal_drag_blocker(
+                "topbar-modal-block-dynamic",
+                left,
+                width,
+            ));
+        }
+    }
+    layer
+}
+
 pub fn nav_menu_backdrop() -> El {
     el().key("nav-menu-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
