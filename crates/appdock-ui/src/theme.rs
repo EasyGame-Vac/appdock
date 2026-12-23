@@ -875,15 +875,10 @@ impl Viewport {
     }
 }
 
-/// 系统壁纸的中性遮罩透明度：只由背景设置（壁纸档位 / 柔和清透）决定，
-/// 不读取明暗或配色主题，保证切换主题时背景完全不变。
-/// 壁纸层固定用中性黑色叠加，遮罩强度比早期深色主题版本明显降低。
-pub fn wallpaper_veil_alpha(variant: u8, soft: bool) -> f32 {
-    match (variant, soft) {
-        (1, false) => 0.0,
-        (_, true) => 0.30,
-        _ => 0.14,
-    }
+/// 背景图片的中性暗色遮罩透明度：只由「背景亮度」决定，不读取明暗或配色主题，
+/// 保证切换主题时背景完全不变。壁纸层固定用中性黑色叠加。
+pub fn wallpaper_veil_alpha(brightness: crate::console::WallpaperBrightness) -> f32 {
+    brightness.veil_alpha()
 }
 
 /* ---------------- 动效 token ---------------- */
@@ -907,6 +902,13 @@ pub const SPRING_POP: SpringPair = motion_tok::pair::POP;
 /// 浮层遮罩：快速淡入淡出。
 pub fn overlay_fade() -> Transition {
     Transition::opacity().springs(SPRING_SNAP)
+}
+
+/// 模糊遮罩入场：遮罩与背景模糊立即到位，关闭时仍淡出。
+/// Rune 的 `backdrop_blur` 会随元素自身 opacity（含入场淡入）一起淡化，
+/// 若遮罩从透明淡入，弹窗入场动画期间背景会保持清晰、动画结束后才完全模糊。
+pub fn backdrop_fade() -> Transition {
+    Transition::asymmetric(Transition::none(), Transition::opacity()).springs(SPRING_SNAP)
 }
 
 /// 居中弹窗卡片：轻微上浮 + 放大 + 淡入。

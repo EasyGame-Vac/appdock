@@ -197,6 +197,8 @@ pub struct IndexEntry {
     pub api_version: u32,
     pub min_app_version: Option<String>,
     pub tags: Vec<String>,
+    /// 语言包条目的目标语言标签（如 `ja-JP` / `zh-TW`）；普通插件为 None。
+    pub locale: Option<String>,
 }
 
 impl IndexEntry {
@@ -477,6 +479,20 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
             }
         };
         let tags = parse_index_tags(item, pos)?;
+        let locale = match item.get("locale") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let tag = v
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("索引第 {pos} 项 locale 必须是非空字符串"))?;
+                if !appdock_i18n::valid_locale_tag(tag) {
+                    return Err(format!("索引第 {pos} 项 locale 不是有效语言标签：{tag}"));
+                }
+                Some(tag.to_string())
+            }
+        };
         entries.push(IndexEntry {
             name: if name.is_empty() {
                 source.repo.clone()
@@ -506,6 +522,7 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, String> {
             api_version,
             min_app_version,
             tags,
+            locale,
         });
     }
     Ok(entries)
@@ -1324,6 +1341,7 @@ mod tests {
               "icon": "sparkle",
               "apiVersion": 1,
               "minAppVersion": "0.1.0",
+              "locale": "ja-JP",
               "tags": ["演示", "工具", "演示"]
             }
           ]
@@ -1331,9 +1349,15 @@ mod tests {
         let entries = parse_index(index).unwrap();
         assert_eq!(entries[0].api_version, 1);
         assert_eq!(entries[0].min_app_version.as_deref(), Some("0.1.0"));
+        assert_eq!(entries[0].locale.as_deref(), Some("ja-JP"));
         assert_eq!(entries[0].tags, vec!["演示", "工具"]);
 
         assert!(parse_index(r#"{"schemaVersion":2,"plugins":[]}"#).is_err());
+        assert!(
+            parse_index(r#"{"plugins":[{"id":"x","repo":"owner/repo","locale":"bad tag"}]}"#)
+                .unwrap_err()
+                .contains("locale")
+        );
         assert!(
             parse_index(r#"{"plugins":[{"id":"core.fake","repo":"owner/repo"}]}"#)
                 .unwrap_err()

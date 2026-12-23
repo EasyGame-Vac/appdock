@@ -22,7 +22,7 @@ use crate::theme::*;
 pub use overlays::{
     app_action_menu, background_backdrop, background_panel, console_undo_bar,
     desktop_context_menu, folder_backdrop, folder_drag_overlay, folder_panel, rename_backdrop,
-    rename_dialog,
+    rename_dialog, widget_modal, widget_modal_backdrop,
 };
 pub use picker::{widget_picker, widget_picker_backdrop};
 
@@ -112,15 +112,7 @@ fn dock_bar(s: &AppState) -> El {
         items_row
             .key("console-dock")
             .h(64.0)
-            .px(14.0)
-            .radius(20.0)
-            .fill(panel_bg())
-            .border(1.0, card_border())
-            .shadow(
-                10.0,
-                28.0,
-                black(if is_dark() { 0.38 } else { 0.10 }),
-            ),
+            .px(4.0),
     )
 }
 
@@ -234,7 +226,6 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll_x()
-        .scroll_x_wheel(true)
         .scroll_snap_type(ScrollSnapType::x_mandatory())
         .on_wheel(|s: &mut AppState, e: WheelEvent, tx: &mut Tx| {
             if s.console.drag.as_ref().is_some_and(|drag| drag.active) {
@@ -550,9 +541,19 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
         .items_center()
         .gap(0.0);
     if pages > 1 {
+        let mut pills = row()
+            .key("console-pager-pills")
+            .h(24.0)
+            .px(6.0)
+            .radius(12.0)
+            .items_center()
+            .justify_center()
+            .fill(black(0.32))
+            .border(1.0, white(0.16))
+            .shadow(4.0, 10.0, black(0.28));
         for i in 0..pages {
             let active = i == active_page;
-            dots = dots.child(
+            pills = pills.child(
                 el().key(format!("console-dot-{i}"))
                     .role("button")
                     .label(format!("第 {} 页", i + 1))
@@ -561,7 +562,7 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                     .cursor(Cursor::Pointer)
                     .size(28.0, 28.0)
                     .radius(9.0)
-                    .hover_fill(overlay(0.07))
+                    .hover_fill(white(0.10))
                     .press_scale(0.94)
                     .center()
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -572,11 +573,12 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                         el().key(format!("console-dot-pill-{i}"))
                             .size(if active { 22.0 } else { 6.0 }, 6.0)
                             .radius(3.0)
-                            .fill(if active { accent_color() } else { overlay(0.24) })
+                            .fill(if active { accent_color() } else { white(0.62) })
                             .frame_motion(Curve::tween(0.15, Easing::EASE_OUT)),
                     ),
             );
         }
+        dots = dots.child(pills);
     }
 
     /* ---------- 根布局 ---------- */

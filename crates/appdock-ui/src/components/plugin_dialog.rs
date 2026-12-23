@@ -123,7 +123,7 @@ pub(crate) fn build_dialog_overlays(
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .backdrop_blur(10.0)
             .fill(scrim(0.62))
-            .transition(overlay_fade());
+            .transition(backdrop_fade());
         if let Some((action, args)) = dismiss.clone() {
             let target = Arc::clone(&target);
             backdrop = backdrop.on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -199,7 +199,8 @@ pub(crate) fn build_dialog_overlays(
                 pad_y: None,
                 scroll: false,
                 surface: PluginSurface::None,
-                children: dialog.children.clone(),
+                drag: None,
+                 children: dialog.children.clone(),
             });
             card = card.child(render_tree_at(
                 s,
@@ -381,6 +382,7 @@ mod tests {
             }],
             pages: Vec::new(),
             themes: Vec::new(),
+            locales: Vec::new(),
             dir: std::path::PathBuf::from("test-widget"),
         };
         s.plugins.plugins = vec![crate::plugins::PluginInfo {
@@ -476,7 +478,8 @@ mod tests {
             pad_y: None,
             scroll: false,
             surface: PluginSurface::None,
-            children: vec![PluginUiNode::Dialog(dialog)],
+            drag: None,
+             children: vec![PluginUiNode::Dialog(dialog)],
         });
         let s = fake_widget_state(ui);
         let overlays = widget_dialog_overlays(&s);

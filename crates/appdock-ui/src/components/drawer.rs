@@ -19,7 +19,7 @@ pub fn drawer_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.62))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.close_drawer())
 }
 

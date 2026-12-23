@@ -124,15 +124,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .fill(bg())
         .hover_motion_within(HOVER_IN, HOVER_OUT);
 
-    // 全应用背景：当前 Windows 桌面壁纸 + 固定中性遮罩（不含任何主题色，切主题不变）；
-    // 编辑桌面切换为「纯色背景」时隐藏壁纸与遮罩。
+    // 全应用背景：系统桌面壁纸或自定义图片 + 中性暗色遮罩；纯色背景时隐藏壁纸与遮罩。
     let wallpaper = s.wallpaper_pixels();
-    let wallpaper_on = wallpaper.is_some() && s.console.wallpaper_variant != 2;
+    let wallpaper_on = wallpaper.is_some()
+        && s.console.wallpaper_source != crate::console::WallpaperSource::Solid;
     if wallpaper_on && let Some(pixels) = wallpaper.as_ref() {
-        let alpha = theme::wallpaper_veil_alpha(
-            s.console.wallpaper_variant,
-            s.console.wallpaper_soft,
-        );
+        let alpha = theme::wallpaper_veil_alpha(s.console.wallpaper_brightness);
         root = root.child(
             el().key("app-wallpaper")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -181,6 +178,27 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // 右下角小坞全身像入口：所有页面（含全屏大屏模式）显示，仅助手面板打开时隐藏。
     if !s.assistant.open {
         root = root.child(assistant::mascot_button(s));
+    }
+
+    // 所有小组件的统一二级详情弹窗：挂在控制台内容区上方，插件 dialog 与应用弹窗在其上方。
+    // 直接挂到根节点（不套默认淡入的中间层），遮罩与背景模糊才能在弹窗入场的首帧立即到位。
+    if s.console_widget_modal.is_some() {
+        root = root.child(
+            console::widget_modal_backdrop().pin(
+                Some(0.0),
+                Some(topbar::TOPBAR_HEIGHT),
+                Some(0.0),
+                Some(0.0),
+            ),
+        );
+        if let Some(modal) = console::widget_modal(s, viewport) {
+            root = root.child(modal.pin(
+                Some(0.0),
+                Some(topbar::TOPBAR_HEIGHT),
+                Some(0.0),
+                Some(0.0),
+            ));
+        }
     }
 
     // 插件小组件的声明式二级弹窗（dialog 节点）：挂在控制台内容区上方、顶栏下方，
@@ -278,15 +296,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     for backdrop in backdrops {
-        root = root.child(
-            el().pin(
-                Some(0.0),
-                Some(topbar::TOPBAR_HEIGHT),
-                Some(0.0),
-                Some(0.0),
-            )
-            .child(backdrop),
-        );
+        root = root.child(backdrop.pin(
+            Some(0.0),
+            Some(topbar::TOPBAR_HEIGHT),
+            Some(0.0),
+            Some(0.0),
+        ));
     }
     for panel in panels {
         root = root.child(panel);

@@ -282,6 +282,13 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
             .gap(3.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
+            })
+            .on_wheel(|_s: &mut AppState, e: rune::WheelEvent, tx: &mut Tx| {
+                let vertical = e.dy.abs() > 0.01 && e.dy.abs() >= e.dx.abs();
+                if vertical && !e.touch {
+                    tx.forward_wheel_to("music-playlist");
+                }
+                false
             });
         for (index, track) in console.music_tracks.iter().enumerate() {
             let is_current = current_index == Some(index);

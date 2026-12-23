@@ -35,7 +35,7 @@ use appdock_core::plugins::{PluginManifest, PluginThemeDef, PluginThemeRef};
 use appdock_core::{AppItem, Dock, ToastIcon, ToastKind, UninstallOutcome};
 use console::{
     AppMenuState, ConsoleState, ConsoleUndo, DeskDrag, DeskItemKind, DeskResize, PickerTab,
-    WidgetKind,
+    WallpaperBrightness, WallpaperSource, WidgetKind,
 };
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
@@ -647,6 +647,8 @@ pub struct AppState {
     pub(crate) console_drop_snap: Option<(u64, f64)>,
     /// 刚拖拽落位项的收尾动效：起始帧略缩小 / 半透明，下一帧用 0.12s 回弹到正常大小。
     pub(crate) console_drop_landing: Option<ConsoleDropLanding>,
+    /// 控制台小组件二级弹窗当前展开的桌面项 id。
+    pub(crate) console_widget_modal: Option<u64>,
     /// 分页精确触控板 / 触摸手势累计状态（避免与鼠标滚轮 notch 逻辑互相干扰）。
     pub(crate) console_page_wheel: ConsolePageWheelState,
     /// 系统媒体控制（SMTC）桥接状态：最新快照、封面纹理与后台轮询句柄（懒启动）。
@@ -663,6 +665,8 @@ pub struct AppState {
     pub settings_open: bool,
     /// 设置面板当前选中的左侧分类。
     pub settings_section: SettingsSection,
+    /// 设置面板的语言下拉框是否展开。
+    pub settings_language_open: bool,
     /// Debug 调试面板是否打开。
     pub debug_open: bool,
     /// Debug 面板内最近一次操作（如重启）的错误信息。
@@ -691,12 +695,12 @@ pub struct AppState {
     scan_cache_saved_at: Option<f64>,
     /// 上一次已提示的插件主题不可用错误（用于状态变化时只提示一次）。
     theme_error: Option<String>,
-    /// 当前由插件主题错误弹出的 Toast 文本（错误恢复时移除，避免残留）。
-    theme_notice: Option<String>,
+    /// 上一次已提示的活动记录读写错误（由统一通知分发）。
+    activity_storage_error: Option<String>,
     host_activity: HostActivitySync,
     icons: RefCell<IconCache>,
-    /// 系统桌面壁纸缓存：`None` 尚未加载，`Some(None)` 加载失败。
-    wallpaper: RefCell<Option<Option<Pixels>>>,
+    /// 壁纸纹理缓存：`None` 尚未加载；`Some((来源 key, 像素))` 缓存当前来源的加载结果（失败为 `None`）。
+    wallpaper: RefCell<Option<(String, Option<Pixels>)>>,
 }
 
 /// 精确触控板 / 触摸分页手势累计状态：一次手势最多翻一页，结束后 / 空闲后重新武装。
@@ -723,10 +727,7 @@ pub(crate) struct ConsoleDropLanding {
 impl Default for AppState {
     fn default() -> Self {
         let prefs = Preferences::load();
-        crate::i18n::init_i18n(&config_dir().join("locales"));
-        if let Err(e) = crate::i18n::apply_language_pref(&prefs.language) {
-            eprintln!("AppDock: 应用界面语言失败：{e}");
-        }
+        init_i18n();
         let mut dock = Dock::new();
         dock.set_auto_check_updates(prefs.auto_check_updates);
         dock.set_watch_running(prefs.watch_running);
@@ -751,6 +752,7 @@ impl Default for AppState {
             console_widget_press: None,
             console_drop_snap: None,
             console_drop_landing: None,
+            console_widget_modal: None,
             console_page_wheel: ConsolePageWheelState::default(),
             media_session: MediaSessionState::default(),
             console_apps_seeded: false,
@@ -761,6 +763,7 @@ impl Default for AppState {
             market: PluginMarketState::new(),
             settings_open: false,
             settings_section: SettingsSection::Appearance,
+            settings_language_open: false,
             debug_open: false,
             debug_error: None,
             nav_menu_open: false,
@@ -778,7 +781,7 @@ impl Default for AppState {
             assistant: assistant_state,
             scan_cache_saved_at: None,
             theme_error: None,
-            theme_notice: None,
+            activity_storage_error: None,
             host_activity: HostActivitySync::default(),
             icons: RefCell::new(IconCache::default()),
             wallpaper: RefCell::new(None),
@@ -1600,8 +1603,49 @@ impl AppState {
             self.dock.push_toast(
                 ToastKind::Warn,
                 ToastIcon::Folder,
-                format!("无法打开配置目录：{e}"),
+                format!("无法打开目录：{e}"),
             );
+        }
+    }
+
+    /// 创建并打开外部语言包目录（`%APPDATA%\AppDock\locales`）。
+    pub fn open_locale_dir(&mut self) {
+        let dir = config_dir().join("locales");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Folder,
+                format!("无法创建语言包目录：{e}"),
+            );
+            return;
+        }
+        if let Err(e) = appdock_core::actions::open_folder(&dir.display().to_string()) {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Folder,
+                format!("无法打开语言包目录：{e}"),
+            );
+        }
+    }
+
+    /// 把包含当前全部文案 key 的语言包模板导出到外部语言包目录。
+    pub fn export_locale_template(&mut self) {
+        let dir = config_dir().join("locales");
+        match crate::i18n::export_template(&dir) {
+            Ok(path) => {
+                self.dock.push_toast(
+                    ToastKind::Ok,
+                    ToastIcon::Check,
+                    format!("已导出语言包模板：{}", path.display()),
+                );
+            }
+            Err(e) => {
+                self.dock.push_toast(
+                    ToastKind::Warn,
+                    ToastIcon::Info,
+                    format!("导出语言包模板失败：{e}"),
+                );
+            }
         }
     }
 
@@ -1615,6 +1659,7 @@ impl AppState {
         if let Err(e) = crate::i18n::apply_language_pref(&self.prefs.language) {
             eprintln!("AppDock: 应用界面语言失败：{e}");
         }
+        self.settings_language_open = false;
         self.save_prefs();
     }
 
@@ -1666,21 +1711,56 @@ impl AppState {
             })
     }
 
-    /// 同步插件主题错误状态：错误出现/变化时弹一条简短提示，错误恢复时移除该提示。
+    /// 同步插件主题错误状态：通过统一通知提示，错误恢复时清理对应 Toast。
     fn sync_plugin_theme(&mut self) -> bool {
         let current = self.plugin_theme_error();
         if current == self.theme_error {
             return false;
         }
-        if let Some(old) = self.theme_notice.take() {
-            self.dock.toasts.retain(|toast| toast.text != old);
-        }
         self.theme_error = current.clone();
         if let Some(detail) = current {
             let message = "插件主题不可用，已回退内置配色";
             eprintln!("AppDock: {detail}；{message}");
-            self.dock.push_toast(ToastKind::Warn, ToastIcon::Info, message);
-            self.theme_notice = Some(message.to_string());
+            self.notify(
+                Notice::error(
+                    ActivitySource::host("设置"),
+                    "插件主题不可用",
+                    message,
+                    detail,
+                )
+                .key("plugin-theme-fallback"),
+            );
+        } else {
+            self.resolve_notification("plugin-theme-fallback");
+        }
+        true
+    }
+
+    /// 同步活动记录读写错误：统一走 Notice，不在活动中心内嵌横幅。
+    fn sync_activity_storage_error(&mut self) -> bool {
+        let current = self
+            .activity
+            .persist_error
+            .clone()
+            .or_else(|| self.activity.load_error().map(str::to_string));
+        if current == self.activity_storage_error {
+            return false;
+        }
+        self.activity_storage_error = current.clone();
+        if let Some(detail) = current {
+            self.notify(
+                Notice::error(
+                    ActivitySource::host("活动中心"),
+                    "活动记录读写失败",
+                    "活动记录读写失败，详情见提示",
+                    detail,
+                )
+                .key("activity-storage-error")
+                .activity(false)
+                .sticky(true),
+            );
+        } else {
+            self.resolve_notification("activity-storage-error");
         }
         true
     }
@@ -1726,32 +1806,62 @@ impl AppState {
         self.icons.borrow_mut().pixels_for(app)
     }
 
-    /// 当前系统桌面壁纸（缩放为 1920×1080 内的 RGBA 纹理，懒加载并缓存）。
+    /// 当前背景图片（系统桌面壁纸或自定义图片，缩放为 1920×1080 内的 RGBA 纹理，按来源缓存）。
     pub fn wallpaper_pixels(&self) -> Option<Pixels> {
-        let mut slot = self.wallpaper.borrow_mut();
-        if slot.is_none() {
-            let candidates = [
-                appdock_core::wallpaper::system_wallpaper_path(),
-                appdock_core::wallpaper::transcoded_wallpaper_path(),
-            ];
-            let mut loaded = None;
-            for path in candidates.into_iter().flatten() {
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
-                };
-                if let Ok((w, h, rgba)) = rune::raster_rgba_contain(
-                    &bytes,
-                    1920,
-                    1080,
-                    rune::ImageLimits::new(),
-                ) {
-                    loaded = Some(Pixels::from_rgba(w, h, rgba));
-                    break;
-                }
+        let (key, candidates): (String, Vec<PathBuf>) = match self.console.wallpaper_source {
+            WallpaperSource::Solid => return None,
+            WallpaperSource::Custom => {
+                let raw = self
+                    .console
+                    .wallpaper_custom
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())?;
+                let path = PathBuf::from(raw);
+                (format!("custom:{}", path.display()), vec![path])
             }
-            *slot = Some(loaded);
+            WallpaperSource::System => {
+                let candidates: Vec<PathBuf> = [
+                    appdock_core::wallpaper::system_wallpaper_path(),
+                    appdock_core::wallpaper::transcoded_wallpaper_path(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let key = format!(
+                    "system:{}",
+                    candidates
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                );
+                (key, candidates)
+            }
+        };
+        let mut slot = self.wallpaper.borrow_mut();
+        if let Some((cached_key, pixels)) = slot.as_ref()
+            && cached_key == &key
+        {
+            return pixels.clone();
         }
-        slot.as_ref().and_then(|pixels| pixels.clone())
+        let mut loaded = None;
+        for path in candidates {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Ok((w, h, rgba)) = rune::raster_rgba_contain(
+                &bytes,
+                1920,
+                1080,
+                rune::ImageLimits::new(),
+            ) {
+                loaded = Some(Pixels::from_rgba(w, h, rgba));
+                break;
+            }
+        }
+        *slot = Some((key, loaded.clone()));
+        loaded
     }
 
     /// 供弹窗的 `modal_tx` / `on_escape` 回调使用。
@@ -1824,6 +1934,7 @@ impl AppState {
     /// 关闭所有覆盖在主界面上的弹窗与浮层（顶栏始终可操作时，切换入口前统一清理）。
     pub fn close_all_overlays(&mut self) {
         self.settings_open = false;
+        self.settings_language_open = false;
         self.nav_menu_open = false;
         self.activity_open = false;
         self.market.close();
@@ -1841,6 +1952,7 @@ impl AppState {
         self.console.folder_drag = None;
         self.console.rename_folder = None;
         self.console.rename_error = None;
+        self.console_widget_modal = None;
         self.console.app_menu = None;
         self.console.desktop_menu = None;
         self.console.menu_dismiss_item = None;
@@ -2064,6 +2176,21 @@ impl AppState {
         {
             self.console.folder_panel = None;
             return true;
+        }
+        if let Some(item_id) = self.console_widget_modal {
+            let valid = self.page == Page::Console
+                && self.detail_modal.is_none()
+                && self.console.items.iter().any(|i| {
+                    i.id == item_id
+                        && matches!(
+                            i.kind,
+                            DeskItemKind::Plugin { .. } | DeskItemKind::System
+                        )
+                });
+            if !valid {
+                self.console_widget_modal = None;
+                return true;
+            }
         }
         if let Some(fid) = self.console.rename_folder
             && !self
@@ -2350,6 +2477,9 @@ impl AppState {
         let snapshot = self.console.items.clone();
         let slots = self.console.slots.clone();
         if let Some(kind) = self.console.remove_item(id) {
+            if self.console_widget_modal == Some(id) {
+                self.console_widget_modal = None;
+            }
             if kind.widget_plugin() == Some(WidgetKind::Music)
                 && !self.console.has_kind(WidgetKind::Music)
             {
@@ -2478,13 +2608,72 @@ impl AppState {
         self.persist_console();
     }
 
-    pub fn console_set_wallpaper_variant(&mut self, variant: u8) {
-        self.console.wallpaper_variant = variant.min(2);
+    pub fn console_set_wallpaper_source(&mut self, source: WallpaperSource) {
+        if self.console.wallpaper_source == source {
+            return;
+        }
+        self.console.wallpaper_source = source;
+        self.wallpaper.replace(None);
         self.persist_console();
     }
 
+    pub fn console_set_wallpaper_brightness(&mut self, brightness: WallpaperBrightness) {
+        if self.console.wallpaper_brightness == brightness {
+            return;
+        }
+        self.console.wallpaper_brightness = brightness;
+        self.persist_console();
+    }
+
+    /// 兼容旧接口：0 系统壁纸标准 / 1 系统壁纸通透 / 2 纯色 / 3 自定义图片。
+    pub fn console_set_wallpaper_variant(&mut self, variant: u8) {
+        match variant.min(3) {
+            0 => {
+                self.console_set_wallpaper_source(WallpaperSource::System);
+                if self.console.wallpaper_brightness != WallpaperBrightness::Soft {
+                    self.console_set_wallpaper_brightness(WallpaperBrightness::Standard);
+                }
+            }
+            1 => {
+                self.console_set_wallpaper_source(WallpaperSource::System);
+                if self.console.wallpaper_brightness != WallpaperBrightness::Soft {
+                    self.console_set_wallpaper_brightness(WallpaperBrightness::Clear);
+                }
+            }
+            2 => self.console_set_wallpaper_source(WallpaperSource::Solid),
+            _ => self.console_set_wallpaper_source(WallpaperSource::Custom),
+        }
+    }
+
+    /// 旧版壁纸档位值（仅用于状态导出与兼容接口）。
+    pub fn console_legacy_wallpaper_variant(&self) -> u8 {
+        match self.console.wallpaper_source {
+            WallpaperSource::Solid => 2,
+            WallpaperSource::Custom => 3,
+            WallpaperSource::System => {
+                if self.console.wallpaper_brightness == WallpaperBrightness::Clear {
+                    1
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// 兼容旧接口：柔和 true = Soft；false 仅从 Soft 回到 Standard，保留 Clear。
     pub fn console_set_wallpaper_soft(&mut self, soft: bool) {
-        self.console.wallpaper_soft = soft;
+        if soft {
+            self.console_set_wallpaper_brightness(WallpaperBrightness::Soft);
+        } else if self.console.wallpaper_brightness == WallpaperBrightness::Soft {
+            self.console_set_wallpaper_brightness(WallpaperBrightness::Standard);
+        }
+    }
+
+    pub fn console_set_custom_wallpaper(&mut self, path: Option<String>) {
+        self.console.wallpaper_custom = path
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        self.wallpaper.replace(None);
         self.persist_console();
     }
 
@@ -2507,6 +2696,7 @@ impl AppState {
         self.console.background_open = false;
         self.console.picker_open = false;
         self.console.menu_dismiss_item = None;
+        self.console_widget_modal = None;
         self.console_set_edit_mode(true);
     }
 
@@ -3059,6 +3249,10 @@ impl AppState {
             self.console.folder_drag = None;
             return true;
         }
+        if self.console_widget_modal.is_some() {
+            self.console_widget_modal = None;
+            return true;
+        }
         if self.console.desktop_menu.is_some() {
             self.console.desktop_menu = None;
             return true;
@@ -3092,6 +3286,30 @@ impl AppState {
     pub fn console_close_folder_panel(&mut self, _tx: &mut Tx) {
         self.console.folder_panel = None;
         self.console.folder_drag = None;
+    }
+
+    /// 打开小组件 / 系统功能卡片的二级详情弹窗（宿主统一渲染，全部小组件共用）。
+    pub fn console_open_widget_modal(&mut self, item_id: u64) {
+        if self.console.edit_mode {
+            return;
+        }
+        let valid = self.console.item(item_id).is_some_and(|item| {
+            matches!(
+                item.kind,
+                DeskItemKind::Plugin { .. } | DeskItemKind::System
+            )
+        });
+        if !valid {
+            return;
+        }
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.menu_dismiss_item = None;
+        self.console_widget_modal = Some(item_id);
+    }
+
+    pub fn console_close_widget_modal(&mut self, _tx: &mut Tx) {
+        self.console_widget_modal = None;
     }
 
     /// 从文件夹面板 / 桌面文件夹预览直接拖出 App 时的拖拽状态。
@@ -3762,6 +3980,7 @@ impl AppState {
 
     pub fn poll_plugins(&mut self, now: f64) -> bool {
         let mut changed = self.sync_plugin_theme();
+        changed |= self.sync_activity_storage_error();
         let visible = self.plugins_visible();
         let (polled_changed, toasts) = self.plugins.poll_messages();
         if polled_changed && self.clamp_console_plugin_sizes() {
@@ -3965,9 +4184,42 @@ impl AppState {
     pub fn plugin_reload(&mut self) {
         self.plugins.reload();
         self.repair_plugin_sources();
+        self.report_plugin_load_errors(true);
         if self.clamp_console_plugin_sizes() {
             self.persist_console();
         }
+    }
+
+    /// 将已安装插件清单加载错误汇总到统一通知（列表只保留「加载失败」状态）。
+    fn report_plugin_load_errors(&mut self, toast: bool) -> bool {
+        let errors: Vec<String> = self
+            .plugins
+            .plugins
+            .iter()
+            .filter_map(|info| {
+                info.error.as_ref().map(|err| {
+                    format!(
+                        "{}（{}）：{err}",
+                        info.display_name(),
+                        info.dir.display()
+                    )
+                })
+            })
+            .collect();
+        if errors.is_empty() {
+            return self.resolve_notification("plugin-load-errors");
+        }
+        let count = errors.len();
+        self.notify(
+            Notice::error(
+                ActivitySource::host("插件管理"),
+                format!("{count} 个插件加载失败"),
+                "部分已安装插件加载失败，详情见活动中心",
+                errors.join("\n"),
+            )
+            .key("plugin-load-errors")
+            .toast(toast),
+        )
     }
 
     pub fn plugin_open_dir(&mut self) {
@@ -4032,6 +4284,28 @@ impl AppState {
 
     pub fn poll_market(&mut self) -> bool {
         let (mut changed, effects) = self.market.poll_messages();
+        if let Some(error) = self.market.add_input_error.take() {
+            changed |= self.notify(
+                Notice::error(
+                    ActivitySource::host("插件管理"),
+                    "插件来源无效",
+                    "插件来源无效，详情见活动中心",
+                    error,
+                )
+                .key("plugin-add-source-input-error"),
+            );
+        }
+        if let Some(error) = self.market.add_history_error.take() {
+            changed |= self.notify(
+                Notice::error(
+                    ActivitySource::host("插件管理"),
+                    "扫描记录读写失败",
+                    "扫描记录读写失败，详情见活动中心",
+                    error,
+                )
+                .key("plugin-add-source-history-error"),
+            );
+        }
         for effect in effects {
             match effect {
                 MarketEffect::Installed { source, manifest } => {
@@ -4168,10 +4442,32 @@ impl AppState {
                         Notice::error(
                             ActivitySource::host("插件管理"),
                             "插件添加失败",
-                            "添加插件失败，详情见添加插件页面与活动中心",
+                            "添加插件失败，详情见活动中心",
                             error,
                         )
                         .key("plugin-install-result"),
+                    );
+                }
+                MarketEffect::SourceScanFailed { source, error } => {
+                    changed |= self.notify(
+                        Notice::error(
+                            ActivitySource::host("插件管理"),
+                            format!("插件来源扫描失败：{source}"),
+                            "插件来源扫描失败，详情见活动中心",
+                            format!("来源：{source}\n{error}"),
+                        )
+                        .key(format!("plugin-add-source-scan-error-{source}")),
+                    );
+                }
+                MarketEffect::SourceScanWarnings { source, errors } => {
+                    changed |= self.notify(
+                        Notice::error(
+                            ActivitySource::host("插件管理"),
+                            format!("插件来源部分加载失败：{source}"),
+                            "部分插件无法加载，详情见活动中心",
+                            format!("来源：{source}\n{}", errors.join("\n")),
+                        )
+                        .key(format!("plugin-add-source-scan-warnings-{source}")),
                     );
                 }
             }
@@ -4211,6 +4507,7 @@ impl AppState {
         self.console.picker_open = false;
         self.console.app_menu = None;
         self.repair_plugin_sources();
+        self.report_plugin_load_errors(false);
         self.market.open_dialog(tab);
         if self.market.tab == MarketTab::Installed {
             self.select_first_plugin_if_none();
@@ -5407,8 +5704,11 @@ impl AppState {
                         .cloned()
                         .collect::<Vec<_>>(),
                     "wallpaper": {
-                        "variant": self.console.wallpaper_variant,
-                        "soft": self.console.wallpaper_soft,
+                        "source": self.console.wallpaper_source.key(),
+                        "brightness": self.console.wallpaper_brightness.key(),
+                        "custom_path": self.console.wallpaper_custom,
+                        "variant": self.console_legacy_wallpaper_variant(),
+                        "soft": self.console.wallpaper_brightness == WallpaperBrightness::Soft,
                     },
                     "edit_mode": self.console.edit_mode,
                     "has_undo": self.console.undo.is_some(),
@@ -5602,33 +5902,106 @@ impl AppState {
                 Ok(json!({"ok": true, "item_id": item_id, "undoable": true}))
             }
             "set_wallpaper" => {
+                let source = args.get("source").and_then(|v| v.as_u64());
+                let brightness = args.get("brightness").and_then(|v| v.as_u64());
                 let variant = args.get("variant").and_then(|v| v.as_u64());
                 let soft = args.get("soft").and_then(|v| v.as_bool());
-                if variant.is_none() && soft.is_none() {
-                    return Err("至少提供 variant（0–2）或 soft（布尔）之一".into());
+                let custom_path = args
+                    .get("custom_path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty());
+                if source.is_none()
+                    && brightness.is_none()
+                    && variant.is_none()
+                    && soft.is_none()
+                    && custom_path.is_none()
+                {
+                    return Err(
+                        "至少提供 source（0–2）、brightness（0–2）、custom_path（字符串）或旧参数 variant/soft 之一"
+                            .into(),
+                    );
+                }
+                if let Some(path) = custom_path {
+                    let file = PathBuf::from(path);
+                    if !file.is_file() {
+                        return Err(format!("自定义背景图片不存在：{path}"));
+                    }
+                    self.console_set_custom_wallpaper(Some(path.to_string()));
                 }
                 if let Some(v) = variant {
-                    if v > 2 {
-                        return Err("variant 只能是 0（标准）/ 1（通透）/ 2（纯色）".into());
+                    if v > 3 {
+                        return Err(
+                            "variant 只能是 0（标准）/ 1（通透）/ 2（纯色）/ 3（自定义图片）"
+                                .into(),
+                        );
+                    }
+                    if v == 3
+                        && self
+                            .console
+                            .wallpaper_custom
+                            .as_deref()
+                            .map(str::trim)
+                            .is_none_or(str::is_empty)
+                    {
+                        return Err("variant=3 需要先通过 custom_path 设置自定义背景图片".into());
                     }
                     self.console_set_wallpaper_variant(v as u8);
+                }
+                if let Some(value) = source {
+                    let source = match value {
+                        0 => WallpaperSource::System,
+                        1 => WallpaperSource::Solid,
+                        2 => {
+                            if self
+                                .console
+                                .wallpaper_custom
+                                .as_deref()
+                                .map(str::trim)
+                                .is_none_or(str::is_empty)
+                            {
+                                return Err("source=2（自定义图片）需要先通过 custom_path 设置图片".into());
+                            }
+                            WallpaperSource::Custom
+                        }
+                        _ => return Err("source 只能是 0（系统壁纸）/ 1（纯色背景）/ 2（自定义图片）".into()),
+                    };
+                    self.console_set_wallpaper_source(source);
                 }
                 if let Some(soft) = soft {
                     self.console_set_wallpaper_soft(soft);
                 }
+                if let Some(value) = brightness {
+                    let brightness = match value {
+                        0 => WallpaperBrightness::Clear,
+                        1 => WallpaperBrightness::Standard,
+                        2 => WallpaperBrightness::Soft,
+                        _ => return Err("brightness 只能是 0（清亮）/ 1（标准）/ 2（柔和）".into()),
+                    };
+                    self.console_set_wallpaper_brightness(brightness);
+                }
+                let legacy_variant = self.console_legacy_wallpaper_variant();
+                let legacy_soft = self.console.wallpaper_brightness == WallpaperBrightness::Soft;
                 self.ai_record_activity(
                     "wallpaper",
                     "OpenCode 调整了控制台背景",
                     format!(
-                        "壁纸档位 {} · 遮罩 {}",
-                        self.console.wallpaper_variant,
-                        if self.console.wallpaper_soft { "柔和" } else { "清透" }
+                        "背景 {} · 亮度 {}",
+                        match self.console.wallpaper_source {
+                            WallpaperSource::System => "系统壁纸",
+                            WallpaperSource::Solid => "纯色背景",
+                            WallpaperSource::Custom => "自定义图片",
+                        },
+                        self.console.wallpaper_brightness.label()
                     ),
                 );
                 Ok(json!({
                     "ok": true,
-                    "variant": self.console.wallpaper_variant,
-                    "soft": self.console.wallpaper_soft,
+                    "source": self.console.wallpaper_source.key(),
+                    "brightness": self.console.wallpaper_brightness.key(),
+                    "variant": legacy_variant,
+                    "soft": legacy_soft,
+                    "custom_path": self.console.wallpaper_custom,
                 }))
             }
             "apply_console_order" => {
@@ -6506,12 +6879,47 @@ mod preference_tests {
 
     #[test]
     fn wallpaper_veil_depends_only_on_background_settings() {
-        // 遮罩透明度只由背景档位与柔和清透决定，不接收明暗/配色主题参数。
-        assert_eq!(theme::wallpaper_veil_alpha(0, false), 0.14);
-        assert_eq!(theme::wallpaper_veil_alpha(1, false), 0.0);
-        assert_eq!(theme::wallpaper_veil_alpha(0, true), 0.30);
-        assert_eq!(theme::wallpaper_veil_alpha(1, true), 0.30);
-        assert_eq!(theme::wallpaper_veil_alpha(2, true), 0.30);
+        // 遮罩透明度只由背景亮度决定，不接收明暗/配色主题参数。
+        assert_eq!(theme::wallpaper_veil_alpha(WallpaperBrightness::Clear), 0.0);
+        assert_eq!(theme::wallpaper_veil_alpha(WallpaperBrightness::Standard), 0.14);
+        assert_eq!(theme::wallpaper_veil_alpha(WallpaperBrightness::Soft), 0.30);
+    }
+
+    #[test]
+    fn custom_wallpaper_loads_and_panel_exposes_custom_entry() {
+        use rune::{Env, Runtime};
+
+        let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon.png");
+        assert!(icon.is_file(), "test image exists: {}", icon.display());
+        let mut s = AppState::default();
+        s.console.wallpaper_source = WallpaperSource::Custom;
+        s.console.wallpaper_custom = Some(icon.to_string_lossy().into_owned());
+        assert!(s.wallpaper_pixels().is_some(), "custom image loads as background");
+
+        s.console.wallpaper_source = WallpaperSource::Solid;
+        assert!(s.wallpaper_pixels().is_none(), "solid background skips image loading");
+
+        s.console.wallpaper_custom = Some("Z:\\definitely-missing\\bg.png".into());
+        s.console.wallpaper_source = WallpaperSource::Custom;
+        assert!(s.wallpaper_pixels().is_none(), "missing custom image falls back to none");
+
+        let mut s = AppState::default();
+        s.console.background_open = true;
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .collect();
+        assert!(keys.iter().any(|key| key == "bg-variant-system"));
+        assert!(keys.iter().any(|key| key == "bg-variant-2"));
+        assert!(keys.iter().any(|key| key == "bg-variant-3"));
+        assert!(keys.iter().any(|key| key == "bg-brightness-clear"));
+        assert!(keys.iter().any(|key| key == "bg-brightness-standard"));
+        assert!(keys.iter().any(|key| key == "bg-brightness-soft"));
+        assert!(keys.iter().any(|key| key == "bg-custom-pick"));
     }
 
     #[test]
@@ -6580,6 +6988,7 @@ mod preference_tests {
     #[test]
     fn missing_plugin_theme_falls_back_and_reports_once() {
         let mut s = AppState::default();
+        s.activity.disable_persist();
         s.dock.toasts.clear();
         s.prefs.color_theme = theme::ColorTheme::Ocean;
         s.prefs.plugin_theme = Some(PluginThemeRef::new("missing.theme", "aurora"));
@@ -6601,6 +7010,26 @@ mod preference_tests {
         s.prefs.plugin_theme = None;
         assert!(s.sync_plugin_theme());
         assert!(s.plugin_theme_error().is_none());
+        assert!(s.dock.toasts.is_empty());
+    }
+
+    #[test]
+    fn activity_storage_errors_use_unified_notice() {
+        let mut s = AppState::default();
+        s.activity.disable_persist();
+        s.dock.toasts.clear();
+        s.activity.persist_error = Some("磁盘只读".into());
+        assert!(s.sync_activity_storage_error());
+        let toast = s
+            .dock
+            .toasts
+            .iter()
+            .find(|t| t.text == "活动记录读写失败，详情见提示")
+            .expect("activity storage toast");
+        assert!(toast.sticky);
+        assert!(!s.sync_activity_storage_error());
+        s.activity.persist_error = None;
+        assert!(s.sync_activity_storage_error());
         assert!(s.dock.toasts.is_empty());
     }
 
@@ -7057,6 +7486,47 @@ mod preference_tests {
         let folder = s.console.item(1).unwrap();
         assert_eq!((folder.w, folder.h), (metrics.cols as u8, metrics.rows as u8));
         s.console_end_resize(true);
+    }
+
+    #[test]
+    fn widget_modal_accepts_system_and_plugin_and_escape_closes() {
+        let mut s = AppState::default();
+        s.console.items = vec![
+            console::DeskItem {
+                id: 1,
+                kind: console::DeskItemKind::System,
+                w: 3,
+                h: 2,
+            },
+            console::DeskItem {
+                id: 2,
+                kind: console::DeskItemKind::Plugin {
+                    plugin_id: "demo.plugin".into(),
+                    widget_id: "demo".into(),
+                },
+                w: 2,
+                h: 2,
+            },
+            console::DeskItem {
+                id: 3,
+                kind: console::DeskItemKind::Folder {
+                    name: "F".into(),
+                    apps: vec![],
+                },
+                w: 2,
+                h: 2,
+            },
+        ];
+        s.console_widget_modal = None;
+        s.console_open_widget_modal(3);
+        assert_eq!(s.console_widget_modal, None, "folder uses folder panel, not widget modal");
+        s.console_open_widget_modal(2);
+        assert_eq!(s.console_widget_modal, Some(2));
+        s.console_open_widget_modal(1);
+        assert_eq!(s.console_widget_modal, Some(1));
+        let mut tx = Tx::default();
+        assert!(s.console_escape(&mut tx));
+        assert_eq!(s.console_widget_modal, None);
     }
 
     #[test]

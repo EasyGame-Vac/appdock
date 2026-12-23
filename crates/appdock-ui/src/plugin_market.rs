@@ -35,6 +35,8 @@ pub enum MarketTab {
     Explore,
     /// 添加插件：GitHub 仓库地址。
     GitHub,
+    /// 官方目录中的语言包：纯数据插件，一键安装。
+    LocalePacks,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +117,10 @@ pub enum MarketEffect {
     },
     /// 待添加列表中的插件安装失败。
     PendingInstallFailed { error: String },
+    /// 添加插件来源扫描失败。
+    SourceScanFailed { source: String, error: String },
+    /// 添加插件来源中部分插件无法加载。
+    SourceScanWarnings { source: String, errors: Vec<String> },
 }
 
 enum MarketMsg {
@@ -376,6 +382,8 @@ pub struct PluginMarketState {
     history_persistence: bool,
     /// 当前待添加插件列表对应的来源卡片；关闭弹窗后清空，下次打开时从历史自动重新扫描。
     pub add_sources: Vec<AddPluginSource>,
+    /// 非消息线程直接产生的通知效果（由下一次 `poll_messages` 交给 AppState 统一分发）。
+    pending_effects: Vec<MarketEffect>,
     pub preview: Option<InstallPreview>,
     pub preview_loading: bool,
     pub preview_error: Option<String>,
@@ -428,6 +436,7 @@ impl PluginMarketState {
             add_source_history: Vec::new(),
             history_persistence: true,
             add_sources: Vec::new(),
+            pending_effects: Vec::new(),
             preview: None,
             preview_loading: false,
             preview_error: None,
@@ -452,6 +461,22 @@ impl PluginMarketState {
             return;
         }
         self.add_input_error = None;
+        if let Some(index) = self
+            .add_sources
+            .iter()
+            .position(|source| source.input.eq_ignore_ascii_case(&cleaned))
+        {
+            let existing = &self.add_sources[index];
+            let retryable = existing.error.is_some()
+                || (existing.entries.is_empty() && !existing.loading);
+            if retryable {
+                self.add_sources.remove(index);
+            } else {
+                // 已在待添加列表中：重复扫描视为幂等操作，不显示错误提示。
+                self.add_input = TextEdit::default();
+                return;
+            }
+        }
         if !self
             .add_source_history
             .iter()
@@ -476,12 +501,21 @@ impl PluginMarketState {
             .iter()
             .any(|source| source.input.eq_ignore_ascii_case(cleaned))
         {
-            return Err("该来源已在待添加列表中".into());
+            return Ok(());
         }
         let local_path = local_source_path(cleaned);
         if should_scan_local_source(cleaned) {
             let (_root, entries) = appdock_core::plugins::scan_local_plugin_dir(&local_path)
                 .map_err(|e| format!("无法扫描本地目录：{e}"))?;
+            let errors: Vec<String> = entries
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .error
+                        .as_ref()
+                        .map(|error| format!("{}：{error}", entry.dir.display()))
+                })
+                .collect();
             let entries = entries
                 .into_iter()
                 .map(|entry| PendingPluginEntry {
@@ -496,9 +530,15 @@ impl PluginMarketState {
                 input: cleaned.to_string(),
                 loading: false,
                 error: None,
-                errors: Vec::new(),
+                errors: errors.clone(),
                 entries,
             });
+            if !errors.is_empty() {
+                self.pending_effects.push(MarketEffect::SourceScanWarnings {
+                    source: cleaned.to_string(),
+                    errors,
+                });
+            }
             if persist_history {
                 self.persist_add_sources_history();
             }
@@ -540,11 +580,15 @@ impl PluginMarketState {
                         self.add_source_next_id = self.add_source_next_id.saturating_add(1);
                         self.add_sources.push(AddPluginSource {
                             id: self.add_source_next_id,
-                            input,
+                            input: input.clone(),
                             loading: false,
-                            error: Some(error),
+                            error: Some(error.clone()),
                             errors: Vec::new(),
                             entries: Vec::new(),
+                        });
+                        self.pending_effects.push(MarketEffect::SourceScanFailed {
+                            source: input,
+                            error,
                         });
                     }
                 }
@@ -621,6 +665,51 @@ impl PluginMarketState {
             };
             let _ = tx.send(MarketMsg::PendingInstalled {
                 target: target_for_thread,
+                result,
+            });
+            if let Some(wake) = &wake {
+                wake();
+            }
+        });
+    }
+
+    /// 从官方目录条目一键安装（或更新）纯数据语言包。
+    ///
+    /// 与通用插件安装流程分开：安装前校验远端清单 id / locales 声明，
+    /// 安装成功后保留插件市场窗口以便继续查看安装状态。
+    pub fn install_locale_entry(&mut self, entry: IndexEntry) {
+        if self.installing {
+            return;
+        }
+        if entry.locale.is_none() {
+            self.install_error = Some("该条目不是语言包".into());
+            return;
+        }
+        if let Some(reason) = Self::entry_incompatible_reason(&entry) {
+            self.install_error = Some(reason);
+            return;
+        }
+        self.installing = true;
+        self.install_error = None;
+        let expected_id = entry.id.clone();
+        let source = entry.source.clone();
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        thread::spawn(move || {
+            let result = github::fetch_github_manifest(&source).and_then(|manifest| {
+                if manifest.id != expected_id {
+                    return Err(format!(
+                        "仓库中的插件 id 为 {}，与目录条目 {} 不一致",
+                        manifest.id, expected_id
+                    ));
+                }
+                if manifest.locales.is_empty() {
+                    return Err(format!("插件 {} 未声明 locales，不是语言包", expected_id));
+                }
+                github::install_github_plugin(&source, &PluginState::plugins_dir(), Some(&manifest))
+            });
+            let _ = tx.send(MarketMsg::Install {
+                source: source.clone(),
                 result,
             });
             if let Some(wake) = &wake {
@@ -706,11 +795,18 @@ impl PluginMarketState {
     pub fn switch_tab(&mut self, tab: MarketTab) {
         self.detail_dir = None;
         self.confirm_uninstall = None;
-        self.tab = if tab == MarketTab::Installed {
-            MarketTab::Installed
-        } else {
-            MarketTab::Local
+        self.tab = match tab {
+            MarketTab::Installed => MarketTab::Installed,
+            MarketTab::LocalePacks => MarketTab::LocalePacks,
+            _ => MarketTab::Local,
         };
+        if self.tab == MarketTab::LocalePacks {
+            self.ensure_index_loaded();
+            if !self.index_loading {
+                // 缓存可能来自加入语言包条目之前；先展示缓存再后台刷新一次。
+                self.refresh_index();
+            }
+        }
     }
 
     pub fn close(&mut self) {
@@ -1054,7 +1150,7 @@ impl PluginMarketState {
 
     pub fn poll_messages(&mut self) -> (bool, Vec<MarketEffect>) {
         let mut changed = false;
-        let mut effects = Vec::new();
+        let mut effects = std::mem::take(&mut self.pending_effects);
         loop {
             match self.rx.try_recv() {
                 Ok(MarketMsg::Index(result)) => {
@@ -1137,7 +1233,9 @@ impl PluginMarketState {
                     match result {
                         Ok(manifest) => {
                             self.install_error = None;
-                            self.open = false;
+                            if self.tab != MarketTab::LocalePacks {
+                                self.open = false;
+                            }
                             self.preview = None;
                             self.repo_discovery = None;
                             effects.push(MarketEffect::Installed { source, manifest });
@@ -1259,10 +1357,17 @@ impl PluginMarketState {
                         continue;
                     };
                     source.loading = false;
+                    let source_input = source.input.clone();
                     match result {
                         Ok(discovery) => {
                             source.error = None;
                             source.errors = discovery.errors;
+                            if !source.errors.is_empty() {
+                                effects.push(MarketEffect::SourceScanWarnings {
+                                    source: source_input,
+                                    errors: source.errors.clone(),
+                                });
+                            }
                             source.entries = discovery
                                 .plugins
                                 .into_iter()
@@ -1276,6 +1381,10 @@ impl PluginMarketState {
                                 .collect();
                         }
                         Err(e) => {
+                            effects.push(MarketEffect::SourceScanFailed {
+                                source: source_input,
+                                error: e.clone(),
+                            });
                             source.error = Some(e);
                             source.errors.clear();
                             source.entries.clear();
@@ -1389,6 +1498,7 @@ mod tests {
             api_version,
             min_app_version: min_app_version.map(str::to_string),
             tags: Vec::new(),
+            locale: None,
         }
     }
 
@@ -1410,6 +1520,12 @@ mod tests {
         assert_eq!(state.tab, MarketTab::Local);
         state.switch_tab(MarketTab::Installed);
         assert_eq!(state.tab, MarketTab::Installed);
+        // 预置 loading，避免测试访问真实缓存/网络。
+        state.index_loading = true;
+        state.switch_tab(MarketTab::LocalePacks);
+        assert_eq!(state.tab, MarketTab::LocalePacks);
+        state.switch_tab(MarketTab::Local);
+        assert_eq!(state.tab, MarketTab::Local);
     }
 
     #[test]
@@ -1501,7 +1617,12 @@ mod tests {
             source.entries[0].origin,
             PendingPluginOrigin::Local { .. }
         ));
-        let source_id = source.id;
+        state.add_input.replace_text(&base.display().to_string());
+        state.submit_add_source();
+        assert_eq!(state.add_sources.len(), 1);
+        assert!(state.add_input_error.is_none());
+        assert!(state.add_input.text.is_empty());
+        let source_id = state.add_sources[0].id;
         state.remove_add_source(source_id);
         assert!(state.add_sources.is_empty());
 

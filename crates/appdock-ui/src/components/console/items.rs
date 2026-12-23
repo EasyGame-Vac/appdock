@@ -16,6 +16,16 @@ use crate::theme::*;
 fn accent_color() -> Color {
     crate::theme::accent()
 }
+
+/// 桌面壁纸上的 App 名称：固定白色文字，加深色描边与轻投影，
+/// 对齐 Windows 桌面图标标签的对比度策略（不随明暗主题改为深色字）。
+fn desktop_label_text(label: El) -> El {
+    label
+        .color(Color::WHITE)
+        .text_stroke(1.25, black(0.78))
+        .text_shadow(0.0, 1.5, 3.5, black(0.55))
+}
+
 const CAPTION_H: f32 = 22.0;
 const FOLDER_PREVIEW_DRAG_SLOP: f32 = 6.0;
 
@@ -148,6 +158,9 @@ fn widget_drag_claims(item_id: u64, content: El) -> El {
             .drag_threshold(DIRECT_DRAG_SLOP)
             .claims_drag_axis(true)
             .press_group()
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                s.console_open_widget_modal(item_id);
+            })
             .on_drag(item_drag_handler(item_id))
             .child(content),
     );
@@ -356,18 +369,16 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         .padding((4.0 * visual_scale).clamp(2.0, 6.0))
         .child(shell)
         .child(
-            text(app.name.clone())
-                .font(name_font)
-                .color(if editing || ghost {
-                    foreground()
-                } else {
-                    foreground().alpha(0.84)
-                })
-                .group_color(foreground())
-                .align(Align::Center)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
+            // 桌面图标名称直接压在壁纸上，采用 Windows 桌面风格：白字 + 深色描边/投影，
+            // 不跟随主题前景色，避免浅色壁纸上低对比度。
+            desktop_label_text(
+                text(app.name.clone())
+                    .font(name_font)
+                    .align(Align::Center)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            ),
         );
     let is_source = !ghost
         && s.console
@@ -887,10 +898,16 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
     };
     let item_id = item.id;
     let editing = s.console.edit_mode && !ghost;
-    let card_pressed = !ghost && !editing && s.console_widget_press == Some(item_id);
+    let modal_open = !ghost && s.console_widget_modal == Some(item_id);
+    let card_pressed =
+        !ghost && !editing && !modal_open && s.console_widget_press == Some(item_id);
     let card_h = h_px;
-    let body = widget_body(s, item, card_h);
-    let body = if editing { body.inert() } else { body };
+    let body = if modal_open {
+        el().w_full().h_full()
+    } else {
+        let body = widget_body(s, item, card_h);
+        if editing { body.inert() } else { body }
+    };
     let card_header = widget_header(item_id, item_title.clone(), item_icon);
     let card = col()
         .key(format!("widget-card-{item_id}"))
@@ -986,6 +1003,9 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
             .hover_motion(HOVER_IN, HOVER_OUT)
             .press_motion(PRESS_IN, PRESS_OUT)
             .click_slop(DIRECT_DRAG_SLOP)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                s.console_open_widget_modal(item_id);
+            })
             .on_drag(item_drag_handler(item_id))
             .long_press_delay(Duration::from_millis(480))
             .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
@@ -1088,11 +1108,17 @@ fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
 fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     let item_id = item.id;
     let editing = s.console.edit_mode && !ghost;
+    let modal_open = !ghost && s.console_widget_modal == Some(item_id);
     let card_h = h_px;
     let grid = tile_grid(s, w_px, card_h);
-    let tools = render_system_tools(s, item_id, &grid);
-    let tools = if editing { tools.inert() } else { tools };
-    let card_pressed = !ghost && !editing && s.console_widget_press == Some(item_id);
+    let tools = if modal_open {
+        el().w_full().h_full()
+    } else {
+        let tools = render_system_tools(s, item_id, &grid);
+        if editing { tools.inert() } else { tools }
+    };
+    let card_pressed =
+        !ghost && !editing && !modal_open && s.console_widget_press == Some(item_id);
     let card_header = widget_header(item_id, "系统功能".into(), &icons::GRID);
     let card = col()
         .key("system-card")
@@ -1188,6 +1214,9 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
             .hover_motion(HOVER_IN, HOVER_OUT)
             .press_motion(PRESS_IN, PRESS_OUT)
             .click_slop(DIRECT_DRAG_SLOP)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                s.console_open_widget_modal(item_id);
+            })
             .on_drag(item_drag_handler(item_id))
             .long_press_delay(Duration::from_millis(480))
             .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
@@ -1214,6 +1243,55 @@ pub fn render_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
 /// 拖拽时跟随指针的浮起预览：只保留元素视觉，不附带编辑角标、缩放手柄与交互。
 pub fn render_ghost(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32) -> El {
     render_item_with(s, item, w_px, h_px, true).inert()
+}
+
+/// 小组件二级弹窗内的放大内容：所有内置与插件小组件统一由宿主按给定宽高渲染。
+/// 打开弹窗时桌面卡片正文会被隐藏，避免同一份内容 / 控件 key 同时挂载两份。
+pub(super) fn render_widget_modal_body(
+    s: &AppState,
+    item: &DeskItem,
+    width: f32,
+    height: f32,
+) -> Option<El> {
+    let item_id = item.id;
+    match &item.kind {
+        DeskItemKind::Plugin {
+            plugin_id,
+            widget_id,
+        } => {
+            let body = widgets::render_plugin(s, item_id, plugin_id, widget_id, height);
+            Some(
+                col().key(format!("widget-modal-body-{item_id}"))
+                    .w_full()
+                    .h_full()
+                    .min_h(0.0)
+                    .child(body),
+            )
+        }
+        DeskItemKind::System => {
+            let gap = 16.0;
+            let tile_w = ((width - gap * 3.0) / 4.0).clamp(80.0, 160.0);
+            let grid = TileGrid {
+                pad: 0.0,
+                header_gap: 0.0,
+                gap,
+                inner_h: (height - 20.0).max(80.0),
+                mini: tile_w,
+                max_cols: 4,
+            };
+            let tools = render_system_tools(s, item_id, &grid);
+            Some(
+                col().key(format!("widget-modal-body-{item_id}"))
+                    .w_full()
+                    .h_full()
+                    .min_h(0.0)
+                    .items_center()
+                    .justify_center()
+                    .child(col().w_full().h(220.0).child(tools)),
+            )
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

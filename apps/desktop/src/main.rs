@@ -130,6 +130,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('k') {
         s.settings_open = false;
+        s.settings_language_open = false;
         s.nav_menu_open = false;
         s.console.desktop_menu = None;
         s.console.background_open = false;
@@ -170,6 +171,10 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.settings_open {
+            if s.settings_language_open {
+                s.settings_language_open = false;
+                return true;
+            }
             s.settings_open = false;
             return true;
         }
@@ -259,6 +264,12 @@ fn scene_plugin_page(s: &mut AppState) {
 fn scene_plugin_market(s: &mut AppState) {
     prime_console(s);
     s.plugin_market_open(appdock_ui::plugin_market::MarketTab::Discover);
+    s.market.prime_index_blocking();
+}
+
+fn scene_plugin_locales(s: &mut AppState) {
+    prime_console(s);
+    s.plugin_market_open(appdock_ui::plugin_market::MarketTab::LocalePacks);
     s.market.prime_index_blocking();
 }
 
@@ -474,6 +485,12 @@ fn scene_hero_update(s: &mut AppState) {
 fn scene_settings(s: &mut AppState) {
     s.dock.prime_blocking();
     s.settings_open = true;
+}
+
+fn scene_settings_language(s: &mut AppState) {
+    s.dock.prime_blocking();
+    s.settings_open = true;
+    s.settings_language_open = true;
 }
 
 fn scene_activity(s: &mut AppState) {
@@ -697,6 +714,7 @@ fn main() {
             ("plugin", scene_plugin),
             ("plugin-page", scene_plugin_page),
             ("plugin-market", scene_plugin_market),
+            ("plugin-locales", scene_plugin_locales),
             ("plugin-github", scene_plugin_github),
             ("plugin-explore", scene_plugin_explore),
             ("plugin-multi", scene_plugin_multi),
@@ -708,6 +726,7 @@ fn main() {
             ("uninstall", scene_uninstall),
             ("hero-update", scene_hero_update),
             ("settings", scene_settings),
+            ("settings-language", scene_settings_language),
             ("activity", scene_activity),
             ("activity-tasks", scene_activity_tasks),
             ("toast", scene_toast),

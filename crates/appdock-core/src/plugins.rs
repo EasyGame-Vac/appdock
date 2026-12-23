@@ -106,6 +106,9 @@ pub struct PluginPageDef {
     pub fill: bool,
 }
 
+/// 单个插件可声明的最多语言包数量。
+pub const PLUGIN_LOCALES_MAX: usize = 16;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginManifest {
     pub id: String,
@@ -118,6 +121,9 @@ pub struct PluginManifest {
     pub widgets: Vec<PluginWidgetDef>,
     pub pages: Vec<PluginPageDef>,
     pub themes: Vec<PluginThemeDef>,
+    /// 纯数据语言包声明：语言标签列表，对应插件目录下 `locales/<locale>.json`。
+    /// 仅声明 `locales` 的插件不需要 `entry`，也不会启动外部进程。
+    pub locales: Vec<String>,
     pub dir: PathBuf,
 }
 
@@ -159,6 +165,7 @@ impl PluginManifest {
             && self.widgets == other.widgets
             && self.pages == other.pages
             && self.themes == other.themes
+            && self.locales == other.locales
     }
 }
 
@@ -678,6 +685,33 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
 
     let themes = parse_themes(obj)?;
 
+    let locales_arr = match obj.get("locales") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return Err("plugin.json 的 locales 必须是语言标签字符串数组".into()),
+    };
+    let mut locales: Vec<String> = Vec::new();
+    for item in locales_arr {
+        let tag = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "locales 只能包含非空语言标签字符串".to_string())?;
+        if !appdock_i18n::valid_locale_tag(tag) {
+            return Err(format!("locales 包含无效语言标签：{tag}"));
+        }
+        if locales
+            .iter()
+            .any(|existing| appdock_i18n::normalize_tag(existing) == appdock_i18n::normalize_tag(tag))
+        {
+            return Err(format!("locales 语言标签重复：{tag}"));
+        }
+        if locales.len() >= PLUGIN_LOCALES_MAX {
+            return Err(format!("locales 最多声明 {PLUGIN_LOCALES_MAX} 种语言"));
+        }
+        locales.push(tag.to_string());
+    }
+
     let mut entry: Vec<String> = Vec::new();
     match obj.get("entry") {
         None | Some(Value::Null) => {}
@@ -707,8 +741,8 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
                 .into(),
         );
     }
-    if !has_ui && themes.is_empty() {
-        return Err("plugin.json 至少需要声明一个 widgets、pages 或 themes 条目".into());
+    if !has_ui && themes.is_empty() && locales.is_empty() {
+        return Err("plugin.json 至少需要声明一个 widgets、pages、themes 或 locales 条目".into());
     }
 
     Ok(PluginManifest {
@@ -722,6 +756,7 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         widgets,
         pages,
         themes,
+        locales,
         dir: dir.to_path_buf(),
     })
 }
@@ -891,13 +926,56 @@ fn parse_themes(obj: &serde_json::Map<String, Value>) -> Result<Vec<PluginThemeD
     Ok(themes)
 }
 
+/// 校验清单声明的数据语言包文件：每个语言标签都必须在 `locales/*.json` 中找到有效译文。
+fn validate_declared_locales(manifest: &PluginManifest) -> Result<(), String> {
+    if manifest.locales.is_empty() {
+        return Ok(());
+    }
+    let locale_dir = manifest.dir.join("locales");
+    let entries = std::fs::read_dir(&locale_dir).map_err(|e| {
+        format!(
+            "插件 {} 声明了语言包，但无法读取语言包目录 {}：{e}",
+            manifest.id,
+            locale_dir.display()
+        )
+    })?;
+    let mut found: HashSet<String> = HashSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取语言包目录失败：{e}"))?;
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let info = appdock_i18n::validate_locale_pack_file(&path).map_err(|e| {
+            format!(
+                "插件 {} 的语言包 {} 无效：{e}",
+                manifest.id,
+                path.display()
+            )
+        })?;
+        found.insert(appdock_i18n::normalize_tag(&info.code));
+    }
+    for declared in &manifest.locales {
+        let normalized = appdock_i18n::normalize_tag(declared);
+        if !found.contains(&normalized) {
+            return Err(format!(
+                "插件 {} 声明了语言包 {declared}，但 locales 目录中缺少对应的有效 .json 文件",
+                manifest.id
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn load_manifest_from_dir(dir: &Path) -> Result<PluginManifest, String> {
     let path = dir.join("plugin.json");
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("无法读取 {}：{e}", path.display()))?;
-    let value: Value = serde_json::from_str(&text)
+    let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))?;
-    parse_manifest(&value, dir)
+    let manifest = parse_manifest(&value, dir)?;
+    validate_declared_locales(&manifest)?;
+    Ok(manifest)
 }
 
 /// 解析一个搜索根目录下的插件候选目录：支持单插件目录（根目录有 plugin.json）、
@@ -1767,6 +1845,17 @@ impl PluginAlign {
     }
 }
 
+/// 声明式布局的拖拽重排配置：`source` 节点作为拖拽手柄，带 `action` 的节点作为放置目标。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginDrag {
+    pub group: String,
+    pub id: String,
+    pub source: bool,
+    pub label: Option<String>,
+    pub action: Option<String>,
+    pub args: Value,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginLayout {
     pub gap: f32,
@@ -1780,6 +1869,7 @@ pub struct PluginLayout {
     pub pad_y: Option<f32>,
     pub scroll: bool,
     pub surface: PluginSurface,
+    pub drag: Option<PluginDrag>,
     pub children: Vec<PluginUiNode>,
 }
 
@@ -2152,6 +2242,7 @@ fn parse_layout(obj: &Value, is_row: bool, depth: usize, count: &mut usize) -> R
     let pad_y = parse_opt_pad("padY")?;
     let scroll = obj.get("scroll").and_then(Value::as_bool).unwrap_or(false);
     let surface = PluginSurface::parse(obj.get("surface").and_then(Value::as_str))?;
+    let drag = parse_layout_drag(obj)?;
     let children = parse_children(obj, depth, count)?;
     Ok(PluginLayout {
         gap,
@@ -2165,8 +2256,77 @@ fn parse_layout(obj: &Value, is_row: bool, depth: usize, count: &mut usize) -> R
         pad_y,
         scroll,
         surface,
+        drag,
         children,
     })
+}
+
+fn parse_drag_id(obj: &Value, key: &str) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || !valid_id(trimmed) {
+                Err(format!(
+                    "{key} 必须是合法标识（字母数字、点、下划线、中划线，且不超过 64 字符）"
+                ))
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(format!("{key} 必须是字符串")),
+    }
+}
+
+fn parse_layout_drag(obj: &Value) -> Result<Option<PluginDrag>, String> {
+    let source = obj.get("dragSource").and_then(Value::as_bool).unwrap_or(false);
+    let label = match obj.get("dragLabel") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.chars().take(80).collect()),
+        Some(_) => return Err("dragLabel 必须是字符串".into()),
+    };
+    let action = match obj.get("dragAction") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 128 {
+                return Err("dragAction 必须是非空字符串（最多 128 字符）".into());
+            }
+            Some(trimmed.to_string())
+        }
+        Some(_) => return Err("dragAction 必须是字符串".into()),
+    };
+    let has_drag = obj.get("dragGroup").is_some()
+        || obj.get("dragId").is_some()
+        || obj.get("dragSource").is_some()
+        || label.is_some()
+        || action.is_some()
+        || obj.get("dragArgs").is_some();
+    if !has_drag {
+        return Ok(None);
+    }
+    let group = parse_drag_id(obj, "dragGroup")?
+        .ok_or_else(|| "拖拽节点缺少 dragGroup".to_string())?;
+    let id = parse_drag_id(obj, "dragId")?
+        .ok_or_else(|| "拖拽节点缺少 dragId".to_string())?;
+    if !source && action.is_none() {
+        return Err("拖拽节点需要 dragSource=true 或提供 dragAction".into());
+    }
+    let mut args = obj.get("dragArgs").cloned().unwrap_or_else(|| json!({}));
+    if args.is_null() {
+        args = json!({});
+    }
+    if !args.is_object() {
+        return Err("dragArgs 必须是对象".into());
+    }
+    Ok(Some(PluginDrag {
+        group,
+        id,
+        source,
+        label,
+        action,
+        args,
+    }))
 }
 
 fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<PluginUiNode, String> {
@@ -3301,6 +3461,62 @@ mod tests {
             .unwrap_err()
             .contains("source")
         );
+    }
+
+    #[test]
+    fn parses_locale_only_manifest_and_validates_locale_files() {
+        let value = json!({
+            "id": "locale.ja-JP",
+            "name": "日本語",
+            "version": "1.0.0",
+            "description": "Japanese language pack",
+            "author": "tester",
+            "apiVersion": 1,
+            "locales": ["ja-JP"]
+        });
+        let manifest = parse_manifest(&value, Path::new(".")).unwrap();
+        assert!(manifest.entry.is_empty());
+        assert!(manifest.widgets.is_empty());
+        assert!(manifest.pages.is_empty());
+        assert!(manifest.themes.is_empty());
+        assert_eq!(manifest.locales, vec!["ja-JP"]);
+
+        let mut bad = value.clone();
+        bad["locales"] = json!(["x"]);
+        assert!(parse_manifest(&bad, Path::new(".")).is_err());
+        let mut bad = value.clone();
+        bad["locales"] = json!(["ja-JP", "ja_jp"]);
+        assert!(parse_manifest(&bad, Path::new(".")).is_err());
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove("locales");
+        assert!(parse_manifest(&missing, Path::new(".")).is_err());
+
+        let dir = std::env::temp_dir().join(format!(
+            "appdock-locale-manifest-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("locales")).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&value).unwrap(),
+        )
+        .unwrap();
+        let pack = json!({
+            "locale": "ja-JP",
+            "name": "日本語",
+            "messages": { "设置": "設定" }
+        });
+        std::fs::write(
+            dir.join("locales").join("ja-JP.json"),
+            serde_json::to_string_pretty(&pack).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_manifest_from_dir(&dir).unwrap();
+        assert_eq!(loaded.locales, vec!["ja-JP"]);
+        std::fs::remove_file(dir.join("locales").join("ja-JP.json")).unwrap();
+        assert!(load_manifest_from_dir(&dir).unwrap_err().contains("ja-JP"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

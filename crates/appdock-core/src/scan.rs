@@ -305,13 +305,40 @@ try {
 
         let uninstall = get_str(sub, "UninstallString").unwrap_or_default();
         let quiet = get_str(sub, "QuietUninstallString").unwrap_or_default();
-        let install_dir = get_str(sub, "InstallLocation")
+        let mut install_dir = get_str(sub, "InstallLocation")
             .unwrap_or_default()
             .trim_matches('"')
             .trim()
             .to_string();
         let icon_raw = get_str(sub, "DisplayIcon").unwrap_or_default();
-        let (icon_path, icon_index) = parse_icon_spec(&icon_raw);
+        let (mut icon_path, mut icon_index) = parse_icon_spec(&icon_raw);
+        if install_dir.is_empty() && !uninstall.is_empty() {
+            let exe = command_path(&uninstall);
+            if let Some(parent) = Path::new(&exe).parent() {
+                let dir = parent.to_string_lossy().trim().to_string();
+                if !dir.is_empty() && Path::new(&dir).is_dir() {
+                    install_dir = dir;
+                }
+            }
+        }
+        if icon_path.is_empty() && !install_dir.is_empty() {
+            // 部分游戏（如 WeGame rail 安装）只在 UninstallString 提供安装目录，
+            // 没有 DisplayIcon / InstallLocation；从目录内已知图标文件兜底提取。
+            let root = Path::new(&install_dir);
+            let candidates = [
+                root.join("WeGameLauncher").join("game").join("game.ico"),
+                root.join("WeGameLauncher")
+                    .join("tpf_ui")
+                    .join("res")
+                    .join("app.ico"),
+                root.join("game.ico"),
+                root.join("app.ico"),
+            ];
+            if let Some(found) = candidates.iter().find(|path| path.is_file()) {
+                icon_path = found.to_string_lossy().into_owned();
+                icon_index = 0;
+            }
+        }
         if uninstall.is_empty()
             && quiet.is_empty()
             && install_dir.is_empty()
@@ -417,6 +444,26 @@ try {
                 .ok()
                 .and_then(|s| s.trim().parse::<u32>().ok())
         })
+    }
+
+    /// 解析 `UninstallString` / 命令字符串中的可执行文件路径（支持引号与尾随参数）。
+    fn command_path(raw: &str) -> String {
+        let text = raw.trim();
+        if text.is_empty() {
+            return String::new();
+        }
+        if let Some(rest) = text.strip_prefix('"')
+            && let Some((path, _)) = rest.split_once('"')
+        {
+            return path.trim().to_string();
+        }
+        if Path::new(text).is_file() {
+            return text.trim_matches('"').trim().to_string();
+        }
+        if let Some(idx) = text.to_ascii_lowercase().find(".exe") {
+            return text[..idx + 4].trim_matches('"').trim().to_string();
+        }
+        text.trim_matches('"').trim().to_string()
     }
 
     /// 解析 `DisplayIcon` / `IconLocation`：返回（路径，图标索引），支持引号与 `,-123` 形式。

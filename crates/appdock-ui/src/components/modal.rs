@@ -12,7 +12,7 @@ pub fn uninstall_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.68))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
 }
 
 pub fn uninstall_modal(s: &AppState, viewport: Viewport) -> El {

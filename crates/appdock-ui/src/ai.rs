@@ -585,14 +585,17 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "set_wallpaper",
-            "设置控制台壁纸（0 标准 / 1 通透 / 2 纯色）与遮罩柔和/清透；即时生效并保存。",
+            "设置控制台背景：source（0 系统壁纸 / 1 纯色背景 / 2 自定义图片）与 brightness（0 清亮 / 1 标准 / 2 柔和）；可传 custom_path 指定本地自定义图片路径；兼容旧参数 variant/soft；即时生效并保存。",
             false,
             false,
             json!({
                 "type":"object",
                 "properties":{
-                    "variant":{"type":"integer","minimum":0,"maximum":2},
-                    "soft":{"type":"boolean","description":"true=柔和，false=清透"}
+                    "source":{"type":"integer","minimum":0,"maximum":2,"description":"0=系统壁纸，1=纯色背景，2=自定义图片"},
+                    "brightness":{"type":"integer","minimum":0,"maximum":2,"description":"0=清亮，1=标准，2=柔和"},
+                    "custom_path":{"type":"string","description":"source=2 时使用的本地图片路径（png/jpg/jpeg/bmp/webp）"},
+                    "variant":{"type":"integer","minimum":0,"maximum":3,"description":"旧参数：0 标准 / 1 通透 / 2 纯色 / 3 自定义图片"},
+                    "soft":{"type":"boolean","description":"旧参数：true=柔和，false=清透"}
                 },
                 "additionalProperties":false
             }),

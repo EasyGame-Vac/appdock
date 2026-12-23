@@ -415,7 +415,8 @@ mod tests {
             pad_y: None,
             scroll: false,
             surface: PluginSurface::None,
-            children: vec![
+            drag: None,
+             children: vec![
                 PluginUiNode::Spacer,
                 PluginUiNode::Dialog(dialog),
                 PluginUiNode::Divider,

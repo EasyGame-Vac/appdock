@@ -989,6 +989,7 @@ impl PluginState {
         self.widget_context.clear();
         self.page_context.clear();
         self.pending_input_changes.clear();
+        crate::i18n::reload_external();
         Ok(())
     }
 
@@ -1007,6 +1008,7 @@ impl PluginState {
         self.widget_context.clear();
         self.page_context.clear();
         self.pending_input_changes.clear();
+        crate::i18n::reload_external();
     }
 
     fn save_disabled(&self) -> Result<(), String> {
@@ -2697,7 +2699,8 @@ mod tests {
             pad_y: None,
             scroll: false,
             surface: PluginSurface::None,
-            children: vec![PluginUiNode::Input {
+            drag: None,
+             children: vec![PluginUiNode::Input {
                 key: "commitMessage".into(),
                 value: "draft".into(),
                 placeholder: "提交信息".into(),
@@ -2740,7 +2743,8 @@ mod tests {
             pad_y: None,
             scroll: false,
             surface: PluginSurface::None,
-            children: vec![PluginUiNode::Input {
+            drag: None,
+             children: vec![PluginUiNode::Input {
                 key: key.into(),
                 value: String::new(),
                 placeholder: String::new(),
@@ -3038,7 +3042,8 @@ mod tests {
             pad_y: None,
             scroll: false,
             surface: PluginSurface::None,
-            children: vec![
+            drag: None,
+             children: vec![
                 PluginUiNode::Spacer,
                 PluginUiNode::Checkbox {
                     key: "file-check-0".into(),
@@ -3124,7 +3129,8 @@ mod tests {
             pad_y: None,
             scroll: false,
             surface: PluginSurface::None,
-            children: vec![PluginUiNode::Dialog(dialog)],
+            drag: None,
+             children: vec![PluginUiNode::Dialog(dialog)],
         }));
         entry.pending_action = Some("toggleInclude".into());
         entry.seq = 4;

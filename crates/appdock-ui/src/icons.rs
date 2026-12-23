@@ -117,6 +117,11 @@ line_icon!(
     r##"<rect x="3.5" y="3.5" width="7" height="9" rx="2"/><rect x="13.5" y="3.5" width="7" height="5" rx="2"/><rect x="13.5" y="11.5" width="7" height="9" rx="2"/><rect x="3.5" y="15.5" width="7" height="5" rx="2"/>"##
 );
 line_icon!(
+    EDIT,
+    "edit",
+    r##"<path d="M4 20l4.2-.9L18.9 8.4a2.1 2.1 0 0 0 0-3l-.3-.3a2.1 2.1 0 0 0-3 0L4.9 16.1 4 20z"/><path d="m14.7 6.5 2.8 2.8"/>"##
+);
+line_icon!(
     NOTE,
     "note",
     r##"<path d="M6 3.5h8.5l4.5 4.5V20a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V5A1.5 1.5 0 0 1 6.5 3.5z"/><path d="M14 3.5V8.5h5M8.5 12.5h7M8.5 16h7"/>"##
@@ -188,6 +193,11 @@ line_icon!(
     CODE,
     "code",
     r##"<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/>"##
+);
+line_icon!(
+    LANGUAGE,
+    "language",
+    r##"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.7 5.1 3.7 8.5s-1.3 6.2-3.7 8.5M12 3.5C9.6 5.8 8.3 8.6 8.3 12s1.3 6.2 3.7 8.5"/>"##
 );
 line_icon!(
     DESIGN,

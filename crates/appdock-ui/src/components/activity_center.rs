@@ -84,7 +84,7 @@ pub fn activity_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.62))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.close_activity())
 }
 
@@ -613,33 +613,6 @@ pub fn activity_panel(s: &AppState, viewport: Viewport) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-
-    if let Some(err) = s
-        .activity
-        .persist_error
-        .as_deref()
-        .or_else(|| s.activity.load_error())
-    {
-        body = body.child(
-            row().key("activity-error")
-                .w_full()
-                .padding(10.0)
-                .gap(8.0)
-                .items_center()
-                .radius(10.0)
-                .fill(danger_a(0.12))
-                .border(1.0, danger_a(0.24))
-                .child(icon(&icons::CLOSE, 14.0).color(danger_soft()))
-                .child(
-                    text(format!("活动记录读写失败：{err}"))
-                        .font(T_SMALL)
-                        .color(danger_soft())
-                        .wrap()
-                        .grow(1.0)
-                        .min_w(0.0),
-                ),
-        );
-    }
 
     if s.activity_tab == ActivityTab::Messages {
         let has_unread = unread > 0;

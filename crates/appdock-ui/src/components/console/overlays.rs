@@ -6,10 +6,13 @@ use rune::{
     Align, Color, Cursor, Drag, El, Phase, ScrollSpec, Transition, Tx, col, el, icon, row,
 };
 
+use appdock_core::{ToastIcon, ToastKind};
 use crate::AppState;
 use crate::i18n::text;
 use crate::components::common::accent_ink;
-use crate::console::{DeskItem, DeskItemKind, DeskMenuTarget};
+use crate::console::{
+    DeskItem, DeskItemKind, DeskMenuTarget, WallpaperBrightness, WallpaperSource,
+};
 use crate::icons;
 use crate::theme::*;
 
@@ -107,7 +110,7 @@ pub fn folder_backdrop(s: &AppState) -> El {
         } else {
             scrim(0.56)
         })
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.console_close_folder_panel(tx))
 }
 
@@ -304,6 +307,106 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
         .child(card)
 }
 
+/* ---------------- 小组件二级详情弹窗 ---------------- */
+
+pub fn widget_modal_backdrop() -> El {
+    el().key("console-widget-modal-backdrop")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .backdrop_blur(10.0)
+        .fill(scrim(0.58))
+        .transition(backdrop_fade())
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.console_close_widget_modal(tx))
+}
+
+/// 全部小组件共用的宿主二级弹窗：把卡片内容放大到居中弹窗中继续交互。
+pub fn widget_modal(s: &AppState, viewport: Viewport) -> Option<El> {
+    let item_id = s.console_widget_modal?;
+    let item = s.console.item(item_id)?;
+    let (title, ic, preferred_w, preferred_h) = match &item.kind {
+        DeskItemKind::System => (
+            "系统功能".to_string(),
+            &icons::GRID,
+            600.0,
+            420.0,
+        ),
+        DeskItemKind::Plugin {
+            plugin_id,
+            widget_id,
+        } => {
+            let title = s.widget_title(plugin_id, widget_id);
+            let ic = s.widget_icon(plugin_id, widget_id);
+            let (w, h) = match crate::console::WidgetKind::from_plugin(plugin_id, widget_id) {
+                Some(crate::console::WidgetKind::DevProjects) => (760.0, 580.0),
+                Some(crate::console::WidgetKind::Music) => (560.0, 560.0),
+                Some(crate::console::WidgetKind::MediaSession) => (560.0, 460.0),
+                None => (640.0, 560.0),
+            };
+            (title, ic, w, h)
+        }
+        _ => return None,
+    };
+    let (card_w, card_h) = viewport.fit_dialog(preferred_w, preferred_h);
+    let content_w = (card_w - 40.0).max(100.0);
+    let content_h = (card_h - 86.0).max(120.0);
+    let body = super::items::render_widget_modal_body(s, item, content_w, content_h)?;
+    let accent = accent_color();
+    let close = icon_button(
+        "console-widget-modal-close",
+        &icons::CLOSE,
+        "关闭组件弹窗",
+        |s, tx| s.console_close_widget_modal(tx),
+    );
+    let header = row()
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .child(
+            el().size(34.0, 34.0)
+                .radius(10.0)
+                .fill(accent.alpha(0.12))
+                .border(1.0, accent.alpha(0.22))
+                .center()
+                .child(icon(ic, 17.0).color(accent_ink(accent))),
+        )
+        .child(
+            text(title.clone())
+                .font(T_MODAL_TITLE)
+                .color(foreground())
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(close);
+    let card = col()
+        .key(format!("console-widget-modal-card-{item_id}"))
+        .role("dialog")
+        .label(format!("{} 详情", title))
+        .w(card_w)
+        .h(card_h)
+        .radius(20.0)
+        .clip_rounded(20.0)
+        .fill(modal_bg())
+        .border(1.0, overlay(0.12))
+        .shadow(20.0, 60.0, black(if is_dark() { 0.58 } else { 0.20 }))
+        .padding(20.0)
+        .gap(14.0)
+        .child(header)
+        .child(
+            col().key(format!("console-widget-modal-content-{item_id}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(body),
+        );
+    Some(
+        el().key(format!("console-widget-modal-layer-{item_id}"))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .transition(modal_transition())
+            .child(card),
+    )
+}
+
 /// 文件夹拖出 App 时的浮层：蓝色落点框吸附网格，图标 ghost 实时跟手。
 pub fn folder_drag_overlay(s: &AppState) -> El {
     let Some(fd) = s.console.folder_drag.as_ref() else {
@@ -360,7 +463,7 @@ pub fn rename_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.50))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.console_close_folder_rename(tx))
 }
 
@@ -1013,7 +1116,7 @@ pub fn background_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.50))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.console_close_background())
 }
 
@@ -1068,11 +1171,74 @@ fn option_row(
     }
 }
 
+fn pick_custom_wallpaper(_s: &mut AppState, tx: &mut Tx) {
+    let options = rune::FileDialogOptions {
+        title: "选择背景图片".into(),
+        ..rune::FileDialogOptions::new()
+    }
+    .filter("图片文件", &["png", "jpg", "jpeg", "bmp", "webp"]);
+    tx.open_files(options, |s: &mut AppState, result, _tx| match result {
+        Ok(Some(paths)) => {
+            if let Some(path) = paths.into_iter().next() {
+                let value = path.to_string_lossy().into_owned();
+                s.console_set_custom_wallpaper(Some(value));
+                s.console_set_wallpaper_source(WallpaperSource::Custom);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => s.dock.push_toast(
+            ToastKind::Warn,
+            ToastIcon::Info,
+            format!("无法打开图片选择器：{e}"),
+        ),
+    });
+}
+
+fn panel_action_button(
+    key: &'static str,
+    label: &'static str,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .px(10.0)
+        .radius(8.0)
+        .center()
+        .fill(overlay(0.045))
+        .border(1.0, overlay(0.075))
+        .hover_fill(overlay(0.08))
+        .on_press(action)
+        .child(text(label).font(T_MICRO).color(foreground()))
+}
+
 pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
     let card_w = viewport.fit_width(430.0);
-    let variant = s.console.wallpaper_variant;
-    let soft = s.console.wallpaper_soft;
-    let mask_enabled = variant != 2;
+    let source = s.console.wallpaper_source;
+    let brightness = s.console.wallpaper_brightness;
+    let brightness_enabled = source != WallpaperSource::Solid;
+    let custom_path = s
+        .console
+        .wallpaper_custom
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
+    let has_custom = custom_path.is_some();
+    let custom_label = custom_path
+        .as_deref()
+        .map(|path| {
+            std::path::Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path)
+                .to_string()
+        })
+        .unwrap_or_else(|| "尚未选择图片".to_string());
     let card = col()
         .key("console-background-card")
         .role("dialog")
@@ -1106,46 +1272,98 @@ pub fn background_panel(s: &AppState, viewport: Viewport) -> El {
                         .pb(2.0),
                 )
                 .child(option_row(
-                    "bg-variant-0".into(),
-                    "系统壁纸 · 标准",
-                    variant == 0,
+                    "bg-variant-system".into(),
+                    "系统壁纸",
+                    source == WallpaperSource::System,
                     true,
-                    |s, _tx| s.console_set_wallpaper_variant(0),
-                ))
-                .child(option_row(
-                    "bg-variant-1".into(),
-                    "系统壁纸 · 通透",
-                    variant == 1,
-                    true,
-                    |s, _tx| s.console_set_wallpaper_variant(1),
+                    |s, _tx| s.console_set_wallpaper_source(WallpaperSource::System),
                 ))
                 .child(option_row(
                     "bg-variant-2".into(),
                     "纯色背景",
-                    variant == 2,
+                    source == WallpaperSource::Solid,
                     true,
-                    |s, _tx| s.console_set_wallpaper_variant(2),
+                    |s, _tx| s.console_set_wallpaper_source(WallpaperSource::Solid),
+                ))
+                .child(option_row(
+                    "bg-variant-3".into(),
+                    "自定义图片",
+                    source == WallpaperSource::Custom,
+                    true,
+                    move |s, tx| {
+                        let has_custom = s
+                            .console
+                            .wallpaper_custom
+                            .as_deref()
+                            .is_some_and(|path| !path.trim().is_empty());
+                        if has_custom {
+                            s.console_set_wallpaper_source(WallpaperSource::Custom);
+                        } else {
+                            pick_custom_wallpaper(s, tx);
+                        }
+                    },
                 ))
                 .child(
-                    text("背景遮罩")
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(6.0)
+                        .px(2.0)
+                        .child(
+                            text(custom_label)
+                                .font(T_MICRO)
+                                .color(if source == WallpaperSource::Custom {
+                                    text2()
+                                } else {
+                                    muted()
+                                })
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(panel_action_button(
+                            "bg-custom-pick",
+                            "选择图片…",
+                            pick_custom_wallpaper,
+                        ))
+                        .child(if has_custom {
+                            panel_action_button("bg-custom-clear", "清除", |s, _tx| {
+                                s.console_set_custom_wallpaper(None);
+                                if s.console.wallpaper_source == WallpaperSource::Custom {
+                                    s.console_set_wallpaper_source(WallpaperSource::System);
+                                }
+                            })
+                        } else {
+                            el()
+                        }),
+                )
+                .child(
+                    text("背景亮度")
                         .font(TextStyle::new(12.0, 700.0))
                         .color(text2())
                         .pt(10.0)
                         .pb(2.0),
                 )
                 .child(option_row(
-                    "bg-mask-soft".into(),
-                    "柔和",
-                    soft,
-                    mask_enabled,
-                    |s, _tx| s.console_set_wallpaper_soft(true),
+                    "bg-brightness-clear".into(),
+                    "清亮",
+                    brightness == WallpaperBrightness::Clear,
+                    brightness_enabled,
+                    |s, _tx| s.console_set_wallpaper_brightness(WallpaperBrightness::Clear),
                 ))
                 .child(option_row(
-                    "bg-mask-clear".into(),
-                    "清透",
-                    !soft,
-                    mask_enabled,
-                    |s, _tx| s.console_set_wallpaper_soft(false),
+                    "bg-brightness-standard".into(),
+                    "标准",
+                    brightness == WallpaperBrightness::Standard,
+                    brightness_enabled,
+                    |s, _tx| s.console_set_wallpaper_brightness(WallpaperBrightness::Standard),
+                ))
+                .child(option_row(
+                    "bg-brightness-soft".into(),
+                    "柔和",
+                    brightness == WallpaperBrightness::Soft,
+                    brightness_enabled,
+                    |s, _tx| s.console_set_wallpaper_brightness(WallpaperBrightness::Soft),
                 )),
         );
     el().key("console-background-layer")

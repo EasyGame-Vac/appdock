@@ -360,7 +360,7 @@ fn actions(s: &AppState) -> El {
 fn console_actions() -> El {
     let edit_btn = action_button(
         "topbar-edit-desktop",
-        &icons::NOTE,
+        &icons::EDIT,
         "编辑桌面".into(),
         "编辑桌面",
         false,

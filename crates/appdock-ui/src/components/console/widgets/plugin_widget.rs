@@ -6,13 +6,22 @@ use appdock_core::plugins::{
     PluginUiNode,
 };
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer};
+use rune::{
+    Align, Color, Cursor, DragPayload, El, Icon, LoopSpec, ScrollSpec, TextEdit, Tx, col, el,
+    icon, row, spacer,
+};
 use serde_json::Value;
 
 use crate::AppState;
 use crate::components::common::accent_ink;
 use crate::icons;
 use crate::theme::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PluginDragPayload {
+    group: String,
+    id: String,
+}
 
 fn plugin_accent() -> Color {
     crate::theme::accent()
@@ -246,6 +255,53 @@ fn render_layout(
     for (index, child) in layout.children.iter().enumerate() {
         let child_path = format!("{path}-{index}");
         node = node.child(render_node(s, ctx, child, &child_path, depth + 1));
+    }
+    if let Some(drag) = &layout.drag {
+        if drag.source {
+            let group = drag.group.clone();
+            let id = drag.id.clone();
+            let label = drag.label.clone().unwrap_or_else(|| "拖动排序".into());
+            node = node
+                .cursor(Cursor::Grab)
+                .drag_threshold(4.0)
+                .on_drag_payload(move |_: &AppState| {
+                    Some(DragPayload::tagged(
+                        "appdock/plugin",
+                        PluginDragPayload {
+                            group: group.clone(),
+                            id: id.clone(),
+                        },
+                    ))
+                })
+                .drag_preview_label(label);
+        }
+        if let Some(action) = &drag.action {
+            let expected_group = drag.group.clone();
+            let target = ctx.target.clone();
+            let drop_id = drag.id.clone();
+            let action = action.clone();
+            let base_args = drag.args.clone();
+            node = node
+                .accepts_payload(move |_: &AppState, payload: &DragPayload| {
+                    payload
+                        .downcast_ref::<PluginDragPayload>()
+                        .is_some_and(|source| source.group == expected_group)
+                })
+                .on_payload_drop(
+                    move |s: &mut AppState, payload: &DragPayload, _point, _tx: &mut Tx| {
+                        let Some(source) = payload.downcast_ref::<PluginDragPayload>() else {
+                            return;
+                        };
+                        if source.id == drop_id {
+                            return;
+                        }
+                        let mut merged = base_args.as_object().cloned().unwrap_or_default();
+                        merged.insert("from".into(), Value::String(source.id.clone()));
+                        merged.insert("to".into(), Value::String(drop_id.clone()));
+                        dispatch_action(s, &target, action.clone(), Value::Object(merged));
+                    },
+                );
+        }
     }
     node
 }
@@ -731,7 +787,8 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 pad_y: None,
                 scroll: false,
                 surface: PluginSurface::Panel,
-                children: dialog.children.clone(),
+                drag: None,
+                 children: dialog.children.clone(),
             };
             render_layout(s, ctx, false, &layout, path, depth + 1)
         }
@@ -1084,15 +1141,26 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
                 ),
         );
     }
+    let scroll_key = format!("plugin-widget-{item_id}-scroll");
+    let wheel_key = scroll_key.clone();
     root = root.child(
         col()
-            .key(format!("plugin-widget-{item_id}-scroll"))
+            .key(scroll_key)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .shrink_by(0.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
+            })
+            .on_wheel(move |_s: &mut AppState, e: rune::WheelEvent, tx: &mut Tx| {
+                // 指针在组件内容区时，纵向滚轮/双指滑动优先滚动组件自身；
+                // 横向手势不拦截，继续交给控制台分页器翻页。
+                let vertical = e.dy.abs() > 0.01 && e.dy.abs() >= e.dx.abs();
+                if vertical && !e.touch {
+                    tx.forward_wheel_to(wheel_key.clone());
+                }
+                false
             })
             .child(ui_el),
     );

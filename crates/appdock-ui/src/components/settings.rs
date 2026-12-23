@@ -43,8 +43,11 @@ pub fn settings_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.62))
-        .transition(overlay_fade())
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
+        .transition(backdrop_fade())
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
+            s.settings_language_open = false;
+        })
 }
 
 fn section_label(label: &'static str) -> El {
@@ -431,54 +434,137 @@ fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: 
     }
 }
 
-fn language_control(s: &AppState, _accent: Color) -> El {
+fn language_control(s: &AppState, accent: Color) -> El {
     let current = s.prefs.language.trim();
     let system_mode = current.is_empty() || current.eq_ignore_ascii_case("system");
-    let mut options: Vec<(String, String, bool)> = vec![(
-        "system".to_string(),
-        crate::i18n::tr("跟随系统"),
-        system_mode,
-    )];
-    for info in crate::i18n::available_locales() {
-        let selected = !system_mode && current.eq_ignore_ascii_case(&info.code);
-        options.push((info.code, info.name, selected));
-    }
-    let mut buttons = row()
+    let effective_code = crate::i18n::current_locale();
+    let effective_name = crate::i18n::locale_display_name(&effective_code);
+    let trigger_label = if system_mode {
+        crate::i18n::trf("跟随系统（{}）", &[&effective_name])
+    } else {
+        effective_name
+    };
+    let open = s.settings_language_open;
+    let trigger = el()
+        .key("settings-language-select")
+        .role("button")
+        .label(format!("{}：{}", crate::i18n::tr("语言"), trigger_label))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
         .w_full()
-        .gap(3.0)
-        .padding(3.0)
-        .radius(11.0)
-        .fill(overlay(0.05))
-        .border(1.0, overlay(0.06));
-    for (code, label, selected) in options {
-        let press_code = code.clone();
-        buttons = buttons.child(
-            el().key(format!("language-option-{code}"))
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center()
+        .radius(10.0)
+        .fill(if open { overlay(0.08) } else { overlay(0.04) })
+        .border(1.0, if open { accent.alpha(0.45) } else { overlay(0.08) })
+        .hover_fill(overlay(0.07))
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            if s.settings_language_open {
+                s.settings_language_open = false;
+            } else {
+                crate::i18n::reload_external();
+                s.settings_language_open = true;
+            }
+        })
+        .child(
+            text(trigger_label)
+                .font(T_SMALL)
+                .color(foreground())
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            icon(&icons::CHEVRON_DOWN, 14.0)
+                .color(muted())
+                .rotate(if open { std::f32::consts::PI } else { 0.0 }),
+        );
+
+    let mut control = col().w_full().gap(6.0).child(trigger);
+    if open {
+        let mut options: Vec<(String, String, bool)> = vec![(
+            "system".to_string(),
+            crate::i18n::tr("跟随系统"),
+            system_mode,
+        )];
+        for info in crate::i18n::available_locales() {
+            let selected = !system_mode
+                && crate::i18n::normalize_tag(current)
+                    == crate::i18n::normalize_tag(&info.code);
+            options.push((info.code, info.name, selected));
+        }
+        let mut list = col()
+            .key("settings-language-options")
+            .w_full()
+            .padding(4.0)
+            .gap(2.0)
+            .radius(10.0)
+            .fill(panel_bg())
+            .border(1.0, overlay(0.10))
+            .shadow(8.0, 24.0, black(if crate::theme::is_dark() { 0.45 } else { 0.16 }));
+        for (code, label, selected) in options {
+            let press_code = code.clone();
+            let mut item = el()
+                .key(format!("language-option-{code}"))
                 .role("button")
                 .label(label.clone())
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .grow(1.0)
-                .min_w(0.0)
+                .w_full()
                 .h(34.0)
-                .px(8.0)
+                .px(10.0)
+                .gap(8.0)
+                .items_center()
                 .radius(8.0)
-                .center()
-                .fill(if selected { panel_bg() } else { Color::TRANSPARENT })
-                .border(1.0, if selected { overlay(0.08) } else { Color::TRANSPARENT })
-                .hover_fill(if selected { panel_bg() } else { overlay(0.04) })
+                .fill(if selected {
+                    accent.alpha(0.10)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(overlay(0.06))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.set_language(press_code.clone(), tx);
                 })
                 .child(
                     text(label)
                         .font(T_SMALL)
-                        .color(if selected { foreground() } else { text2() }),
-                ),
-        );
+                        .color(if selected { foreground() } else { text2() })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                );
+            if selected {
+                item = item.child(icon(&icons::CHECK, 13.0).color(accent_ink(accent)));
+            }
+            list = list.child(item);
+        }
+        control = control.child(list);
     }
-    col().w_full().gap(5.0).child(buttons)
+    control = control.child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .flex_wrap()
+            .child(
+                small_chip_button("language-open-dir", "打开语言包目录", false, false)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| s.open_locale_dir()),
+            )
+            .child(
+                small_chip_button("language-export-template", "导出语言包模板", false, false)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| s.export_locale_template()),
+            )
+            .child(
+                small_chip_button("language-get-more", "获取更多语言", false, false)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.plugin_market_open(MarketTab::LocalePacks)
+                    }),
+            ),
+    );
+    control
 }
 
 fn plugins_section(s: &AppState, accent: Color) -> El {
@@ -561,7 +647,10 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .border(1.0, overlay(0.06))
         .hover_fill(overlay(0.09))
         .center()
-        .on_press(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
+            s.settings_language_open = false;
+        })
         .child(icon(&icons::CLOSE, 16.0).color(text2()));
 
     let header = row()
@@ -643,7 +732,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
 
     let current_palette = s.prefs.color_theme;
     let selected_plugin_theme = s.prefs.plugin_theme.as_ref();
-    let plugin_theme_error = s.plugin_theme_error();
     let mut palette_cards = row().w_full().gap(8.0).flex_wrap();
     for theme in ColorTheme::ALL {
         let selected = selected_plugin_theme.is_none() && current_palette == theme;
@@ -809,50 +897,11 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         );
     }
 
-    let mut plugin_theme_ui = if plugin_themes.is_empty() && plugin_theme_error.is_none() {
+    let mut plugin_theme_ui = if plugin_themes.is_empty() {
         col().w_full()
     } else {
         col().w_full().gap(8.0).child(section_label("插件主题"))
     };
-    if let Some(err) = &plugin_theme_error {
-        let fallback_palette = current_palette;
-        plugin_theme_ui = plugin_theme_ui.child(
-            col()
-                .key("palette-plugin-error")
-                .w_full()
-                .padding(10.0)
-                .gap(5.0)
-                .radius(10.0)
-                .fill(danger_a(0.08))
-                .border(1.0, danger_a(0.24))
-                .child(
-                    text(format!(
-                        "插件主题不可用，已回退到内置「{}」配色",
-                        current_palette.label()
-                    ))
-                    .font(T_SIDE_ITEM)
-                    .color(danger_soft()),
-                )
-                .child(
-                    text(err.clone())
-                        .font(T_SMALL)
-                        .color(text2())
-                        .wrap()
-                        .max_lines(4),
-                )
-                .child(
-                    small_chip_button(
-                        "palette-plugin-error-clear",
-                        "改用内置配色",
-                        false,
-                        false,
-                    )
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        s.set_color_theme(fallback_palette, tx)
-                    }),
-                ),
-        );
-    }
     if !plugin_themes.is_empty() {
         plugin_theme_ui = plugin_theme_ui.child(plugin_theme_cards);
     }
@@ -860,6 +909,8 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     let appearance = col()
         .w_full()
         .gap(8.0)
+        .child(section_label("语言"))
+        .child(language_control(s, accent))
         .child(section_label("外观主题"))
         .child(theme_buttons)
         .child(section_label("配色主题"))
@@ -904,9 +955,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 );
             }
             col().w_full().gap(5.0).child(motion_buttons)
-        })
-        .child(section_label("语言"))
-        .child(language_control(s, accent));
+        });
 
     /* ---------- 扫描与运行 ---------- */
     let watch_running = s.prefs.watch_running;
@@ -1213,6 +1262,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 })
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     s.settings_section = section;
+                    s.settings_language_open = false;
                 })
                 .child(
                     row()
@@ -1329,8 +1379,17 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .border(1.0, overlay(0.12))
         .radius(20.0)
         .shadow(20.0, 60.0, black(if dark { 0.55 } else { 0.20 }))
-        .modal_tx(true, |s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
-        .on_escape(|s: &mut AppState, _tx: &mut Tx| s.settings_open = false)
+        .modal_tx(true, |s: &mut AppState, _tx: &mut Tx| {
+            s.settings_open = false;
+            s.settings_language_open = false;
+        })
+        .on_escape(|s: &mut AppState, _tx: &mut Tx| {
+            if s.settings_language_open {
+                s.settings_language_open = false;
+            } else {
+                s.settings_open = false;
+            }
+        })
         .child(header)
         .child(body);
 

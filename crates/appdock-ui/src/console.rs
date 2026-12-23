@@ -264,6 +264,84 @@ impl DeskItem {
     }
 }
 
+/// 背景图片来源：系统壁纸 / 纯色背景 / 自定义图片。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WallpaperSource {
+    #[default]
+    System,
+    Solid,
+    Custom,
+}
+
+impl WallpaperSource {
+    pub fn key(self) -> &'static str {
+        match self {
+            WallpaperSource::System => "system",
+            WallpaperSource::Solid => "solid",
+            WallpaperSource::Custom => "custom",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(WallpaperSource::System),
+            "solid" => Some(WallpaperSource::Solid),
+            "custom" => Some(WallpaperSource::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// 背景亮度（背景暗色遮罩强度）：清亮 0% / 标准 14% / 柔和 30%。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WallpaperBrightness {
+    Clear,
+    #[default]
+    Standard,
+    Soft,
+}
+
+impl WallpaperBrightness {
+    pub const ALL: [WallpaperBrightness; 3] = [
+        WallpaperBrightness::Clear,
+        WallpaperBrightness::Standard,
+        WallpaperBrightness::Soft,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            WallpaperBrightness::Clear => "clear",
+            WallpaperBrightness::Standard => "standard",
+            WallpaperBrightness::Soft => "soft",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "clear" | "bright" => Some(WallpaperBrightness::Clear),
+            "standard" => Some(WallpaperBrightness::Standard),
+            "soft" => Some(WallpaperBrightness::Soft),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WallpaperBrightness::Clear => "清亮",
+            WallpaperBrightness::Standard => "标准",
+            WallpaperBrightness::Soft => "柔和",
+        }
+    }
+
+    pub fn veil_alpha(self) -> f32 {
+        match self {
+            WallpaperBrightness::Clear => 0.0,
+            WallpaperBrightness::Standard => 0.14,
+            WallpaperBrightness::Soft => 0.30,
+        }
+    }
+}
+
 /// 控制台桌面网格的全局标准档位：小 / 中 / 大。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GridSize {
@@ -541,8 +619,10 @@ pub struct ConsoleState {
     pub picker_search: TextEdit,
     pub page: usize,
     pub edit_mode: bool,
-    pub wallpaper_variant: u8,
-    pub wallpaper_soft: bool,
+    pub wallpaper_source: WallpaperSource,
+    pub wallpaper_brightness: WallpaperBrightness,
+    /// 自定义背景图片的本地文件路径（仅 `wallpaper_source == Custom` 时使用）。
+    pub wallpaper_custom: Option<String>,
     /// 背景设置面板是否打开（普通态空白右键菜单 / 编辑工具栏「背景」）。
     pub background_open: bool,
     /// 最近一次可撤销操作；`None` 表示没有可撤销项。
@@ -738,8 +818,9 @@ impl ConsoleState {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
@@ -772,6 +853,9 @@ impl ConsoleState {
             state.slots.retain(|id, _| ids.contains(id));
             state.grid_size = parsed.grid_size;
             state.folder_direct_icons = parsed.folder_direct_icons;
+            state.wallpaper_source = parsed.wallpaper_source;
+            state.wallpaper_brightness = parsed.wallpaper_brightness;
+            state.wallpaper_custom = parsed.wallpaper_custom;
             state.pinned_apps = parsed.pinned_apps;
             state.music_volume = parsed.music_volume.clamp(0.0, 1.0);
             state.music_muted = parsed.music_muted;
@@ -872,6 +956,9 @@ impl ConsoleState {
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
             folder_direct_icons: true,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             pinned_apps: pinned,
             music_volume,
             music_muted,
@@ -883,6 +970,11 @@ impl ConsoleState {
         let mut slots: HashMap<u64, GridSlot> = HashMap::new();
         let mut grid_size = GridSize::Medium;
         let mut folder_direct_icons = true;
+        let mut wallpaper_source: Option<WallpaperSource> = None;
+        let mut wallpaper_brightness: Option<WallpaperBrightness> = None;
+        let mut legacy_variant: Option<u8> = None;
+        let mut legacy_soft: Option<bool> = None;
+        let mut wallpaper_custom: Option<String> = None;
         let mut pinned_apps: Vec<String> = Vec::new();
         let mut music_volume = 0.8f32;
         let mut music_muted = false;
@@ -1077,6 +1169,40 @@ impl ConsoleState {
                         "1" | "true" | "yes" | "on"
                     );
                 }
+                "wallpaper_source" => {
+                    if let Some(source) = WallpaperSource::from_key(value) {
+                        wallpaper_source = Some(source);
+                    }
+                }
+                "wallpaper_brightness" => {
+                    if let Some(brightness) = WallpaperBrightness::from_key(value) {
+                        wallpaper_brightness = Some(brightness);
+                    }
+                }
+                // 兼容旧配置：wallpaper_variant=0/1/2/3 与 wallpaper_soft=0/1。
+                "wallpaper_variant" => {
+                    legacy_variant = Some(
+                        value
+                            .trim()
+                            .parse::<u8>()
+                            .map(|v| v.min(3))
+                            .unwrap_or(0),
+                    );
+                }
+                "wallpaper_soft" => {
+                    legacy_soft = Some(matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    ));
+                }
+                "wallpaper_custom" => {
+                    let path = value.trim();
+                    wallpaper_custom = if path.is_empty() {
+                        None
+                    } else {
+                        Some(path.to_string())
+                    };
+                }
                 "hidden" => {
                     // 旧版 v2 配置的已隐藏列表：桌面 App 改为用户手动添加后不再使用该字段。
                 }
@@ -1100,11 +1226,44 @@ impl ConsoleState {
         let items = sanitize_items(items);
         let ids: HashSet<u64> = items.iter().map(|i| i.id).collect();
         slots.retain(|id, _| ids.contains(id));
+        let legacy_soft = legacy_soft.unwrap_or(false);
+        let (legacy_source, legacy_brightness) = match legacy_variant.unwrap_or(0) {
+            0 => (
+                WallpaperSource::System,
+                if legacy_soft {
+                    WallpaperBrightness::Soft
+                } else {
+                    WallpaperBrightness::Standard
+                },
+            ),
+            1 => (
+                WallpaperSource::System,
+                if legacy_soft {
+                    WallpaperBrightness::Soft
+                } else {
+                    WallpaperBrightness::Clear
+                },
+            ),
+            2 => (WallpaperSource::Solid, WallpaperBrightness::Standard),
+            _ => (
+                WallpaperSource::Custom,
+                if legacy_soft {
+                    WallpaperBrightness::Soft
+                } else {
+                    WallpaperBrightness::Standard
+                },
+            ),
+        };
+        let wallpaper_source = wallpaper_source.unwrap_or(legacy_source);
+        let wallpaper_brightness = wallpaper_brightness.unwrap_or(legacy_brightness);
         Some(ParsedConfig {
             items,
             slots,
             grid_size,
             folder_direct_icons,
+            wallpaper_source,
+            wallpaper_brightness,
+            wallpaper_custom,
             pinned_apps,
             music_volume,
             music_muted,
@@ -1122,9 +1281,12 @@ impl ConsoleState {
 
     pub(crate) fn config_text(&self) -> String {
         let mut out = format!(
-            "version=2\ngrid_size={}\nfolder_direct={}\n",
+            "version=2\ngrid_size={}\nfolder_direct={}\nwallpaper_source={}\nwallpaper_brightness={}\nwallpaper_custom={}\n",
             self.grid_size.key(),
-            u8::from(self.folder_direct_icons)
+            u8::from(self.folder_direct_icons),
+            self.wallpaper_source.key(),
+            self.wallpaper_brightness.key(),
+            self.wallpaper_custom.as_deref().unwrap_or("")
         );
         for item in &self.items {
             match &item.kind {
@@ -2239,6 +2401,9 @@ struct ParsedConfig {
     slots: HashMap<u64, GridSlot>,
     grid_size: GridSize,
     folder_direct_icons: bool,
+    wallpaper_source: WallpaperSource,
+    wallpaper_brightness: WallpaperBrightness,
+    wallpaper_custom: Option<String>,
     pinned_apps: Vec<String>,
     music_volume: f32,
     music_muted: bool,
@@ -2290,6 +2455,57 @@ mod tests {
         assert!(parsed.pinned_apps.contains(&"reg-a".to_string()));
         assert!(parsed.music_muted);
         assert_eq!(ConsoleState::parse_config("garbage"), None);
+    }
+
+    #[test]
+    fn parse_config_reads_wallpaper_settings_and_roundtrips() {
+        // 旧版 wallpaper_variant / wallpaper_soft 迁移。
+        let old_solid = ConsoleState::parse_config(
+            "version=2\nwallpaper_variant=2\nwallpaper_soft=1\n",
+        )
+        .unwrap();
+        assert_eq!(old_solid.wallpaper_source, WallpaperSource::Solid);
+        assert_eq!(old_solid.wallpaper_brightness, WallpaperBrightness::Standard);
+
+        let old_clear = ConsoleState::parse_config(
+            "version=2\nwallpaper_variant=1\nwallpaper_soft=0\n",
+        )
+        .unwrap();
+        assert_eq!(old_clear.wallpaper_source, WallpaperSource::System);
+        assert_eq!(old_clear.wallpaper_brightness, WallpaperBrightness::Clear);
+
+        let old_custom = ConsoleState::parse_config(
+            "version=2\nwallpaper_variant=3\nwallpaper_custom=C:\\Pics\\my bg.png\n",
+        )
+        .unwrap();
+        assert_eq!(old_custom.wallpaper_source, WallpaperSource::Custom);
+        assert_eq!(old_custom.wallpaper_brightness, WallpaperBrightness::Standard);
+        assert_eq!(old_custom.wallpaper_custom.as_deref(), Some("C:\\Pics\\my bg.png"));
+
+        let legacy_v1 = ConsoleState::parse_config("version=1\n").unwrap();
+        assert_eq!(legacy_v1.wallpaper_source, WallpaperSource::System);
+        assert_eq!(legacy_v1.wallpaper_brightness, WallpaperBrightness::Standard);
+        assert!(legacy_v1.wallpaper_custom.is_none());
+
+        let explicit = ConsoleState::parse_config(
+            "version=2\nwallpaper_source=system\nwallpaper_brightness=clear\n",
+        )
+        .unwrap();
+        assert_eq!(explicit.wallpaper_source, WallpaperSource::System);
+        assert_eq!(explicit.wallpaper_brightness, WallpaperBrightness::Clear);
+
+        let mut state = ConsoleState::load();
+        state.wallpaper_source = WallpaperSource::Custom;
+        state.wallpaper_brightness = WallpaperBrightness::Soft;
+        state.wallpaper_custom = Some("D:\\背景\\custom.jpg".into());
+        let text = state.config_text();
+        assert!(text.contains("wallpaper_source=custom"));
+        assert!(text.contains("wallpaper_brightness=soft"));
+        assert!(text.contains("wallpaper_custom=D:\\背景\\custom.jpg"));
+        let reparsed = ConsoleState::parse_config(&text).unwrap();
+        assert_eq!(reparsed.wallpaper_source, WallpaperSource::Custom);
+        assert_eq!(reparsed.wallpaper_brightness, WallpaperBrightness::Soft);
+        assert_eq!(reparsed.wallpaper_custom.as_deref(), Some("D:\\背景\\custom.jpg"));
     }
 
     #[test]
@@ -2380,8 +2596,9 @@ mod tests {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
@@ -2421,8 +2638,9 @@ mod tests {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
@@ -2485,8 +2703,9 @@ mod tests {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
@@ -2545,8 +2764,9 @@ mod tests {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
@@ -2675,8 +2895,9 @@ mod tests {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],
@@ -2791,8 +3012,9 @@ mod plugin_size_tests {
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
-            wallpaper_variant: 0,
-            wallpaper_soft: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
             background_open: false,
             undo: None,
             root_rect: [0.0, 66.0, 1440.0, 834.0],

@@ -3,6 +3,7 @@
 use crate::i18n::text;
 use std::collections::HashMap;
 
+use appdock_core::github::IndexEntry;
 use rune::tok::TextStyle;
 use rune::{Align, Color, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row, text_input};
 
@@ -28,55 +29,12 @@ fn key_part(input: &str) -> String {
         .collect()
 }
 
-fn notice_row(key: &str, title: &str, body: &str, danger: bool) -> El {
-    let fg = if danger { danger_soft() } else { warn_soft() };
-    let bg = if danger { danger_a(0.08) } else { warn_a(0.08) };
-    let border = if danger { danger_a(0.24) } else { warn_a(0.24) };
-    row().key(key)
-        .w_full()
-        .padding(9.0)
-        .gap(8.0)
-        .items_start()
-        .radius(10.0)
-        .fill(bg)
-        .border(1.0, border)
-        .child(
-            icon(
-                if danger {
-                    &crate::icons::SHIELD
-                } else {
-                    &crate::icons::INFO
-                },
-                14.0,
-            )
-            .color(fg),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(title.to_string())
-                        .font(TextStyle::new(12.0, 700.0))
-                        .color(fg),
-                )
-                .child(
-                    text(body.to_string())
-                        .font(T_MICRO)
-                        .color(text2())
-                        .wrap()
-                        .max_lines(3),
-                ),
-        )
-}
-
 pub fn market_backdrop() -> El {
     el().key("market-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.62))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_plugin_market(tx))
 }
 
@@ -142,6 +100,12 @@ fn installed_feature_text(manifest: &appdock_core::plugins::PluginManifest) -> S
         let names: Vec<&str> = manifest.themes.iter().map(|t| t.name.as_str()).collect();
         parts.push(format!("主题 · {}", names.join("、")));
     }
+    if !manifest.locales.is_empty() {
+        parts.push(crate::i18n::trf(
+            "语言包 · {}",
+            &[&manifest.locales.join("、")],
+        ));
+    }
     parts.join(" · ")
 }
 
@@ -165,25 +129,25 @@ fn installed_status_pill(info: &PluginInfo) -> El {
 
 fn installed_plugin_icon(info: &PluginInfo, size: f32, radius: f32) -> El {
     let accent = accent_color();
+    let locale_pack = info.manifest.as_ref().is_some_and(|m| {
+        !m.locales.is_empty() && m.pages.is_empty() && m.widgets.is_empty() && m.themes.is_empty()
+    });
     let theme_only = info.manifest.as_ref().is_some_and(|m| {
         m.pages.is_empty() && m.widgets.is_empty() && !m.themes.is_empty()
     });
+    let ic = if locale_pack {
+        &crate::icons::LANGUAGE
+    } else if theme_only {
+        &crate::icons::DESIGN
+    } else {
+        &crate::icons::TERMINAL
+    };
     el().size(size, size)
         .radius(radius)
         .fill(accent.alpha(0.14))
         .border(1.0, accent.alpha(0.24))
         .center()
-        .child(
-            icon(
-                if theme_only {
-                    &crate::icons::DESIGN
-                } else {
-                    &crate::icons::TERMINAL
-                },
-                size * 0.48,
-            )
-            .color(accent),
-        )
+        .child(icon(ic, size * 0.48).color(accent))
 }
 
 fn plugin_source_summary(s: &AppState, info: &PluginInfo) -> String {
@@ -231,7 +195,7 @@ fn installed_plugin_row(s: &AppState, info: &PluginInfo) -> El {
                 .truncate(),
         );
     title_row = title_row.child(installed_status_pill(info));
-    let mut info_col = col()
+    let info_col = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
@@ -242,16 +206,6 @@ fn installed_plugin_row(s: &AppState, info: &PluginInfo) -> El {
                 .color(muted())
                 .truncate(),
         );
-    if let Some(err) = &info.error {
-        info_col = info_col.child(
-            text(format!("加载失败：{err}"))
-                .font(T_MICRO)
-                .color(danger_soft())
-                .wrap()
-                .max_lines(2),
-        );
-    }
-
     row().key(format!("market-installed-plugin-{key_dir}"))
         .role("button")
         .label(format!("查看插件详情：{}", info.display_name()))
@@ -424,14 +378,6 @@ fn plugin_detail_view(s: &AppState) -> El {
                 features
             },
         ));
-    if let Some(err) = &info.error {
-        info_card = info_card.child(notice_row(
-            "market-detail-error",
-            "插件加载失败",
-            err,
-            true,
-        ));
-    }
 
     let has_source = pid
         .as_deref()
@@ -616,14 +562,32 @@ fn installed_sidebar(s: &AppState) -> El {
                 .truncate(),
         )
         .child(
-            small_button(
-                "market-installed-add",
-                "添加插件",
-                true,
-                true,
-                |s: &mut AppState, _tx: &mut Tx| s.market.open_add(MarketTab::Local),
-            )
-            .w_full(),
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(
+                    small_button(
+                        "market-installed-add",
+                        "添加插件",
+                        true,
+                        true,
+                        |s: &mut AppState, _tx: &mut Tx| s.market.open_add(MarketTab::Local),
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    small_button(
+                        "market-installed-locales",
+                        "语言包",
+                        true,
+                        false,
+                        |s: &mut AppState, _tx: &mut Tx| {
+                            s.market.switch_tab(MarketTab::LocalePacks);
+                        },
+                    )
+                    .grow(1.0),
+                ),
         )
         .child(
             row()
@@ -728,39 +692,55 @@ fn pending_plugin_row(
             .key(format!("{key_base}-invalid"))
             .w_full()
             .padding(10.0)
-            .gap(8.0)
-            .items_start()
+            .gap(9.0)
+            .items_center()
             .radius(12.0)
-            .fill(danger_a(0.05))
-            .border(1.0, danger_a(0.16))
-            .child(icon(&crate::icons::SHIELD, 16.0).color(danger_soft()))
+            .fill(overlay(0.025))
+            .border(1.0, overlay(0.05))
+            .child(
+                el().size(32.0, 32.0)
+                    .radius(9.0)
+                    .fill(danger_a(0.10))
+                    .border(1.0, danger_a(0.20))
+                    .center()
+                    .child(icon(&crate::icons::SHIELD, 15.0).color(danger_soft())),
+            )
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
                     .child(
-                        text("无效插件")
-                            .font(T_SIDE_ITEM)
-                            .color(danger_soft()),
+                        row()
+                            .gap(6.0)
+                            .items_center()
+                            .child(
+                                text("无效插件")
+                                    .font(T_SIDE_ITEM)
+                                    .color(foreground()),
+                            )
+                            .child(
+                                el().h(19.0)
+                                    .px(6.0)
+                                    .radius(6.0)
+                                    .fill(danger_a(0.10))
+                                    .border(1.0, danger_a(0.24))
+                                    .center()
+                                    .child(
+                                        text("无效")
+                                            .font(T_MICRO)
+                                            .color(danger_soft()),
+                                    ),
+                            ),
                     )
                     .child(
-                        text(pending_origin_label(&entry.origin))
-                            .font(T_MICRO)
-                            .color(muted())
-                            .truncate(),
-                    )
-                    .child(
-                        text(
-                            entry
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| "plugin.json 校验失败".to_string()),
-                        )
+                        text(format!(
+                            "{} · 清单校验失败，详情见活动中心",
+                            pending_origin_label(&entry.origin)
+                        ))
                         .font(T_MICRO)
-                        .color(text2())
-                        .wrap()
-                        .max_lines(3),
+                        .color(muted())
+                        .truncate(),
                     ),
             );
     };
@@ -903,6 +883,270 @@ fn pending_plugin_row(
         .child(action)
 }
 
+fn locale_entry_row(s: &AppState, entry: &IndexEntry) -> El {
+    let accent = accent_color();
+    let installed = s
+        .plugins
+        .plugins
+        .iter()
+        .find(|p| p.id() == Some(entry.id.as_str()))
+        .and_then(|p| p.manifest.as_ref())
+        .map(|m| m.version.clone());
+    let update_available = installed.as_deref().is_some_and(|iv| {
+        entry
+            .version
+            .as_deref()
+            .is_some_and(|ev| PluginMarketState::is_update(ev, iv))
+    });
+    let incompatible = PluginMarketState::entry_incompatible_reason(entry);
+    let busy = s.market.installing;
+    let latest = entry.version.as_deref().unwrap_or("");
+    let version_text = match (&installed, update_available, !latest.is_empty()) {
+        (Some(iv), true, true) => format!("v{iv} → v{latest}"),
+        (Some(iv), _, _) => format!("v{iv}"),
+        (None, _, true) => format!("v{latest}"),
+        _ => String::new(),
+    };
+    let (status_label, status_fg, status_bg, status_border) = if incompatible.is_some() {
+        (
+            "不兼容",
+            danger_soft(),
+            danger_a(0.10),
+            danger_a(0.24),
+        )
+    } else if update_available {
+        ("可更新", warn_soft(), warn_a(0.10), warn_a(0.24))
+    } else if installed.is_some() {
+        ("已安装", accent, accent.alpha(0.12), accent.alpha(0.22))
+    } else {
+        ("未安装", text2(), overlay(0.05), overlay(0.08))
+    };
+    let (button_label, enabled, primary) = if incompatible.is_some() {
+        ("不兼容", false, false)
+    } else if busy {
+        ("安装中…", false, false)
+    } else if update_available {
+        ("更新", true, true)
+    } else if installed.is_some() {
+        ("已安装", false, false)
+    } else {
+        ("安装", true, true)
+    };
+    let entry_for_click = entry.clone();
+    let mut title_row = row()
+        .gap(6.0)
+        .items_center()
+        .child(
+            text(entry.name.clone())
+                .font(T_CARD_NAME)
+                .color(foreground())
+                .truncate(),
+        );
+    if !version_text.is_empty() {
+        title_row = title_row.child(text(version_text).font(T_MICRO).color(muted()));
+    }
+    if let Some(locale) = &entry.locale {
+        title_row = title_row.child(
+            el().h(19.0)
+                .px(6.0)
+                .radius(6.0)
+                .fill(overlay(0.05))
+                .border(1.0, overlay(0.08))
+                .center()
+                .child(text(locale.clone()).font(T_MICRO).color(text2())),
+        );
+    }
+    title_row = title_row.child(
+        el().h(19.0)
+            .px(6.0)
+            .radius(6.0)
+            .fill(status_bg)
+            .border(1.0, status_border)
+            .center()
+            .child(text(status_label).font(T_MICRO).color(status_fg)),
+    );
+    let mut body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title_row);
+    if !entry.description.trim().is_empty() {
+        body = body.child(
+            text(entry.description.clone())
+                .font(T_SMALL)
+                .color(text2())
+                .wrap()
+                .max_lines(2),
+        );
+    }
+    let mut meta = format!("{} · {}", entry.id, entry.source.repo_label());
+    if !entry.author.trim().is_empty() {
+        meta = format!("{} · {meta}", entry.author.trim());
+    }
+    body = body.child(text(meta).font(T_MICRO).color(muted()).truncate());
+    if let Some(reason) = incompatible {
+        body = body.child(
+            text(reason)
+                .font(T_MICRO)
+                .color(danger_soft())
+                .truncate(),
+        );
+    }
+    row()
+        .key(format!("market-locale-{}", entry.id))
+        .w_full()
+        .padding(12.0)
+        .gap(11.0)
+        .items_center()
+        .radius(14.0)
+        .fill(overlay(0.035))
+        .border(1.0, overlay(0.07))
+        .child(
+            el().size(38.0, 38.0)
+                .radius(11.0)
+                .fill(accent.alpha(0.14))
+                .border(1.0, accent.alpha(0.24))
+                .center()
+                .child(icon(&crate::icons::LANGUAGE, 18.0).color(accent)),
+        )
+        .child(body)
+        .child(small_button(
+            format!("market-locale-install-{}", entry.id),
+            button_label,
+            enabled,
+            primary,
+            move |s: &mut AppState, _tx: &mut Tx| {
+                s.market.install_locale_entry(entry_for_click.clone());
+            },
+        ))
+}
+
+fn locale_packs_panel(s: &AppState) -> El {
+    let entries: Vec<&IndexEntry> = s
+        .market
+        .index_entries
+        .iter()
+        .filter(|entry| entry.locale.is_some())
+        .collect();
+    let loading = s.market.index_loading;
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(icon(&crate::icons::LANGUAGE, 17.0).color(accent_color()))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text("语言包").font(T_SECTION).color(foreground()))
+                .child(
+                    text(crate::i18n::trf(
+                        "{} 个可用",
+                        &[&entries.len().to_string()],
+                    ))
+                    .font(T_MICRO)
+                    .color(muted()),
+                ),
+        )
+        .child(small_button(
+            "market-locales-refresh",
+            if loading { "刷新中…" } else { "刷新" },
+            !loading,
+            false,
+            |s: &mut AppState, _tx: &mut Tx| s.market.refresh_index(),
+        ));
+    let mut root = col()
+        .key("market-locales-panel")
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .transition(rise_transition())
+        .child(header);
+    if let Some(err) = &s.market.index_error {
+        root = root.child(
+            row()
+                .w_full()
+                .padding(10.0)
+                .gap(8.0)
+                .items_start()
+                .radius(10.0)
+                .fill(danger_a(0.10))
+                .border(1.0, danger_a(0.24))
+                .child(icon(&crate::icons::INFO, 14.0).color(danger_soft()))
+                .child(
+                    text(crate::i18n::trf("读取语言包目录失败：{}", &[err]))
+                        .font(T_MICRO)
+                        .color(danger_soft())
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+    }
+    if let Some(err) = &s.market.install_error {
+        root = root.child(
+            row()
+                .w_full()
+                .padding(10.0)
+                .gap(8.0)
+                .items_start()
+                .radius(10.0)
+                .fill(danger_a(0.10))
+                .border(1.0, danger_a(0.24))
+                .child(icon(&crate::icons::INFO, 14.0).color(danger_soft()))
+                .child(
+                    text(crate::i18n::trf("安装失败：{}", &[err]))
+                        .font(T_MICRO)
+                        .color(danger_soft())
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+    }
+    let mut list = col()
+        .key("market-locales-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    if entries.is_empty() {
+        list = list.child(
+            col()
+                .key("market-locales-empty")
+                .w_full()
+                .padding(18.0)
+                .items_center()
+                .justify_center()
+                .gap(6.0)
+                .radius(14.0)
+                .fill(overlay(0.025))
+                .border(1.0, overlay(0.06))
+                .child(icon(&crate::icons::LANGUAGE, 24.0).color(muted()))
+                .child(
+                    text(if loading {
+                        "正在读取语言包目录…"
+                    } else {
+                        "暂无可用的语言包"
+                    })
+                    .font(T_EMPTY_TITLE)
+                    .color(foreground()),
+                ),
+        );
+    } else {
+        for entry in entries {
+            list = list.child(locale_entry_row(s, entry));
+        }
+    }
+    root.child(list)
+}
+
 fn add_plugin_panel(s: &AppState) -> El {
     let input = text_input(&s.market.add_input, TextStyle::new(12.5, 500.0))
         .key("market-add-source-input")
@@ -920,7 +1164,7 @@ fn add_plugin_panel(s: &AppState) -> El {
         .on_edit(|s: &mut AppState| &mut s.market.add_input)
         .on_submit(|s: &mut AppState, _tx: &mut Tx| s.market.submit_add_source());
 
-    let mut root = col()
+    let root = col()
         .key("market-add-panel")
         .w_full()
         .h_full()
@@ -993,30 +1237,6 @@ fn add_plugin_panel(s: &AppState) -> El {
                 ))
 
         );
-    if let Some(err) = &s.market.add_input_error {
-        root = root.child(notice_row(
-            "market-add-input-error",
-            "来源无效",
-            err,
-            true,
-        ));
-    }
-    if let Some(err) = &s.market.add_history_error {
-        root = root.child(notice_row(
-            "market-add-history-error",
-            "扫描记录读写失败",
-            err,
-            true,
-        ));
-    }
-    if let Some(err) = &s.market.install_error {
-        root = root.child(notice_row(
-            "market-add-install-error",
-            "添加插件失败",
-            err,
-            true,
-        ));
-    }
 
     let mut id_counts: HashMap<&str, usize> = HashMap::new();
     for source in &s.market.add_sources {
@@ -1062,9 +1282,26 @@ fn add_plugin_panel(s: &AppState) -> El {
         let summary = if source.loading {
             "正在扫描来源…".to_string()
         } else if !source.error.is_none() {
-            "扫描失败".to_string()
+            "扫描失败 · 详情见活动中心".to_string()
+        } else if !source.errors.is_empty() {
+            format!(
+                "发现 {} 个插件 · {} 个加载失败（详情见活动中心）",
+                source
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.manifest.is_some())
+                    .count(),
+                source.errors.len()
+            )
         } else {
-            format!("发现 {} 个插件", source.entries.len())
+            format!(
+                "发现 {} 个插件",
+                source
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.manifest.is_some())
+                    .count()
+            )
         };
         let source_id = source.id;
         let mut card = col()
@@ -1120,22 +1357,6 @@ fn add_plugin_panel(s: &AppState) -> El {
                             .color(muted()),
                     ),
             );
-        }
-        if let Some(err) = &source.error {
-            card = card.child(notice_row(
-                &format!("market-add-source-error-{source_id}"),
-                "扫描来源失败",
-                err,
-                true,
-            ));
-        }
-        for (idx, err) in source.errors.iter().enumerate() {
-            card = card.child(notice_row(
-                &format!("market-add-source-{source_id}-plugin-error-{idx}"),
-                "来源中有插件无法加载",
-                err,
-                true,
-            ));
         }
         for (idx, entry) in source.entries.iter().enumerate() {
             let same_id_count = entry
@@ -1211,8 +1432,9 @@ pub fn market_modal(s: &AppState, viewport: Viewport) -> El {
         .border(1.0, overlay(0.06))
         .child(installed_sidebar(s));
 
-    let in_add = s.market.tab != MarketTab::Installed;
-    let right_content = if in_add {
+    let right_content = if s.market.tab == MarketTab::LocalePacks {
+        locale_packs_panel(s)
+    } else if s.market.tab != MarketTab::Installed {
         add_plugin_panel(s)
     } else if s.market.detail_dir.is_some() {
         plugin_detail_view(s)

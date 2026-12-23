@@ -423,6 +423,13 @@ pub fn render(s: &AppState, item_id: u64) -> El {
             .gap(6.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
+            })
+            .on_wheel(|_s: &mut AppState, e: rune::WheelEvent, tx: &mut Tx| {
+                let vertical = e.dy.abs() > 0.01 && e.dy.abs() >= e.dx.abs();
+                if vertical && !e.touch {
+                    tx.forward_wheel_to("devctl-list");
+                }
+                false
             });
         for project in &dev.projects {
             list = list.child(project_row(s, item_id, project));
@@ -516,7 +523,7 @@ pub fn devctl_logs_backdrop() -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .backdrop_blur(10.0)
         .fill(scrim(0.64))
-        .transition(overlay_fade())
+        .transition(backdrop_fade())
         .on_press(|s: &mut AppState, tx: &mut Tx| s.close_devctl_logs(tx))
 }
 
