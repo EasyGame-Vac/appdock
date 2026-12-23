@@ -1069,6 +1069,22 @@ fn recv_pipe(
     }
 }
 
+/// 解析插件入口程序：入口是插件目录内的相对文件时转为绝对路径，避免 Windows
+/// CreateProcess 按父进程工作目录搜索入口文件而报 `program not found`；
+/// `node` / `python` 等由 PATH 解析的命令保持原样。
+fn plugin_entry_command(program: &str, plugin_dir: &Path) -> Command {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        return Command::new(path);
+    }
+    let candidate = plugin_dir.join(path);
+    if candidate.is_file() || program.contains('/') || program.contains('\\') {
+        Command::new(candidate)
+    } else {
+        Command::new(program)
+    }
+}
+
 fn run_plugin_process(
     manifest: &PluginManifest,
     request: &Value,
@@ -1081,7 +1097,7 @@ fn run_plugin_process(
     let data_dir = default_plugin_data_dir(&manifest.id);
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("无法创建插件数据目录 {}：{e}", data_dir.display()))?;
-    let mut cmd = Command::new(program);
+    let mut cmd = plugin_entry_command(program, &manifest.dir);
     cmd.args(&manifest.entry[1..])
         .current_dir(&manifest.dir)
         .env("APPDOCK_PLUGIN_DATA_DIR", &data_dir)
@@ -1408,7 +1424,7 @@ pub fn run_task(
     let data_dir = default_plugin_data_dir(&manifest.id);
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("无法创建插件数据目录 {}：{e}", data_dir.display()))?;
-    let mut cmd = Command::new(program);
+    let mut cmd = plugin_entry_command(program, &manifest.dir);
     cmd.args(&manifest.entry[1..])
         .current_dir(&manifest.dir)
         .env("APPDOCK_PLUGIN_DATA_DIR", &data_dir)
@@ -3818,6 +3834,18 @@ mod process_tests {
         let err = run_render(&manifest, "main", "w-1", &json!({}), Duration::from_secs(10)).unwrap_err();
         assert!(err.contains("未关闭"), "unexpected error: {err}");
         assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_relative_plugin_executable_against_plugin_dir() {
+        let dir = temp_plugin_dir("entry");
+        let exe = dir.join("custom-plugin.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let resolved = plugin_entry_command("custom-plugin.exe", &dir);
+        assert_eq!(resolved.get_program(), exe.as_os_str());
+        let node = plugin_entry_command("node", &dir);
+        assert_eq!(node.get_program(), "node");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
