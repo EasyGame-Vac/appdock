@@ -266,7 +266,7 @@ enum PluginMsg {
     },
 }
 
-fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String)>) {
+fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String, bool)>) {
     match node {
         PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => {
             for child in &layout.children {
@@ -278,9 +278,14 @@ fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String)>) {
                 collect_input_defs(child, out);
             }
         }
-        PluginUiNode::Input { key, value, .. } => {
-            if !out.iter().any(|(existing, _)| existing == key) {
-                out.push((key.clone(), value.clone()));
+        PluginUiNode::Input {
+            key,
+            value,
+            multiline,
+            ..
+        } => {
+            if !out.iter().any(|(existing, _, _)| existing == key) {
+                out.push((key.clone(), value.clone(), *multiline));
             }
         }
         _ => {}
@@ -1336,18 +1341,41 @@ impl PluginState {
     }
 
     /// 按插件 UI 树同步输入框：新输入框用节点的 `value` 初始化，已有输入框保留用户输入，
-    /// 当前界面不再包含的输入框移除。
+    /// 当前界面不再包含的输入框移除。笔记插件的多行输入框在创建时识别一次 Markdown，
+    /// 保证首次打开就有结构化样式（之后的识别在编辑回调里做）。
     fn sync_inputs_from_ui(&mut self, instance: &PluginInstanceKey, ui: &PluginUiNode) {
-        let mut found: Vec<(String, String)> = Vec::new();
+        let mut found: Vec<(String, String, bool)> = Vec::new();
         collect_input_defs(ui, &mut found);
-        let keep: HashSet<String> = found.iter().map(|(key, _)| key.clone()).collect();
+        let markdown = self
+            .instance_plugin_id(instance)
+            .is_some_and(|id| crate::markdown_input::is_notes_plugin(&id));
+        let keep: HashSet<String> = found.iter().map(|(key, _, _)| key.clone()).collect();
         let entry = self.inputs.entry(instance.clone()).or_default();
         entry.retain(|key, _| keep.contains(key));
-        for (key, value) in found {
-            entry.entry(key).or_insert_with(|| TextEdit::new(value));
+        for (key, value, multiline) in found {
+            entry.entry(key).or_insert_with(|| {
+                let mut edit = TextEdit::new(value);
+                if markdown && multiline {
+                    crate::markdown_input::refresh_markdown(&mut edit);
+                }
+                edit
+            });
         }
         self.pending_input_changes
             .retain(|(pending_instance, key), _| pending_instance != instance || keep.contains(key));
+    }
+
+    /// 输入框所属插件的稳定 ID（组件从桌面项上下文取，页面从 `plugin_id:page_id` 取）。
+    fn instance_plugin_id(&self, instance: &PluginInstanceKey) -> Option<String> {
+        match instance {
+            PluginInstanceKey::Widget(item_id) => self
+                .widget_context
+                .get(item_id)
+                .map(|c| c.plugin_id.clone()),
+            PluginInstanceKey::Page(key) => {
+                key.split_once(':').map(|(plugin_id, _)| plugin_id.to_string())
+            }
+        }
     }
 
     /// 应用 action 响应里的 `state` 补丁（字符串写入 / null 清空）；只更新当前界面的输入框。
@@ -2764,6 +2792,55 @@ mod tests {
                 grow: false,
             }],
         })
+    }
+
+    #[test]
+    fn notes_multiline_input_gets_markdown_marks_on_creation() {
+        let mut state = PluginState::load();
+        let instance = PluginInstanceKey::Page("notes.notes:notes".into());
+        let ui = PluginUiNode::Col(PluginLayout {
+            gap: 0.0,
+            align: PluginAlign::Stretch,
+            justify: PluginAlign::Start,
+            wrap: false,
+            grow: false,
+            width: None,
+            height: None,
+            pad_x: None,
+            pad_y: None,
+            scroll: false,
+            surface: PluginSurface::None,
+            drag: None,
+            click: None,
+            children: vec![PluginUiNode::Input {
+                key: "text".into(),
+                value: "# 标题\n**粗体**".into(),
+                placeholder: String::new(),
+                label: String::new(),
+                multiline: true,
+                submit_action: None,
+                submit_args: json!({}),
+                change_action: None,
+                change_args: json!({}),
+                change_delay_ms: 600,
+                grow: true,
+            }],
+        });
+        state.sync_inputs_from_ui(&instance, &ui);
+        let edit = state.page_input("notes.notes", "notes", "text").unwrap();
+        assert_eq!(edit.text, "# 标题\n**粗体**");
+        assert_eq!(edit.blocks(), &[rune::Block::Heading(1), rune::Block::Paragraph]);
+        assert_eq!(edit.marks().len(), 1, "粗体应生成一条行内 mark");
+
+        // 非笔记插件的多行输入不做 Markdown 结构化识别。
+        let other = PluginInstanceKey::Page("demo.plugin:main".into());
+        state.sync_inputs_from_ui(&other, &ui);
+        let edit = state.page_input("demo.plugin", "main", "text").unwrap();
+        assert!(edit.marks().is_empty());
+        assert_eq!(
+            edit.blocks(),
+            &[rune::Block::Paragraph, rune::Block::Paragraph]
+        );
     }
 
     #[test]

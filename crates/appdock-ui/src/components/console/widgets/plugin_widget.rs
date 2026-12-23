@@ -7,8 +7,8 @@ use appdock_core::plugins::{
 };
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, DragPayload, El, Icon, LoopSpec, ScrollSpec, Span, TextEdit, Tx, col,
-    el, icon, rich, row, spacer,
+    Align, Color, Cursor, DragPayload, El, Icon, Key, KeyEvent, LoopSpec, ScrollSpec, Span,
+    TextEdit, Tx, col, el, icon, rich, row, spacer,
 };
 use serde_json::Value;
 
@@ -75,6 +75,132 @@ fn dispatch_action(s: &mut AppState, target: &PluginTarget, action: String, args
         PluginTarget::Page { plugin_id, page_id } => {
             s.plugin_page_action(plugin_id, page_id, action, args)
         }
+    }
+}
+
+/// 该输入框是否属于官方笔记插件：Markdown 结构化识别只对笔记生效，避免影响其他插件的
+/// 多行输入（列表续行、块样式等会改变编辑行为）。
+fn notes_target(s: &AppState, target: &PluginTarget) -> bool {
+    let plugin_id = match target {
+        PluginTarget::Page { plugin_id, .. } => Some(plugin_id.as_str()),
+        PluginTarget::Widget(item_id) => s.console.items.iter().find_map(|item| {
+            if item.id != *item_id {
+                return None;
+            }
+            match &item.kind {
+                crate::console::DeskItemKind::Plugin { plugin_id, .. } => Some(plugin_id.as_str()),
+                _ => None,
+            }
+        }),
+    };
+    plugin_id.is_some_and(crate::markdown_input::is_notes_plugin)
+}
+
+/// VS Code 式行操作组合键：`Alt+↑/↓` 移动行，`Alt+Shift+↑/↓` 复制行（多行输入框专用）。
+///
+/// 返回 `None` 表示不是行操作组合键，按键应继续走默认处理；`Some(changed)` 表示组合键
+/// 已被处理（`changed` 为文本是否真的变化）。即使已在首行 / 末行无法移动也要吞掉按键，
+/// 避免退化成普通光标上下移动。`Ctrl+Alt` 在 Windows 上是 AltGr，不参与匹配。
+fn apply_line_shortcut(edit: &mut TextEdit, ev: &KeyEvent) -> Option<bool> {
+    let down = match ev.key {
+        Key::Up => false,
+        Key::Down => true,
+        _ => return None,
+    };
+    if !ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || ev.mods.logo {
+        return None;
+    }
+    Some(line_operation(edit, down, ev.mods.shift))
+}
+
+/// 行内容末尾（去掉 `\r\n` 行尾里的 `\r`；`line_end` 是 `TextEdit::line_range` 的末尾）。
+fn line_content_end(text: &str, line_end: usize) -> usize {
+    if line_end > 0 && text.as_bytes().get(line_end - 1) == Some(&b'\r') {
+        line_end - 1
+    } else {
+        line_end
+    }
+}
+
+fn line_count(text: &str) -> usize {
+    text.bytes().filter(|b| *b == b'\n').count() + 1
+}
+
+/// 移动 / 复制选区覆盖的整行；一次 `undo_group` 内完成，撤销一步回退。
+///
+/// 移动保留选区相对行块的位置；复制时选区留在原来的行块上（向上复制会整体后移）。
+fn line_operation(edit: &mut TextEdit, down: bool, duplicate: bool) -> bool {
+    let text = edit.text.clone();
+    let (sel_start, sel_end) = edit.range();
+    let start_line = edit.line_of_byte(sel_start);
+    let mut end_line = edit.line_of_byte(sel_end);
+    if sel_end > sel_start && sel_end == edit.line_range(end_line).start {
+        // 选区正好停在下一行行首：那一行不算选中。
+        end_line -= 1;
+    }
+    let block_start = edit.line_range(start_line).start;
+    let block_content_end = line_content_end(&text, edit.line_range(end_line).end);
+    let block = &text[block_start..block_content_end];
+    let has_following = end_line + 1 < line_count(&text);
+
+    if duplicate {
+        let (insert_at, copy, shift) = if down {
+            if has_following {
+                let next_start = edit.line_range(end_line + 1).start;
+                (next_start, text[block_start..next_start].to_string(), 0)
+            } else {
+                (text.len(), format!("\n{block}"), 0)
+            }
+        } else if has_following {
+            let next_start = edit.line_range(end_line + 1).start;
+            let copy = text[block_start..next_start].to_string();
+            let len = copy.len();
+            (block_start, copy, len)
+        } else {
+            let copy = format!("{block}\n");
+            let len = copy.len();
+            (block_start, copy, len)
+        };
+        edit.undo_group(|e| {
+            e.set_selection(insert_at, insert_at);
+            e.insert(&copy);
+            e.set_selection(sel_start + shift, sel_end + shift);
+        });
+        return true;
+    }
+
+    if down {
+        if !has_following {
+            return false;
+        }
+        let next_range = edit.line_range(end_line + 1);
+        let next_content_end = line_content_end(&text, next_range.end);
+        let sep = &text[block_content_end..next_range.start];
+        let next = &text[next_range.start..next_content_end];
+        let replacement = format!("{next}{sep}{block}");
+        let shift = next.len() + sep.len();
+        edit.undo_group(|e| {
+            e.set_selection(block_start, next_content_end);
+            e.insert(&replacement);
+            e.set_selection(sel_start + shift, sel_end + shift);
+        });
+        true
+    } else {
+        if start_line == 0 {
+            return false;
+        }
+        let prev_range = edit.line_range(start_line - 1);
+        let prev_content_end = line_content_end(&text, prev_range.end);
+        let sep = &text[prev_content_end..block_start];
+        let prev = &text[prev_range.start..prev_content_end];
+        let replacement = format!("{block}{sep}{prev}");
+        let shift = prev.len() + sep.len();
+        edit.undo_group(|e| {
+            e.set_selection(prev_range.start, block_content_end);
+            e.insert(&replacement);
+            e.set_selection(sel_start - shift, sel_end - shift);
+        });
+        true
     }
 }
 
@@ -430,7 +556,13 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 field = field.single_line().h(34.0).align_y(Align::Center);
             }
             if *grow {
-                field = field.grow(1.0).min_w(0.0);
+                // 多行输入框不按剩余高度撑满：高度交给内容，输入框外面的滚动视口才能滚动
+                // 长笔记（输入框自身没有纵向滚动，撑满后超出的文本会被裁掉、滚轮也滚不动）。
+                field = if *multiline {
+                    field.w_full().min_w(0.0)
+                } else {
+                    field.grow(1.0).min_w(0.0)
+                };
             } else {
                 field = field.w_full();
             }
@@ -447,25 +579,105 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                     dispatch_action(s, &target, action.clone(), args.clone())
                 });
             }
-            if let Some(action) = change_action {
+            // Markdown 笔记输入框在每次文本变化后重新识别（marks 只是显示属性，不影响文本）；
+            // 有 changeAction 时顺带沿用原来的防抖自动保存。
+            let markdown = *multiline && notes_target(s, &ctx.target);
+            if change_action.is_some() || markdown {
                 let target = ctx.target.clone();
                 let input_key = input_key.clone();
-                let action = action.clone();
-                let args = change_args.clone();
+                let change_action = change_action.clone();
+                let change_args = change_args.clone();
                 let delay_ms = *change_delay_ms;
                 field = field.on_input_change(move |s: &mut AppState, tx: &mut Tx| {
-                    s.plugin_input_changed(
-                        &target,
-                        &input_key,
-                        action.clone(),
-                        args.clone(),
-                        delay_ms,
-                    );
-                    tx.wake_after(std::time::Duration::from_millis(delay_ms as u64));
+                    if markdown {
+                        crate::markdown_input::refresh_markdown(input_edit_for(
+                            s, &target, &input_key,
+                        ));
+                    }
+                    if let Some(action) = &change_action {
+                        s.plugin_input_changed(
+                            &target,
+                            &input_key,
+                            action.clone(),
+                            change_args.clone(),
+                            delay_ms,
+                        );
+                        tx.wake_after(std::time::Duration::from_millis(delay_ms as u64));
+                    }
                 });
+            }
+            // VS Code 式行操作（Alt+↑/↓ 移动行、Alt+Shift+↑/↓ 复制行）：只在多行输入框
+            // 且没有待处理 action 时拦截；改动后沿用 changeAction 的防抖自动保存。
+            if *multiline && !ctx.pending {
+                let target = ctx.target.clone();
+                let input_key = input_key.clone();
+                let change_action = change_action.clone();
+                let change_args = change_args.clone();
+                let delay_ms = *change_delay_ms;
+                field = field.on_input_key(
+                    move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                        let edit = match &target {
+                            PluginTarget::Widget(item_id) => {
+                                s.plugins.input_edit_mut(*item_id, &input_key)
+                            }
+                            PluginTarget::Page { plugin_id, page_id } => s
+                                .plugins
+                                .page_input_edit_mut(plugin_id, page_id, &input_key),
+                        };
+                        match apply_line_shortcut(edit, ev) {
+                            None => false,
+                            Some(changed) => {
+                                if changed {
+                                    if markdown {
+                                        crate::markdown_input::refresh_markdown(edit);
+                                    }
+                                    if let Some(action) = &change_action {
+                                        s.plugin_input_changed(
+                                            &target,
+                                            &input_key,
+                                            action.clone(),
+                                            change_args.clone(),
+                                            delay_ms,
+                                        );
+                                        tx.wake_after(std::time::Duration::from_millis(
+                                            delay_ms as u64,
+                                        ));
+                                    }
+                                }
+                                true
+                            }
+                        }
+                    },
+                );
             }
             if ctx.pending {
                 field = field.read_only(true).opacity(0.6);
+            }
+            // 多行输入框自己不会纵向滚动：撑满卡片时内容会被裁掉。把它放进一个占满
+            // 剩余空间的滚动视口，输入框按内容高度布局，滚轮 / 触控板即可滚动长笔记，
+            // 光标移动也会让视口跟随。
+            if *multiline && *grow {
+                let scroll_key = format!("{key}-input-scroll-{input_key}");
+                let wheel_key = scroll_key.clone();
+                field = col()
+                    .key(scroll_key)
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(52.0)
+                    .shrink_by(0.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .on_wheel(move |_s: &mut AppState, e: rune::WheelEvent, tx: &mut Tx| {
+                        let vertical = e.dy.abs() > 0.01 && e.dy.abs() >= e.dx.abs();
+                        if vertical && !e.touch {
+                            tx.forward_wheel_to(wheel_key.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .child(field);
             }
             // 输入框聚焦/点击不应驱动整张卡片缩放，避免出现点击即放大的动画。
             field
@@ -1546,7 +1758,7 @@ fn render_markdown_markup(key: String, raw: &str) -> El {
 mod tests {
     use super::*;
     use appdock_core::plugins::{PluginClick, PluginDrag, PluginManifest, PluginWidgetDef};
-    use rune::{Env, Runtime};
+    use rune::{Env, Mods, Runtime};
     use serde_json::json;
 
     fn empty_layout(children: Vec<PluginUiNode>, drag: Option<PluginDrag>) -> PluginLayout {
@@ -1704,10 +1916,14 @@ mod tests {
     }
 
     fn input_ui() -> PluginUiNode {
+        input_ui_value("hello")
+    }
+
+    fn input_ui_value(value: &str) -> PluginUiNode {
         PluginUiNode::Col(empty_layout(
             vec![PluginUiNode::Input {
                 key: "text".into(),
-                value: "hello".into(),
+                value: value.into(),
                 placeholder: String::new(),
                 label: "笔记内容".into(),
                 multiline: true,
@@ -1763,6 +1979,53 @@ mod tests {
         );
         rt.pointer_up(1439.0, y);
         rt.frame(0.016);
+    }
+
+    #[test]
+    fn alt_arrow_shortcuts_edit_plugin_input_text() {
+        let s = fake_widget_state(input_ui_value("a\nb\nc"));
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        // 无头测试里插件输入状态不会随 UI 自动建立：先放入与渲染一致的文本。
+        rt.state
+            .plugins
+            .input_edit_mut(77, "text")
+            .replace_text("a\nb\nc");
+        let (x, y) = input_center(&mut rt);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        // 光标回到文首，保证后续行操作位置确定。
+        rt.key(KeyEvent {
+            key: Key::Home,
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(0.016);
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::ALT,
+        });
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.plugins.input(77, "text").map(|e| e.text.as_str()),
+            Some("b\na\nc")
+        );
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods {
+                alt: true,
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.plugins.input(77, "text").map(|e| e.text.as_str()),
+            Some("b\na\na\nc")
+        );
     }
 
     fn markdown_click_ui() -> PluginUiNode {
@@ -1836,5 +2099,149 @@ mod tests {
                 .any(|e| e.key.as_deref() == Some("desk-caption-77")),
             "hideHeader widget must not render the fixed caption"
         );
+    }
+
+    fn edit_with(text: &str, anchor: usize, focus: usize) -> TextEdit {
+        let mut e = TextEdit::new(text);
+        e.set_selection(anchor, focus);
+        e
+    }
+
+    fn alt_arrow(down: bool, shift: bool) -> KeyEvent {
+        KeyEvent {
+            key: if down { Key::Down } else { Key::Up },
+            mods: Mods {
+                alt: true,
+                shift,
+                ..Mods::default()
+            },
+        }
+    }
+
+    #[test]
+    fn line_shortcut_moves_lines_and_keeps_selection() {
+        let mut e = edit_with("a\nb\nc", 2, 2);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(false, false)),
+            Some(true)
+        );
+        assert_eq!(e.text, "b\na\nc");
+        assert_eq!(e.range(), (0, 0));
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, false)),
+            Some(true)
+        );
+        assert_eq!(e.text, "a\nb\nc");
+        assert_eq!(e.range(), (2, 2));
+    }
+
+    #[test]
+    fn line_shortcut_stops_at_first_and_last_line() {
+        let mut e = edit_with("a\nb", 0, 0);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(false, false)),
+            Some(false)
+        );
+        assert_eq!(e.text, "a\nb");
+        let mut e = edit_with("a\nb", 3, 3);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, false)),
+            Some(false)
+        );
+        assert_eq!(e.text, "a\nb");
+    }
+
+    #[test]
+    fn line_shortcut_moves_multiline_selection_as_block() {
+        let mut e = edit_with("a\nb\nc\nd", 2, 5); // 选中 "b\nc"
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, false)),
+            Some(true)
+        );
+        assert_eq!(e.text, "a\nd\nb\nc");
+        assert_eq!(e.range(), (4, 7));
+    }
+
+    #[test]
+    fn line_shortcut_selection_ending_at_line_start_excludes_that_line() {
+        let mut e = edit_with("a\nb\nc", 0, 2); // 选中 "a\n"
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, false)),
+            Some(true)
+        );
+        assert_eq!(e.text, "b\na\nc");
+    }
+
+    #[test]
+    fn line_shortcut_preserves_crlf() {
+        let mut e = edit_with("a\r\nb\r\n", 0, 0);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, false)),
+            Some(true)
+        );
+        assert_eq!(e.text, "b\r\na\r\n");
+    }
+
+    #[test]
+    fn line_shortcut_duplicates_down_and_up() {
+        let mut e = edit_with("a\nb", 0, 0);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, true)),
+            Some(true)
+        );
+        assert_eq!(e.text, "a\na\nb");
+        assert_eq!(e.range(), (0, 0));
+
+        let mut e = edit_with("a\nb", 2, 2);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(false, true)),
+            Some(true)
+        );
+        assert_eq!(e.text, "a\nb\nb");
+        assert_eq!(e.range(), (4, 4));
+
+        let mut e = edit_with("a\nb", 3, 3); // 末行没有换行
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, true)),
+            Some(true)
+        );
+        assert_eq!(e.text, "a\nb\nb");
+    }
+
+    #[test]
+    fn line_shortcut_undo_restores_one_step() {
+        let mut e = edit_with("a\nb\nc", 2, 2);
+        assert_eq!(
+            apply_line_shortcut(&mut e, &alt_arrow(true, false)),
+            Some(true)
+        );
+        assert_eq!(e.text, "a\nc\nb");
+        e.undo();
+        assert_eq!(e.text, "a\nb\nc");
+    }
+
+    #[test]
+    fn line_shortcut_ignores_other_chords() {
+        let mut e = edit_with("a\nb", 1, 1);
+        let ctrl_alt = KeyEvent {
+            key: Key::Up,
+            mods: Mods {
+                alt: true,
+                ctrl: true,
+                ..Mods::default()
+            },
+        };
+        assert_eq!(apply_line_shortcut(&mut e, &ctrl_alt), None);
+        let plain = KeyEvent {
+            key: Key::Up,
+            mods: Mods::default(),
+        };
+        assert_eq!(apply_line_shortcut(&mut e, &plain), None);
+        let alt_left = KeyEvent {
+            key: Key::Left,
+            mods: Mods::ALT,
+        };
+        assert_eq!(apply_line_shortcut(&mut e, &alt_left), None);
+        assert_eq!(e.text, "a\nb");
     }
 }

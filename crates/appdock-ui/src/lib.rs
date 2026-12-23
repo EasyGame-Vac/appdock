@@ -14,6 +14,7 @@ pub mod components;
 pub mod console;
 pub mod devctl;
 pub mod icons;
+mod markdown_input;
 pub mod media_session;
 pub mod notifications;
 pub mod pages;
