@@ -1736,26 +1736,40 @@ impl AppState {
         Some((plugin_id.as_str(), page_id.as_str()))
     }
 
-    pub fn go_page(&mut self, page: Page) {
-        self.page = page;
+    /// 关闭所有覆盖在主界面上的弹窗与浮层（顶栏始终可操作时，切换入口前统一清理）。
+    pub fn close_all_overlays(&mut self) {
+        self.settings_open = false;
         self.nav_menu_open = false;
-        self.plugin_select_open = None;
+        self.activity_open = false;
+        self.market.close();
+        self.debug_open = false;
+        self.assistant_close();
         self.dock.close_drawer();
-        if page != Page::Plugin {
-            self.active_plugin_page = None;
-        }
-        self.detail_app = None;
+        self.dock.close_modal();
+        self.ai_cancel_confirm();
+        self.plugin_select_open = None;
         self.detail_modal = None;
+        self.devctl.close_logs();
         self.console.picker_open = false;
-        self.console.picker_search.replace_text("");
         self.console.background_open = false;
-        self.console.app_menu = None;
-        self.console.desktop_menu = None;
-        self.console.menu_dismiss_item = None;
         self.console.folder_panel = None;
         self.console.folder_drag = None;
         self.console.rename_folder = None;
         self.console.rename_error = None;
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.menu_dismiss_item = None;
+    }
+
+    pub fn go_page(&mut self, page: Page) {
+        self.close_all_overlays();
+        self.page = page;
+        self.plugin_select_open = None;
+        if page != Page::Plugin {
+            self.active_plugin_page = None;
+        }
+        self.detail_app = None;
+        self.console.picker_search.replace_text("");
         self.console.edit_mode = false;
         self.console.drag = None;
         self.console.resize = None;
@@ -1794,15 +1808,7 @@ impl AppState {
 
     /// 打开更新中心：更新相关功能只属于软件库，非软件库页面先切换到软件库插件页。
     pub fn open_update_center(&mut self) {
-        self.close_activity();
-        self.settings_open = false;
-        self.nav_menu_open = false;
-        self.market.open = false;
-        self.console.picker_open = false;
-        self.console.background_open = false;
-        self.console.app_menu = None;
-        self.console.desktop_menu = None;
-        self.console.folder_panel = None;
+        self.close_all_overlays();
         if !self.is_library_page() {
             self.open_library_page();
         }
@@ -6342,8 +6348,18 @@ mod preference_tests {
     }
 
     #[test]
-    fn modal_open_keeps_titlebar_drag_available() {
+    fn modal_open_keeps_topbar_live_and_draggable() {
         use rune::{Env, Runtime, TitlebarAction};
+
+        fn click(rt: &mut Runtime<AppState>, x: f32, y: f32) {
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            rt.pointer_down(x, y);
+            rt.frame(0.016);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+            rt.frame(0.016);
+        }
 
         let mut s = AppState::default();
         s.console.pinned_apps.clear();
@@ -6352,10 +6368,29 @@ mod preference_tests {
         rt.frame(0.0);
         rt.frame(0.0);
         assert!(
-            rt.elements()
+            !rt.elements()
                 .iter()
                 .any(|e| e.key.as_deref() == Some("topbar-modal-drag")),
-            "modal drag layer should mount while a modal is open"
+            "顶栏保持可交互后不再需要透明拖拽覆盖层"
+        );
+        let topbar_rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("topbar"))
+            .expect("topbar exists")
+            .rect;
+        let backdrop_rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("settings-backdrop"))
+            .expect("settings backdrop exists")
+            .rect;
+        let topbar_height = crate::components::topbar::TOPBAR_HEIGHT;
+        assert_eq!(topbar_rect, [0.0, 0.0, 1440.0, topbar_height]);
+        assert_eq!(
+            backdrop_rect,
+            [0.0, topbar_height, 1440.0, 900.0 - topbar_height],
+            "弹窗遮罩只覆盖顶栏以下的内容区"
         );
 
         // 标题栏空白区域：按住并移动应触发窗口拖动，且不能关闭弹窗。
@@ -6374,29 +6409,47 @@ mod preference_tests {
         );
         assert!(rt.state.settings_open, "拖动标题栏不应关闭弹窗");
 
-        // 顶栏交互控件区域被拖拽层挡住：按下不应拖动窗口，也不应触发顶栏按钮。
-        let (bx, by) = rt
+        // 弹窗打开时顶栏按钮可点：点插件管理会关闭设置并切到插件管理。
+        let (px, py) = rt
+            .find("topbar-plugins")
+            .expect("topbar plugins button exists");
+        click(&mut rt, px, py);
+        assert!(!rt.state.settings_open);
+        assert!(rt.state.market.open);
+
+        // 再点设置会关闭插件管理并打开设置；再点一次设置可切换关闭。
+        let (sx, sy) = rt
             .find("topbar-settings")
             .expect("topbar settings button exists");
-        rt.pointer_move(bx, by);
-        rt.pointer_down(bx, by);
-        let blocked = rt.take_titlebar_action();
-        rt.pointer_move(bx + 8.0, by);
-        let blocked_after_move = rt.take_titlebar_action();
-        rt.pointer_up(bx + 8.0, by);
-        rt.frame(0.016);
-        assert!(blocked.is_none() && blocked_after_move.is_none());
+        click(&mut rt, sx, sy);
         assert!(rt.state.settings_open);
-
-        // 弹窗面板仍位于拖拽层之上，关闭按钮可正常点击。
-        let (cx, cy) = rt
-            .find("settings-close")
-            .expect("settings close button exists");
-        rt.pointer_move(cx, cy);
-        rt.pointer_down(cx, cy);
-        rt.pointer_up(cx, cy);
-        rt.frame(0.016);
-        rt.frame(0.016);
+        assert!(!rt.state.market.open);
+        click(&mut rt, sx, sy);
         assert!(!rt.state.settings_open);
+
+        // 重新打开设置后，点击顶栏以下遮罩区域仍能关闭弹窗。
+        click(&mut rt, sx, sy);
+        assert!(rt.state.settings_open);
+        click(&mut rt, 80.0, 300.0);
+        assert!(!rt.state.settings_open, "点击内容区遮罩应关闭弹窗");
+
+        // 弹窗打开时仍可通过页面下拉切换页面，并自动关闭当前弹窗。
+        click(&mut rt, sx, sy);
+        assert!(rt.state.settings_open);
+        let (nx, ny) = rt
+            .find("nav-dropdown")
+            .expect("topbar page selector exists");
+        click(&mut rt, nx, ny);
+        assert!(rt.state.nav_menu_open);
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        let (lx, ly) = rt
+            .find("nav-menu-plugin:core.library:library")
+            .expect("library page menu item exists");
+        click(&mut rt, lx, ly);
+        assert!(!rt.state.settings_open);
+        assert!(!rt.state.nav_menu_open);
+        assert!(rt.state.is_library_page());
     }
 }

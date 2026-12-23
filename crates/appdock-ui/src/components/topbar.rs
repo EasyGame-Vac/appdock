@@ -130,7 +130,10 @@ fn search_box(s: &AppState, width: f32) -> El {
         .radius(10.0)
         .fill(overlay(0.055))
         .border(1.0, overlay(0.09))
-        .on_press(|_s: &mut AppState, tx: &mut Tx| tx.focus("search", true))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.close_all_overlays();
+            tx.focus("search", true);
+        })
         .child(icon(&icons::SEARCH, 15.0).color(muted()))
         .child(
             text_input(&s.search, T_SEARCH)
@@ -243,13 +246,14 @@ fn actions(s: &AppState) -> El {
         "插件管理",
         s.market.open,
         None,
-        |s: &mut AppState, _tx: &mut Tx| {
-            s.nav_menu_open = false;
-            s.settings_open = false;
-            s.dock.close_drawer();
-            s.console.picker_open = false;
-            s.console.app_menu = None;
-            s.plugin_market_open(MarketTab::Installed);
+        |s: &mut AppState, tx: &mut Tx| {
+            let was_open = s.market.open;
+            s.close_all_overlays();
+            if !was_open {
+                s.plugin_market_open(MarketTab::Installed);
+            } else {
+                s.close_plugin_market(tx);
+            }
         },
     );
     let unread = s.activity.unread_count();
@@ -274,9 +278,8 @@ fn actions(s: &AppState) -> El {
         s.activity_open,
         Some(activity_total),
         |s: &mut AppState, _tx: &mut Tx| {
-            if s.activity_open {
-                s.close_activity();
-            } else {
+            let was_open = s.activity_open;
+            if !was_open {
                 let tab = if s.activity.unread_count() == 0
                     && s.activity.active_task_count() > 0
                 {
@@ -284,7 +287,10 @@ fn actions(s: &AppState) -> El {
                 } else {
                     s.activity_tab
                 };
+                s.close_all_overlays();
                 s.open_activity(tab);
+            } else {
+                s.close_all_overlays();
             }
         },
     );
@@ -314,9 +320,9 @@ fn actions(s: &AppState) -> El {
         s.debug_open,
         None,
         |s: &mut AppState, _tx: &mut Tx| {
-            if s.debug_open {
-                s.close_debug_panel();
-            } else {
+            let was_open = s.debug_open;
+            s.close_all_overlays();
+            if !was_open {
                 s.open_debug_panel();
             }
         },
@@ -329,11 +335,11 @@ fn actions(s: &AppState) -> El {
         s.settings_open,
         None,
         |s: &mut AppState, _tx: &mut Tx| {
-            s.nav_menu_open = false;
-            s.dock.close_drawer();
-            s.console.picker_open = false;
-            s.console.app_menu = None;
-            s.settings_open = true;
+            let was_open = s.settings_open;
+            s.close_all_overlays();
+            if !was_open {
+                s.settings_open = true;
+            }
         },
     );
     let global_actions = row()
@@ -361,7 +367,10 @@ fn console_actions() -> El {
         "编辑桌面",
         false,
         None,
-        |s: &mut AppState, _tx: &mut Tx| s.console_edit_enter(),
+        |s: &mut AppState, _tx: &mut Tx| {
+            s.close_all_overlays();
+            s.console_edit_enter();
+        },
     );
     let add_btn = action_button(
         "topbar-add-widget",
@@ -370,7 +379,10 @@ fn console_actions() -> El {
         "添加",
         false,
         None,
-        |s: &mut AppState, _tx: &mut Tx| s.console_open_picker(),
+        |s: &mut AppState, _tx: &mut Tx| {
+            s.close_all_overlays();
+            s.console_open_picker();
+        },
     );
     row()
         .key("topbar-console-actions")
@@ -419,6 +431,7 @@ fn library_actions(s: &AppState) -> El {
         .press_scale(0.97)
         .on_press(|s: &mut AppState, tx: &mut Tx| {
             tx.instant();
+            s.close_all_overlays();
             s.dock.scan();
         })
         .child({
@@ -488,7 +501,7 @@ fn library_actions(s: &AppState) -> El {
         .press_scale(0.97)
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             if s.dock.drawer_open {
-                s.dock.close_drawer();
+                s.close_all_overlays();
             } else {
                 s.open_update_center();
             }
@@ -532,12 +545,14 @@ fn action_divider() -> El {
 pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
     let mut bar = row()
         .key("topbar")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .w_full()
         .h(TOPBAR_HEIGHT)
         .pl(TOPBAR_PAD + insets.leading)
         .pr(TOPBAR_PAD + insets.trailing)
         .gap(ROW_GAP)
         .items_center()
+        .modal_exempt(true)
         .fill(ui_surface(topbar_bg(), 0.92))
         .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08));
     if !s.big_picture {
@@ -577,87 +592,9 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
     bar.child(actions(s))
 }
 
-fn modal_drag_blocker(key: &'static str, x: f32, width: f32) -> El {
-    el().key(key)
-        .pin(Some(x), Some(0.0), None, None)
-        .w(width.max(0.0))
-        .h(TOPBAR_HEIGHT)
-        .fill(Color::TRANSPARENT)
-        .no_window_drag()
-        .preserve_focus_on_press(true)
-        .on_press(|_s: &mut AppState, _tx: &mut Tx| {})
-}
-
-/// 弹窗 / 浮层打开时盖在所有遮罩之上、弹窗面板之下的透明标题栏拖拽层：
-/// 保持弹窗对顶栏交互控件的隔离，同时让标题栏空白区域仍可拖动窗口与双击最大化。
-pub fn modal_drag_layer(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
-    let content_w = (window_width - insets.leading - insets.trailing).max(0.0);
-    let mut layer = el().key("topbar-modal-drag")
-        .pin(Some(insets.leading), Some(0.0), Some(insets.trailing), None)
-        .h(TOPBAR_HEIGHT)
-        .fill(Color::TRANSPARENT)
-        .preserve_focus_on_press(true)
-        .modal_exempt(true)
-        .window_drag();
-
-    let page_left = TOPBAR_PAD + BRAND_W + ROW_GAP;
-    layer = layer.child(modal_drag_blocker(
-        "topbar-modal-block-page",
-        page_left,
-        PAGE_SELECTOR_W,
-    ));
-
-    let mut content_right = page_left + PAGE_SELECTOR_W;
-    if s.is_library_page() {
-        let fixed = TOPBAR_PAD * 2.0
-            + insets.leading
-            + insets.trailing
-            + BRAND_W
-            + PAGE_SELECTOR_W
-            + LIBRARY_ACTIONS_W
-            + 1.0
-            + ACTIONS_W
-            + ROW_GAP * 6.0;
-        let search_w = (window_width - fixed).clamp(SEARCH_MIN_W, SEARCH_MAX_W);
-        let search_left = content_right + ROW_GAP;
-        layer = layer.child(modal_drag_blocker(
-            "topbar-modal-block-search",
-            search_left,
-            search_w,
-        ));
-        content_right = search_left + search_w;
-    }
-
-    let actions_left = content_w - TOPBAR_PAD - ACTIONS_W;
-    layer = layer.child(modal_drag_blocker(
-        "topbar-modal-block-actions",
-        actions_left,
-        ACTIONS_W,
-    ));
-
-    let dynamic_width = if s.page == crate::Page::Console && !s.console.edit_mode {
-        Some(2.0 * 34.0 + 4.0)
-    } else if s.is_library_page() {
-        Some(LIBRARY_ACTIONS_W)
-    } else {
-        None
-    };
-    if let Some(width) = dynamic_width {
-        let dynamic_right = actions_left - ROW_GAP - 1.0 - ROW_GAP;
-        let left = dynamic_right - width;
-        if left >= content_right - 0.5 {
-            layer = layer.child(modal_drag_blocker(
-                "topbar-modal-block-dynamic",
-                left,
-                width,
-            ));
-        }
-    }
-    layer
-}
-
 pub fn nav_menu_backdrop() -> El {
     el().key("nav-menu-backdrop")
+        .modal_exempt(true)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(Color::TRANSPARENT)
         .transition(overlay_fade())
@@ -750,6 +687,7 @@ pub fn nav_menu(s: &AppState) -> El {
     }
     col()
         .key("nav-menu")
+        .modal_exempt(true)
         .role("dialog")
         .label("切换页面")
         .pin(Some(NAV_MENU_LEFT), Some(NAV_MENU_TOP), None, None)

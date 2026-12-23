@@ -167,7 +167,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(topbar::topbar(s, insets, window_width))
+        .child(
+            el().key("topbar-spacer")
+                .w_full()
+                .h(topbar::TOPBAR_HEIGHT)
+                .inert(),
+        )
         .child(content);
 
     root = root.child(main);
@@ -177,16 +182,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(assistant::mascot_button(s));
     }
 
-    // 所有遮罩与弹窗分层挂载：先铺全部遮罩，再放弹窗层的透明标题栏拖拽层，
-    // 最后挂弹窗面板。这样打开弹窗时标题栏空白区仍可拖动窗口，面板覆盖的区域
-    // 也不会被拖拽层抢走点击。
+    // 所有遮罩与弹窗分层挂载：弹窗遮罩只覆盖顶栏以下的内容区（顶栏保持清晰），
+    // 顶栏最后挂载在弹窗之上并保持可交互；导航下拉菜单也挂在顶栏下方、面板之上。
     let mut backdrops: Vec<El> = Vec::new();
     let mut panels: Vec<El> = Vec::new();
 
-    if s.nav_menu_open {
-        backdrops.push(topbar::nav_menu_backdrop());
-        panels.push(topbar::nav_menu(s));
-    }
     if s.is_library_page() && s.dock.drawer_open {
         backdrops.push(drawer::drawer_backdrop());
         panels.push(drawer::drawer(s, viewport));
@@ -270,16 +270,25 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         panels.push(debug_panel::debug_panel(s, viewport));
     }
 
-    let has_modal_surface = !backdrops.is_empty();
     for backdrop in backdrops {
-        root = root.child(backdrop);
-    }
-    if has_modal_surface && !s.big_picture {
-        root = root.child(topbar::modal_drag_layer(s, insets, window_width));
+        root = root.child(
+            el().pin(
+                Some(0.0),
+                Some(topbar::TOPBAR_HEIGHT),
+                Some(0.0),
+                Some(0.0),
+            )
+            .child(backdrop),
+        );
     }
     for panel in panels {
         root = root.child(panel);
     }
+    if s.nav_menu_open {
+        root = root.child(topbar::nav_menu_backdrop());
+        root = root.child(topbar::nav_menu(s));
+    }
+    root = root.child(topbar::topbar(s, insets, window_width));
     // 始终挂载 Toast 栈，让最后一条 Toast 关闭/过期时也能播放退场动效。
     root = root.child(toasts::toasts_overlay(s));
 
