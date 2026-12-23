@@ -1220,6 +1220,17 @@ impl AppState {
 
     /// 应用退出时通知更新器（交由 `Drop` 完成收尾），并终止正在运行的 winget 更新进程树。
     pub fn on_app_quit(&mut self) {
+        let instances = self.plugin_instances();
+        let active_page = if self.plugin_page_visible() {
+            self.active_plugin_page.clone()
+        } else {
+            None
+        };
+        let page_pair = active_page
+            .as_ref()
+            .map(|(plugin_id, page_id)| (plugin_id.as_str(), page_id.as_str()));
+        self.plugins
+            .flush_pending_input_changes_blocking(&instances, page_pair);
         self.dock.shutdown_updates();
         self.plugins.shutdown_tasks();
         if let Some(updater) = self.updater.as_mut() {
@@ -1812,11 +1823,6 @@ impl AppState {
         self.console.menu_dismiss_item = None;
         self.console.folder_panel = None;
         self.console.rename_folder = None;
-        for item in self.console.items.clone() {
-            if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
-                self.console.ensure_note(item.id);
-            }
-        }
         self.console.clamp_page();
         self.persist_console();
         true
@@ -2545,20 +2551,6 @@ impl AppState {
         }
     }
 
-    pub fn console_save_note(&mut self, id: u64) {
-        match self.console.save_note(id) {
-            Ok(()) => {
-                self.console.note_error = None;
-            }
-            Err(e) => {
-                // 失败原因在笔记组件的状态栏内联展示，不重复弹 Toast。
-                if self.console.note_error.as_deref() != Some(e.as_str()) {
-                    self.console.note_error = Some(e);
-                }
-            }
-        }
-    }
-
     pub fn console_add_music(&mut self, paths: Vec<PathBuf>) {
         let added = self.console.music_add_paths(&paths);
         if added == 0 {
@@ -3012,41 +3004,65 @@ impl AppState {
         let instances = self.plugin_instances();
         let ids: Vec<u64> = instances.iter().map(|(id, _, _)| *id).collect();
         self.plugins.retain_items(&ids);
-        for (item_id, plugin_id, widget_id) in instances {
+        for (item_id, plugin_id, widget_id) in &instances {
             if self
                 .plugins
-                .ensure_render(item_id, &plugin_id, &widget_id, now, visible)
+                .ensure_render(*item_id, plugin_id, widget_id, now, visible)
             {
                 changed = true;
             }
         }
-        if self.plugin_page_visible()
-            && let Some((plugin_id, page_id)) = self.active_plugin_page.clone()
-        {
+        let active_page = if self.plugin_page_visible() {
+            self.active_plugin_page.clone()
+        } else {
+            None
+        };
+        if let Some((plugin_id, page_id)) = active_page.as_ref() {
             if self
                 .plugins
-                .page_ensure_render(&plugin_id, &page_id, now, true)
+                .page_ensure_render(plugin_id, page_id, now, true)
             {
                 changed = true;
             }
-            if self.plugins.page_pending_visible(&plugin_id, &page_id, now) {
+            if self.plugins.page_pending_visible(plugin_id, page_id, now) {
                 changed = true;
             }
+        }
+        let page_pair = active_page
+            .as_ref()
+            .map(|(plugin_id, page_id)| (plugin_id.as_str(), page_id.as_str()));
+        if self
+            .plugins
+            .flush_input_changes(now, &instances, page_pair)
+        {
+            changed = true;
         }
         changed
     }
 
     pub fn plugins_next_wake(&self, now: f64) -> Option<f64> {
         let mut wait: Option<f64> = None;
+        let instances = self.plugin_instances();
         if self.plugins_visible() {
-            let instances = self.plugin_instances();
             wait = self.plugins.next_wake(now, &instances, true);
         }
-        if self.plugin_page_visible()
-            && let Some((plugin_id, page_id)) = &self.active_plugin_page
-            && let Some(delta) =
-                self.plugins
-                    .page_next_wake(plugin_id, page_id, now, true)
+        let page_pair = if self.plugin_page_visible() {
+            self.active_plugin_page
+                .as_ref()
+                .map(|(plugin_id, page_id)| (plugin_id.as_str(), page_id.as_str()))
+        } else {
+            None
+        };
+        if let Some((plugin_id, page_id)) = page_pair
+            && let Some(delta) = self
+                .plugins
+                .page_next_wake(plugin_id, page_id, now, true)
+        {
+            wait = Some(wait.map_or(delta, |cur: f64| cur.min(delta)));
+        }
+        if let Some(delta) = self
+            .plugins
+            .pending_input_next_wake(now, &instances, page_pair)
         {
             wait = Some(wait.map_or(delta, |cur: f64| cur.min(delta)));
         }
@@ -3074,6 +3090,27 @@ impl AppState {
         let now = self.dock.clock;
         self.plugins
             .force_render(item_id, plugin_id, widget_id, now);
+    }
+
+    pub fn plugin_input_changed(
+        &mut self,
+        target: &crate::components::console::widgets::PluginTarget,
+        input_key: &str,
+        action: String,
+        args: Value,
+        delay_ms: u32,
+    ) {
+        let instance = match target {
+            crate::components::console::widgets::PluginTarget::Widget(item_id) => {
+                crate::plugins::PluginInstanceKey::Widget(*item_id)
+            }
+            crate::components::console::widgets::PluginTarget::Page { plugin_id, page_id } => {
+                crate::plugins::PluginInstanceKey::Page(crate::plugins::page_key(plugin_id, page_id))
+            }
+        };
+        let now = self.dock.clock;
+        self.plugins
+            .schedule_input_change(instance, input_key, action, args, now, delay_ms);
     }
 
     pub fn plugin_widget_action(&mut self, item_id: u64, action: String, args: serde_json::Value) {
@@ -4989,7 +5026,10 @@ mod preference_tests {
             },
             console::DeskItem {
                 id: 101,
-                kind: console::WidgetKind::Notes.item_kind(),
+                kind: console::DeskItemKind::Plugin {
+                    plugin_id: appdock_core::plugins::NOTES_PLUGIN_ID.into(),
+                    widget_id: appdock_core::plugins::NOTES_WIDGET_ID.into(),
+                },
                 w: 3,
                 h: 2,
             },

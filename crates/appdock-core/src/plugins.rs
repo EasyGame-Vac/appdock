@@ -18,6 +18,8 @@ pub const PLUGIN_API_VERSION: u32 = 1;
 pub const PLUGIN_UI_MAX_NODES: usize = 500;
 pub const PLUGIN_UI_MAX_DEPTH: usize = 12;
 pub const PLUGIN_TEXT_MAX_CHARS: usize = 4096;
+/// 输入框初始值 / 回传值上限：笔记等长文本输入需要明显高于普通文本节点。
+pub const PLUGIN_INPUT_VALUE_MAX_CHARS: usize = 128 * 1024;
 /// 插件 stdout 上限（协议 JSON）；超过视为协议错误并返回明确错误。
 pub const PLUGIN_STDOUT_MAX_BYTES: usize = 1024 * 1024;
 /// 插件 stderr 上限；超出部分丢弃并在末尾标注截断。
@@ -166,6 +168,50 @@ pub fn default_plugins_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("AppDock").join("plugins")
+}
+
+/// 内置官方笔记插件的稳定 ID / 组件 ID；默认桌面与旧配置迁移共用。
+pub const NOTES_PLUGIN_ID: &str = "notes.notes";
+pub const NOTES_WIDGET_ID: &str = "notes";
+
+const BUNDLED_NOTES_MANIFEST: &str = include_str!("../../../examples/plugins/notes/plugin.json");
+const BUNDLED_NOTES_MAIN: &str = include_str!("../../../examples/plugins/notes/main.mjs");
+
+/// 启动时把内嵌的官方插件释放/更新到默认插件目录，保证默认桌面上的笔记组件开箱可用。
+/// 已存在更新版本时保留用户更新；目录/文件缺失或内嵌版本更高时写入内嵌版本。
+pub fn ensure_bundled_plugins() -> Result<(), String> {
+    let dir = default_plugins_dir().join(NOTES_PLUGIN_ID);
+    let manifest_path = dir.join("plugin.json");
+    let main_path = dir.join("main.mjs");
+    if manifest_path.is_file() && main_path.is_file() {
+        let bundled = manifest_version(BUNDLED_NOTES_MANIFEST);
+        let installed = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|text| manifest_version(&text));
+        if bundled.is_none() || matches!((installed, bundled), (Some(inst), Some(bun)) if inst >= bun) {
+            return Ok(());
+        }
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建内置插件目录 {}：{e}", dir.display()))?;
+    for (path, content) in [
+        (&manifest_path, BUNDLED_NOTES_MANIFEST),
+        (&main_path, BUNDLED_NOTES_MAIN),
+    ] {
+        std::fs::write(path, content)
+            .map_err(|e| format!("无法写入内置插件文件 {}：{e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn manifest_version(text: &str) -> Option<(u64, u64, u64)> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let raw = value.get("version")?.as_str()?;
+    let mut parts = raw.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
 }
 
 /// 插件数据目录：`%APPDATA%\AppDock\plugin-data\<plugin-id>`。
@@ -1214,6 +1260,10 @@ pub enum PluginUiNode {
         multiline: bool,
         submit_action: Option<String>,
         submit_args: Value,
+        /// 输入内容变化并停止输入 `change_delay_ms` 后，宿主自动派发的防抖 action（后台执行，不冻结输入）。
+        change_action: Option<String>,
+        change_args: Value,
+        change_delay_ms: u32,
         grow: bool,
     },
     Badge {
@@ -1570,7 +1620,14 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 .to_string();
             let value = match node.get("value") {
                 None | Some(Value::Null) => String::new(),
-                Some(Value::String(s)) => truncate_text(s, "input value")?,
+                Some(Value::String(s)) => {
+                    if s.chars().count() > PLUGIN_INPUT_VALUE_MAX_CHARS {
+                        return Err(format!(
+                            "input value 文本超过限制（最多 {PLUGIN_INPUT_VALUE_MAX_CHARS} 字符）"
+                        ));
+                    }
+                    s.clone()
+                }
                 Some(_) => return Err("input value 必须是字符串".into()),
             };
             let placeholder = match node.get("placeholder") {
@@ -1599,6 +1656,33 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
             if !submit_args.is_object() && !submit_args.is_null() {
                 return Err("input submitArgs 必须是对象".into());
             }
+            let change_action = match node.get("changeAction") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("input changeAction 不能为空字符串".into());
+                    }
+                    Some(trimmed.to_string())
+                }
+                Some(_) => return Err("input changeAction 必须是字符串".into()),
+            };
+            let change_args = node.get("changeArgs").cloned().unwrap_or_else(|| json!({}));
+            if !change_args.is_object() && !change_args.is_null() {
+                return Err("input changeArgs 必须是对象".into());
+            }
+            let change_delay_ms = match node.get("changeDelayMs") {
+                None | Some(Value::Null) => 600,
+                Some(x) => {
+                    let n = x
+                        .as_f64()
+                        .ok_or_else(|| "input changeDelayMs 必须是数字".to_string())?;
+                    if !n.is_finite() {
+                        return Err("input changeDelayMs 必须是有限数字".into());
+                    }
+                    n.clamp(100.0, 10000.0).round() as u32
+                }
+            };
             let grow = node.get("grow").and_then(Value::as_bool).unwrap_or(false);
             Ok(PluginUiNode::Input {
                 key,
@@ -1608,6 +1692,9 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 multiline,
                 submit_action,
                 submit_args,
+                change_action,
+                change_args,
+                change_delay_ms,
                 grow,
             })
         }
@@ -2628,6 +2715,9 @@ mod tests {
                         "multiline": true,
                         "submitAction": "commit",
                         "submitArgs": {"draft": true},
+                        "changeAction": "saveDraft",
+                        "changeArgs": {"silent": true},
+                        "changeDelayMs": 800,
                         "grow": true
                     }
                 ]
@@ -2647,6 +2737,9 @@ mod tests {
                 multiline,
                 submit_action,
                 submit_args,
+                change_action,
+                change_args,
+                change_delay_ms,
                 grow,
                 ..
             } => {
@@ -2654,6 +2747,9 @@ mod tests {
                 assert!(*multiline);
                 assert_eq!(submit_action.as_deref(), Some("commit"));
                 assert_eq!(submit_args, &json!({"draft": true}));
+                assert_eq!(change_action.as_deref(), Some("saveDraft"));
+                assert_eq!(change_args, &json!({"silent": true}));
+                assert_eq!(*change_delay_ms, 800);
                 assert!(*grow);
             }
             other => panic!("expected input, got {other:?}"),
@@ -2663,6 +2759,23 @@ mod tests {
         assert!(parse_render_response(&bad).unwrap_err().contains("合法 key"));
         let bad = json!({"ok": true, "ui": {"type": "input", "key": "x", "submitAction": "  "}});
         assert!(parse_render_response(&bad).is_err());
+        let bad = json!({"ok": true, "ui": {"type": "input", "key": "x", "changeAction": "  "}});
+        assert!(parse_render_response(&bad).unwrap_err().contains("changeAction"));
+        let bad = json!({"ok": true, "ui": {"type": "input", "key": "x", "changeArgs": []}});
+        assert!(parse_render_response(&bad).unwrap_err().contains("changeArgs"));
+        let bad = json!({"ok": true, "ui": {"type": "input", "key": "x", "changeDelayMs": "fast"}});
+        assert!(parse_render_response(&bad).unwrap_err().contains("changeDelayMs"));
+        let default_delay = json!({
+            "ok": true,
+            "ui": {"type": "input", "key": "x", "changeAction": "save", "changeDelayMs": 1}
+        });
+        let PluginUiNode::Input {
+            change_delay_ms, ..
+        } = parse_render_response(&default_delay).unwrap().ui
+        else {
+            panic!("expected input");
+        };
+        assert_eq!(change_delay_ms, 100); // 下限保护，避免每个按键都触发插件进程
 
         let resp = parse_action_response(&json!({
             "ok": true,

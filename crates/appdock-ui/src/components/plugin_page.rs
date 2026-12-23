@@ -569,6 +569,9 @@ mod tests {
                 multiline: false,
                 submit_action: None,
                 submit_args: json!({}),
+                change_action: None,
+                change_args: json!({}),
+                change_delay_ms: 600,
                 grow: false,
             }],
         };

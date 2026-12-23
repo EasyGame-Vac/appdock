@@ -25,7 +25,7 @@ pub enum PluginInstanceKey {
     Page(String),
 }
 
-fn page_key(plugin_id: &str, page_id: &str) -> String {
+pub(crate) fn page_key(plugin_id: &str, page_id: &str) -> String {
     format!("{plugin_id}:{page_id}")
 }
 
@@ -98,6 +98,8 @@ pub struct WidgetRender {
     pub error: Option<String>,
     pub action_error: Option<String>,
     pub pending_action: Option<String>,
+    /// 后台 action（如输入防抖自动保存）：不显示 pending 提示、不禁用输入与按钮。
+    pub pending_background: bool,
     /// 当前 action 开始的时间点（用于延迟显示“正在执行”提示，避免快速操作闪烁）。
     pub pending_since: Option<f64>,
     /// 宿主对 checkbox 做乐观翻转前的 UI 快照；action 失败时回滚，成功/刷新后丢弃。
@@ -118,6 +120,7 @@ impl WidgetRender {
             error: None,
             action_error: None,
             pending_action: None,
+            pending_background: false,
             pending_since: None,
             optimistic_ui: None,
             last_request: None,
@@ -279,6 +282,8 @@ pub struct PluginState {
     next_task_id: u64,
     widget_context: HashMap<u64, WidgetContext>,
     page_context: HashMap<String, PageContext>,
+    /// 输入框防抖变更 action：`(实例, 输入 key)` -> 待触发的后台 action。
+    pending_input_changes: HashMap<(PluginInstanceKey, String), PendingInputChange>,
     task_cancels: HashMap<String, Arc<AtomicBool>>,
     /// 每个运行中任务所属插件 ID：停用/卸载插件时只取消该插件自己的任务。
     task_owners: HashMap<String, String>,
@@ -287,6 +292,13 @@ pub struct PluginState {
     tx: Sender<PluginMsg>,
     rx: Receiver<PluginMsg>,
     waker: Option<Waker>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingInputChange {
+    action: String,
+    args: Value,
+    due: f64,
 }
 
 impl Default for PluginState {
@@ -383,6 +395,7 @@ impl PluginState {
             next_task_id: (crate::activity::now_secs() * 1000.0) as u64,
             widget_context: HashMap::new(),
             page_context: HashMap::new(),
+            pending_input_changes: HashMap::new(),
             task_cancels: HashMap::new(),
             task_owners: HashMap::new(),
             task_handles: HashMap::new(),
@@ -690,6 +703,7 @@ impl PluginState {
         self.inputs.clear();
         self.widget_context.clear();
         self.page_context.clear();
+        self.pending_input_changes.clear();
         Ok(())
     }
 
@@ -707,6 +721,7 @@ impl PluginState {
         self.inputs.clear();
         self.widget_context.clear();
         self.page_context.clear();
+        self.pending_input_changes.clear();
     }
 
     fn save_disabled(&self) -> Result<(), String> {
@@ -757,6 +772,7 @@ impl PluginState {
         self.inputs.clear();
         self.widget_context.clear();
         self.page_context.clear();
+        self.pending_input_changes.clear();
         Ok(())
     }
 
@@ -972,6 +988,8 @@ impl PluginState {
         for (key, value) in found {
             entry.entry(key).or_insert_with(|| TextEdit::new(value));
         }
+        self.pending_input_changes
+            .retain(|(pending_instance, key), _| pending_instance != instance || keep.contains(key));
     }
 
     /// 应用 action 响应里的 `state` 补丁（字符串写入 / null 清空）；只更新当前界面的输入框。
@@ -996,12 +1014,19 @@ impl PluginState {
     pub fn forget_item(&mut self, item_id: u64) {
         self.renders.remove(&item_id);
         self.inputs.remove(&PluginInstanceKey::Widget(item_id));
+        self.pending_input_changes.retain(|(instance, _), _| {
+            !matches!(instance, PluginInstanceKey::Widget(id) if *id == item_id)
+        });
     }
 
     pub fn retain_items(&mut self, items: &[u64]) {
         let set: HashSet<u64> = items.iter().copied().collect();
         self.renders.retain(|id, _| set.contains(id));
         self.inputs.retain(|key, _| match key {
+            PluginInstanceKey::Widget(id) => set.contains(id),
+            PluginInstanceKey::Page(_) => true,
+        });
+        self.pending_input_changes.retain(|(key, _), _| match key {
             PluginInstanceKey::Widget(id) => set.contains(id),
             PluginInstanceKey::Page(_) => true,
         });
@@ -1155,6 +1180,20 @@ impl PluginState {
         args: Value,
         now: f64,
     ) -> bool {
+        self.start_action_inner(item_id, plugin_id, widget_id, action, args, now, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_action_inner(
+        &mut self,
+        item_id: u64,
+        plugin_id: &str,
+        widget_id: &str,
+        action: String,
+        args: Value,
+        now: f64,
+        background: bool,
+    ) -> bool {
         if self.widget_blocked_reason(plugin_id, widget_id).is_some() {
             return false;
         }
@@ -1188,7 +1227,8 @@ impl PluginState {
         entry.loading = false;
         entry.force_render = false;
         entry.pending_action = Some(action.clone());
-        entry.pending_since = Some(now);
+        entry.pending_background = background;
+        entry.pending_since = if background { None } else { Some(now) };
         entry.action_error = None;
         entry.seq = seq;
         let state = self.input_state_value(&PluginInstanceKey::Widget(item_id));
@@ -1276,6 +1316,7 @@ impl PluginState {
                     let accepted = match self.renders.get_mut(&item_id) {
                         Some(entry) if entry.seq == seq => {
                             entry.pending_action = None;
+                            entry.pending_background = false;
                             entry.pending_since = None;
                             true
                         }
@@ -1391,6 +1432,7 @@ impl PluginState {
                     let accepted = match self.page_renders.get_mut(&key) {
                         Some(entry) if entry.seq == seq => {
                             entry.pending_action = None;
+                            entry.pending_background = false;
                             entry.pending_since = None;
                             true
                         }
@@ -1771,6 +1813,19 @@ impl PluginState {
         args: Value,
         now: f64,
     ) -> bool {
+        self.page_start_action_inner(plugin_id, page_id, action, args, now, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn page_start_action_inner(
+        &mut self,
+        plugin_id: &str,
+        page_id: &str,
+        action: String,
+        args: Value,
+        now: f64,
+        background: bool,
+    ) -> bool {
         if self.page_blocked_reason(plugin_id, page_id).is_some() {
             return false;
         }
@@ -1804,7 +1859,8 @@ impl PluginState {
         entry.loading = false;
         entry.force_render = false;
         entry.pending_action = Some(action.clone());
-        entry.pending_since = Some(now);
+        entry.pending_background = background;
+        entry.pending_since = if background { None } else { Some(now) };
         entry.action_error = None;
         entry.optimistic_ui = None;
         entry.seq = seq;
@@ -1862,6 +1918,248 @@ impl PluginState {
         };
         entry.pending_action.is_some()
             && entry.pending_since.is_some_and(|since| now - since >= 0.35)
+    }
+
+    /// 记录输入框变更的防抖后台 action；同一实例的同一输入框只保留最后一次。
+    pub fn schedule_input_change(
+        &mut self,
+        instance: PluginInstanceKey,
+        input_key: &str,
+        action: String,
+        args: Value,
+        now: f64,
+        delay_ms: u32,
+    ) {
+        if action.trim().is_empty() {
+            return;
+        }
+        let delay = delay_ms.clamp(100, 10_000) as f64 / 1000.0;
+        self.pending_input_changes.insert(
+            (instance, input_key.to_string()),
+            PendingInputChange {
+                action,
+                args,
+                due: now + delay,
+            },
+        );
+    }
+
+    /// 距离下一次需要触发输入防抖后台 action 的等待时间。
+    pub fn pending_input_next_wake(
+        &self,
+        now: f64,
+        widgets: &[(u64, String, String)],
+        page: Option<(&str, &str)>,
+    ) -> Option<f64> {
+        let mut wait: Option<f64> = None;
+        for ((instance, _), pending) in &self.pending_input_changes {
+            let busy = match instance {
+                PluginInstanceKey::Widget(item_id) => {
+                    if !widgets.iter().any(|(id, _, _)| id == item_id) {
+                        continue;
+                    }
+                    self.renders
+                        .get(item_id)
+                        .is_some_and(|e| e.pending_action.is_some() || e.in_flight)
+                }
+                PluginInstanceKey::Page(key) => {
+                    let Some((pid, pg)) = page else {
+                        continue;
+                    };
+                    if *key != page_key(pid, pg) {
+                        continue;
+                    }
+                    self.page_renders
+                        .get(key)
+                        .is_some_and(|e| e.pending_action.is_some() || e.in_flight)
+                }
+            };
+            if busy {
+                continue;
+            }
+            let delta = (pending.due - now).max(0.0);
+            wait = Some(wait.map_or(delta, |cur: f64| cur.min(delta)));
+        }
+        wait
+    }
+
+    /// 应用退出前同步落盘所有待触发的输入变更 action（防抖窗口内关闭应用不丢字）。
+    /// 若已有后台保存/渲染正在进行，先等待其结束，确保最后写入的是最新文本。
+    pub fn flush_pending_input_changes_blocking(
+        &mut self,
+        widgets: &[(u64, String, String)],
+        page: Option<(&str, &str)>,
+    ) {
+        if self.pending_input_changes.is_empty() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let _ = self.poll_messages();
+            let busy = self.pending_input_changes.keys().any(|(instance, _)| match instance {
+                PluginInstanceKey::Widget(item_id) => self
+                    .renders
+                    .get(item_id)
+                    .is_some_and(|e| e.pending_action.is_some() || e.in_flight),
+                PluginInstanceKey::Page(key) => self
+                    .page_renders
+                    .get(key)
+                    .is_some_and(|e| e.pending_action.is_some() || e.in_flight),
+            });
+            if !busy || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let pending = std::mem::take(&mut self.pending_input_changes);
+        for ((instance, _), change) in pending {
+            let state = self.input_state_value(&instance);
+            match &instance {
+                PluginInstanceKey::Widget(item_id) => {
+                    let Some((plugin_id, widget_id)) = widgets
+                        .iter()
+                        .find(|(id, _, _)| id == item_id)
+                        .map(|(_, plugin_id, widget_id)| (plugin_id.clone(), widget_id.clone()))
+                    else {
+                        continue;
+                    };
+                    let Some(manifest) = self
+                        .plugins
+                        .iter()
+                        .find(|p| p.id() == Some(plugin_id.as_str()) && p.enabled)
+                        .and_then(|p| p.manifest.clone())
+                    else {
+                        continue;
+                    };
+                    if let Err(e) = plugins::run_action(
+                        &manifest,
+                        &widget_id,
+                        &format!("w-{item_id}"),
+                        &change.action,
+                        &change.args,
+                        &state,
+                        Duration::from_secs(5),
+                    ) {
+                        eprintln!("AppDock: 退出前保存插件输入失败（{plugin_id}）：{e}");
+                    }
+                }
+                PluginInstanceKey::Page(key_text) => {
+                    let Some((plugin_id, page_id)) = page else {
+                        continue;
+                    };
+                    if *key_text != page_key(plugin_id, page_id) {
+                        continue;
+                    }
+                    let Some(manifest) = self
+                        .plugins
+                        .iter()
+                        .find(|p| p.id() == Some(plugin_id) && p.enabled)
+                        .and_then(|p| p.manifest.clone())
+                    else {
+                        continue;
+                    };
+                    if let Err(e) = plugins::run_page_action(
+                        &manifest,
+                        page_id,
+                        &change.action,
+                        &change.args,
+                        &state,
+                        Duration::from_secs(5),
+                    ) {
+                        eprintln!("AppDock: 退出前保存插件输入失败（{plugin_id}）：{e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 触发到期的输入框防抖后台 action；后台执行不改变输入/按钮禁用状态。
+    pub fn flush_input_changes(
+        &mut self,
+        now: f64,
+        widgets: &[(u64, String, String)],
+        page: Option<(&str, &str)>,
+    ) -> bool {
+        let keys: Vec<(PluginInstanceKey, String)> = self
+            .pending_input_changes
+            .iter()
+            .filter(|(_, pending)| pending.due <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut started = false;
+        for key in keys {
+            let Some(pending) = self.pending_input_changes.get(&key).cloned() else {
+                continue;
+            };
+            match &key.0 {
+                PluginInstanceKey::Widget(item_id) => {
+                    let Some((plugin_id, widget_id)) = widgets
+                        .iter()
+                        .find(|(id, _, _)| id == item_id)
+                        .map(|(_, plugin_id, widget_id)| (plugin_id.clone(), widget_id.clone()))
+                    else {
+                        self.pending_input_changes.remove(&key);
+                        continue;
+                    };
+                    if self.widget_blocked_reason(&plugin_id, &widget_id).is_some() {
+                        self.pending_input_changes.remove(&key);
+                        continue;
+                    }
+                    if self
+                        .renders
+                        .get(item_id)
+                        .is_some_and(|e| e.pending_action.is_some() || e.in_flight)
+                    {
+                        continue;
+                    }
+                    if self.start_action_inner(
+                        *item_id,
+                        &plugin_id,
+                        &widget_id,
+                        pending.action,
+                        pending.args,
+                        now,
+                        true,
+                    ) {
+                        started = true;
+                    }
+                    self.pending_input_changes.remove(&key);
+                }
+                PluginInstanceKey::Page(key_str) => {
+                    let Some((pid, pg)) = page else {
+                        self.pending_input_changes.remove(&key);
+                        continue;
+                    };
+                    if *key_str != page_key(pid, pg) {
+                        self.pending_input_changes.remove(&key);
+                        continue;
+                    }
+                    if self.page_blocked_reason(pid, pg).is_some() {
+                        self.pending_input_changes.remove(&key);
+                        continue;
+                    }
+                    if self
+                        .page_renders
+                        .get(key_str)
+                        .is_some_and(|e| e.pending_action.is_some() || e.in_flight)
+                    {
+                        continue;
+                    }
+                    if self.page_start_action_inner(
+                        pid,
+                        pg,
+                        pending.action,
+                        pending.args,
+                        now,
+                        true,
+                    ) {
+                        started = true;
+                    }
+                    self.pending_input_changes.remove(&key);
+                }
+            }
+        }
+        started
     }
 
     /// 无头场景 / 诊断用：同步渲染插件页面。
@@ -1949,6 +2247,9 @@ mod tests {
                 multiline: true,
                 submit_action: Some("commit".into()),
                 submit_args: json!({}),
+                change_action: None,
+                change_args: json!({}),
+                change_delay_ms: 600,
                 grow: false,
             }],
         });
@@ -1989,6 +2290,9 @@ mod tests {
                 multiline: false,
                 submit_action: None,
                 submit_args: json!({}),
+                change_action: None,
+                change_args: json!({}),
+                change_delay_ms: 600,
                 grow: false,
             }],
         })
@@ -2329,6 +2633,9 @@ mod tests {
                     multiline: false,
                     submit_action: None,
                     submit_args: json!({}),
+                    change_action: Some("save".into()),
+                    change_args: json!({}),
+                    change_delay_ms: 600,
                     grow: false,
                 },
                 PluginUiNode::Checkbox {
@@ -2384,6 +2691,45 @@ mod tests {
         assert_eq!(
             render.ui.as_ref().and_then(find_dialog_checkbox),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn input_change_debounce_reschedules_and_prunes_when_input_disappears() {
+        let mut state = PluginState::load();
+        let instance = PluginInstanceKey::Widget(9);
+        let widgets = vec![(9_u64, "notes.notes".to_string(), "notes".to_string())];
+        state.schedule_input_change(
+            instance.clone(),
+            "text",
+            "save".into(),
+            json!({}),
+            10.0,
+            600,
+        );
+        let wait = state
+            .pending_input_next_wake(10.0, &widgets, None)
+            .unwrap();
+        assert!((wait - 0.6).abs() < 0.001, "wait={wait}");
+        // 继续输入会重置防抖计时：10.3 + 0.8 = 11.1
+        state.schedule_input_change(
+            instance.clone(),
+            "text",
+            "save".into(),
+            json!({}),
+            10.3,
+            800,
+        );
+        let wait = state
+            .pending_input_next_wake(10.8, &widgets, None)
+            .unwrap();
+        assert!((wait - 0.3).abs() < 0.001, "wait={wait}");
+        // 新 UI 不再包含该输入框（例如弹窗关闭/组件移除）时丢弃待触发保存。
+        state.sync_inputs_from_ui(&instance, &input_ui("other"));
+        assert!(
+            state
+                .pending_input_next_wake(10.8, &widgets, None)
+                .is_none()
         );
     }
 

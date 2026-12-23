@@ -1,9 +1,10 @@
 //! 控制台（Console）状态模型：手机桌面式统一网格（系统功能 / 小组件 / AppIcon / 文件夹）、
-//! 文件夹组合、布局持久化、笔记与本地音乐播放。
+//! 文件夹组合、布局持久化与本地音乐播放；笔记已抽离为外部插件 notes.notes。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use appdock_core::plugins::{NOTES_PLUGIN_ID, NOTES_WIDGET_ID};
 use rune::{AudioClip, AudioClipPlayer, AudioOutputState, TextEdit};
 
 /// 内置控制台小组件插件描述符（in-process：原生 Rust 渲染，不走外部插件进程）。
@@ -26,20 +27,18 @@ pub struct BuiltinWidgetPlugin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetKind {
     DevProjects,
-    Notes,
     Music,
     MediaSession,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 4] = [
+    pub const ALL: [WidgetKind; 3] = [
         WidgetKind::DevProjects,
-        WidgetKind::Notes,
         WidgetKind::Music,
         WidgetKind::MediaSession,
     ];
 
-    pub const PLUGINS: [BuiltinWidgetPlugin; 4] = [
+    pub const PLUGINS: [BuiltinWidgetPlugin; 3] = [
         BuiltinWidgetPlugin {
             kind: WidgetKind::DevProjects,
             plugin_id: "core.dev-projects",
@@ -51,19 +50,6 @@ impl WidgetKind {
             min_w: 3,
             min_h: 2,
             default_w: 4,
-            default_h: 2,
-        },
-        BuiltinWidgetPlugin {
-            kind: WidgetKind::Notes,
-            plugin_id: "core.notes",
-            plugin_name: "笔记",
-            widget_id: "notes",
-            title: "笔记",
-            description: "多行随手记，每个实例独立保存到本机",
-            icon: "note",
-            min_w: 2,
-            min_h: 2,
-            default_w: 3,
             default_h: 2,
         },
         BuiltinWidgetPlugin {
@@ -127,7 +113,6 @@ impl WidgetKind {
     pub fn key(self) -> &'static str {
         match self {
             WidgetKind::DevProjects => "dev_projects",
-            WidgetKind::Notes => "notes",
             WidgetKind::Music => "music",
             WidgetKind::MediaSession => "media_session",
         }
@@ -560,9 +545,8 @@ pub struct ConsoleState {
     pub rename_input: TextEdit,
     /// 文件夹重命名弹窗内的校验错误（例如名称为空）。
     pub rename_error: Option<String>,
-    /// 每个笔记小组件实例各自一个多行输入状态（按桌面项 id 区分）。
-    pub notes: HashMap<u64, TextEdit>,
-    pub note_error: Option<String>,
+    /// 每个笔记小组件实例的输入状态由外部插件 notes.notes 保存到插件数据目录；
+    /// 这里保留的音乐状态自动保存。
     pub music_tracks: Vec<MusicTrack>,
     pub current_track: Option<usize>,
     pub music_player: Option<ActiveMusic>,
@@ -579,8 +563,11 @@ fn playlist_path() -> PathBuf {
     crate::config_dir().join("music-playlist.txt")
 }
 
-pub fn note_file_path(id: u64) -> PathBuf {
-    crate::config_dir().join(format!("note-{id}.txt"))
+fn notes_plugin_kind() -> DeskItemKind {
+    DeskItemKind::Plugin {
+        plugin_id: NOTES_PLUGIN_ID.to_string(),
+        widget_id: NOTES_WIDGET_ID.to_string(),
+    }
 }
 
 impl Default for ConsoleState {
@@ -592,7 +579,6 @@ impl Default for ConsoleState {
 fn default_widget_id(kind: WidgetKind) -> u64 {
     match kind {
         WidgetKind::DevProjects => 2,
-        WidgetKind::Notes => 3,
         WidgetKind::Music => 4,
         WidgetKind::MediaSession => 5,
     }
@@ -608,7 +594,7 @@ fn is_retired_widget(plugin_id: &str, widget_id: &str) -> bool {
 }
 
 fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
-    let note_id = note_id.unwrap_or_else(|| default_widget_id(WidgetKind::Notes));
+    let note_id = note_id.unwrap_or(3);
     vec![
         DeskItem {
             id: default_widget_id(WidgetKind::DevProjects),
@@ -618,9 +604,9 @@ fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
         },
         DeskItem {
             id: note_id,
-            kind: WidgetKind::Notes.item_kind(),
-            w: WidgetKind::Notes.default_size().0,
-            h: WidgetKind::Notes.default_size().1,
+            kind: notes_plugin_kind(),
+            w: 3,
+            h: 2,
         },
         DeskItem {
             id: default_widget_id(WidgetKind::Music),
@@ -748,8 +734,6 @@ impl ConsoleState {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Self::load_playlist(),
             current_track: None,
             music_player: None,
@@ -783,11 +767,6 @@ impl ConsoleState {
             .unwrap_or(0)
             .saturating_add(1)
             .max(1);
-        for item in state.items.clone() {
-            if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
-                state.ensure_note(item.id);
-            }
-        }
         state
     }
 
@@ -918,7 +897,24 @@ impl ConsoleState {
                     else {
                         continue;
                     };
-                    let Some(kind) = WidgetKind::from_key(kind.trim()) else {
+                    let kind_key = kind.trim();
+                    // 旧版内置笔记（widget=<id>:notes:<w>:<h>）迁移为外部 notes 插件组件，保留原 id / 尺寸 / 槽位。
+                    if kind_key == "notes" {
+                        if let (Ok(id), Ok(w), Ok(h)) = (
+                            id.trim().parse::<u64>(),
+                            w.trim().parse::<u8>(),
+                            h.trim().parse::<u8>(),
+                        ) {
+                            items.push(DeskItem {
+                                id,
+                                kind: notes_plugin_kind(),
+                                w,
+                                h,
+                            });
+                        }
+                        continue;
+                    }
+                    let Some(kind) = WidgetKind::from_key(kind_key) else {
                         continue;
                     };
                     if let (Ok(id), Ok(w), Ok(h)) = (
@@ -1645,9 +1641,6 @@ impl ConsoleState {
             w,
             h,
         });
-        if kind == WidgetKind::Notes {
-            self.ensure_note(id);
-        }
         id
     }
 
@@ -1690,9 +1683,6 @@ impl ConsoleState {
         self.freeze_slots();
         let item = self.items.remove(idx);
         self.slots.remove(&id);
-        if item.kind.widget_plugin() == Some(WidgetKind::Notes) {
-            self.notes.remove(&id);
-        }
         if self.app_menu.as_ref().is_some_and(|m| m.item_id == Some(id)) {
             self.app_menu = None;
         }
@@ -2010,7 +2000,7 @@ impl ConsoleState {
         }
     }
 
-    /* ---------------- 固定 / 笔记 / 音乐 ---------------- */
+    /* ---------------- 固定 / 音乐 ---------------- */
 
     pub fn is_pinned(&self, app_id: &str) -> bool {
         self.pinned_apps.iter().any(|id| id == app_id)
@@ -2024,33 +2014,6 @@ impl ConsoleState {
             self.pinned_apps.push(app_id.to_string());
             true
         }
-    }
-
-    pub fn ensure_note(&mut self, id: u64) {
-        if !self.notes.contains_key(&id) {
-            let text = std::fs::read_to_string(note_file_path(id)).unwrap_or_default();
-            self.notes.insert(id, TextEdit::new(text));
-        }
-    }
-
-    pub fn note(&self, id: u64) -> Option<&TextEdit> {
-        self.notes.get(&id)
-    }
-
-    pub fn note_edit_mut(&mut self, id: u64) -> &mut TextEdit {
-        self.ensure_note(id);
-        self.notes
-            .get_mut(&id)
-            .expect("笔记编辑状态在 ensure_note 后必然存在")
-    }
-
-    pub fn save_note(&mut self, id: u64) -> Result<(), String> {
-        let text = self.notes.get(&id).map(|e| e.text.clone()).unwrap_or_default();
-        let dir = crate::config_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("无法创建配置目录 {}：{e}", dir.display()))?;
-        let path = note_file_path(id);
-        std::fs::write(&path, text).map_err(|e| format!("无法写入 {}：{e}", path.display()))
     }
 
     pub fn music_add_paths(&mut self, paths: &[PathBuf]) -> usize {
@@ -2290,10 +2253,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.items.len(), 3);
-        assert!(parsed
-            .items
-            .iter()
-            .any(|i| i.kind.widget_plugin() == Some(WidgetKind::Notes) && i.id == 3));
+        assert!(parsed.items.iter().any(|i| i.id == 3
+            && i.kind
+                == DeskItemKind::Plugin {
+                    plugin_id: NOTES_PLUGIN_ID.into(),
+                    widget_id: NOTES_WIDGET_ID.into(),
+                }));
         assert!(!parsed.items.iter().any(|i| i.is_system()), "系统功能卡不再默认预置");
         assert!(parsed.pinned_apps.contains(&"reg-a".to_string()));
         assert!(parsed.music_muted);
@@ -2329,6 +2294,15 @@ mod tests {
             }
         );
         assert_eq!((folder.w, folder.h), (2, 2));
+        let notes = parsed.items.iter().find(|i| i.id == 3).unwrap();
+        assert_eq!(
+            notes.kind,
+            DeskItemKind::Plugin {
+                plugin_id: NOTES_PLUGIN_ID.into(),
+                widget_id: NOTES_WIDGET_ID.into(),
+            }
+        );
+        assert_eq!((notes.w, notes.h), (3, 2), "旧内置笔记迁移到同名外部插件组件并保留尺寸");
         let app = parsed.items.iter().find(|i| i.id == 10).unwrap();
         assert_eq!((app.w, app.h), (1, 1), "App 图标统一 1×1，大小由全局网格决定");
         assert_eq!(parsed.music_volume, 0.4);
@@ -2394,8 +2368,6 @@ mod tests {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Vec::new(),
             current_track: None,
             music_player: None,
@@ -2436,8 +2408,6 @@ mod tests {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Vec::new(),
             current_track: None,
             music_player: None,
@@ -2501,8 +2471,6 @@ mod tests {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Vec::new(),
             current_track: None,
             music_player: None,
@@ -2562,8 +2530,6 @@ mod tests {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Vec::new(),
             current_track: None,
             music_player: None,
@@ -2693,8 +2659,6 @@ mod tests {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Vec::new(),
             current_track: None,
             music_player: None,
@@ -2802,8 +2766,6 @@ mod plugin_size_tests {
             rename_folder: None,
             rename_input: TextEdit::default(),
             rename_error: None,
-            notes: HashMap::new(),
-            note_error: None,
             music_tracks: Vec::new(),
             current_track: None,
             music_player: None,

@@ -1,10 +1,9 @@
-//! 控制台小组件渲染注册表：桌面上的原生小组件（本地项目 / 笔记 / 音乐 / 系统媒体）。
+//! 控制台小组件渲染注册表：桌面上的原生小组件（本地项目 / 音乐 / 系统媒体；笔记由外部插件渲染）。
 //! 系统功能是独立的内置桌面项，在 `components/console/mod.rs` 中直接渲染。
 
 mod dev_projects;
 mod media_session;
 mod music;
-mod notes;
 mod plugin_widget;
 
 pub use dev_projects::{devctl_logs_backdrop, devctl_logs_modal};
@@ -25,7 +24,6 @@ pub fn render_plugin(
     if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
         return match kind {
             WidgetKind::DevProjects => dev_projects::render(s),
-            WidgetKind::Notes => notes::render(s, item_id),
             WidgetKind::Music => music::render(s, card_height),
             WidgetKind::MediaSession => media_session::render(s, card_height),
         };

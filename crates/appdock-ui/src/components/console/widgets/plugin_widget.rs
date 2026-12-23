@@ -303,6 +303,9 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             multiline,
             submit_action,
             submit_args,
+            change_action,
+            change_args,
+            change_delay_ms,
             grow,
         } => {
             let fallback = TextEdit::new(value.clone());
@@ -332,9 +335,11 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             }
             if *multiline {
                 field = field
-                    .h(72.0)
                     .min_h(52.0)
                     .return_inserts_newline(true);
+                if !*grow {
+                    field = field.h(72.0);
+                }
             } else {
                 field = field.single_line().h(34.0).align_y(Align::Center);
             }
@@ -354,6 +359,23 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 let args: Value = submit_args.clone();
                 field = field.on_submit(move |s: &mut AppState, _tx: &mut Tx| {
                     dispatch_action(s, &target, action.clone(), args.clone())
+                });
+            }
+            if let Some(action) = change_action {
+                let target = ctx.target.clone();
+                let input_key = input_key.clone();
+                let action = action.clone();
+                let args = change_args.clone();
+                let delay_ms = *change_delay_ms;
+                field = field.on_input_change(move |s: &mut AppState, tx: &mut Tx| {
+                    s.plugin_input_changed(
+                        &target,
+                        &input_key,
+                        action.clone(),
+                        args.clone(),
+                        delay_ms,
+                    );
+                    tx.wake_after(std::time::Duration::from_millis(delay_ms as u64));
                 });
             }
             if ctx.pending {
@@ -968,19 +990,15 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
         );
     };
 
-    let ui_el = render_tree(
-        s,
-        &PluginTarget::Widget(item_id),
-        render.pending_action.is_some(),
-        ui,
-    );
+    let ui_pending = render.pending_action.is_some() && !render.pending_background;
+    let ui_el = render_tree(s, &PluginTarget::Widget(item_id), ui_pending, ui);
     let mut root = col()
         .key(format!("plugin-widget-{item_id}"))
         .w_full()
         .h_full()
         .min_h(0.0)
         .gap(6.0);
-    if render.pending_action.is_some() {
+    if render.pending_action.is_some() && !render.pending_background {
         root = root.child(
             row()
                 .key(format!("plugin-widget-{item_id}-pending"))

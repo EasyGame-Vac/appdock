@@ -172,7 +172,6 @@ fn widgets_tab(s: &AppState) -> El {
             .count();
         let (color, ic): (Color, &'static rune::Icon) = match kind {
             WidgetKind::DevProjects => (hex(0x10b981), &icons::TERMINAL),
-            WidgetKind::Notes => (hex(0xf59e0b), &icons::NOTE),
             WidgetKind::Music => (hex(0xa855f7), &icons::MUSIC),
             WidgetKind::MediaSession => (hex(0x0ea5e9), &icons::MEDIA),
         };

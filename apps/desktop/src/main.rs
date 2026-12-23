@@ -604,6 +604,11 @@ fn main() {
         eprintln!("AppDock: 设置应用图标失败：{e}");
     }
 
+    // 内置笔记插件随客户端释放到插件目录；默认桌面/旧配置迁移都引用同一 ID。
+    if let Err(e) = appdock_core::plugins::ensure_bundled_plugins() {
+        eprintln!("AppDock: 内置插件准备失败：{e}");
+    }
+
     let spec = AppSpec::<AppState> {
         families: (
             "Segoe UI, Microsoft YaHei UI, Microsoft YaHei",
