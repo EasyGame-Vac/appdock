@@ -4570,6 +4570,103 @@ impl AppState {
                     plan.title.clone(),
                 );
             }
+            ai::AiPlanKind::InstallPlugin { source, manifest } => match source {
+                ai::AiPluginSource::Local { dir } => {
+                    match appdock_core::github::install_local_plugin(
+                        dir,
+                        &PluginState::plugins_dir(),
+                        Some(manifest),
+                    ) {
+                        Ok(installed) => {
+                            self.plugins.reload();
+                            if self.clamp_console_plugin_sizes() {
+                                self.persist_console();
+                            }
+                            if let Err(e) =
+                                self.plugins.mark_local_installed(&installed.id)
+                            {
+                                self.dock.push_toast(
+                                    ToastKind::Warn,
+                                    ToastIcon::Info,
+                                    format!("插件已添加，但保存本地来源记录失败：{e}"),
+                                );
+                            }
+                            let _ = self.activity.post_message(
+                                NewMessage::new(
+                                    ActivitySource::host("插件管理"),
+                                    ActivityLevel::Success,
+                                    format!("已添加插件 {}", installed.name),
+                                    format!("版本 v{} · 来源：本地", installed.version),
+                                )
+                                .key(format!("plugin-installed-{}", installed.id)),
+                            );
+                        }
+                        Err(e) => {
+                            self.dock.push_toast(
+                                ToastKind::Warn,
+                                ToastIcon::Info,
+                                format!("插件安装失败：{e}"),
+                            );
+                            let _ = self.activity.post_message(
+                                NewMessage::new(
+                                    ActivitySource::host("插件管理"),
+                                    ActivityLevel::Error,
+                                    "插件安装失败",
+                                    e,
+                                )
+                                .key("plugin-install-result"),
+                            );
+                        }
+                    }
+                }
+                ai::AiPluginSource::GitHub { source } => {
+                    if let Err(e) =
+                        self.market.start_direct_install(source.clone(), manifest.clone())
+                    {
+                        self.dock.push_toast(
+                            ToastKind::Warn,
+                            ToastIcon::Info,
+                            format!("插件安装失败：{e}"),
+                        );
+                        let _ = self.activity.post_message(
+                            NewMessage::new(
+                                ActivitySource::host("插件管理"),
+                                ActivityLevel::Error,
+                                "插件安装失败",
+                                e,
+                            )
+                            .key("plugin-install-result"),
+                        );
+                    }
+                }
+            },
+            ai::AiPlanKind::UpdatePlugin {
+                plugin_id: _,
+                source,
+                manifest,
+            } => {
+                if let Err(e) =
+                    self.market.start_direct_install(source.clone(), manifest.clone())
+                {
+                    self.dock.push_toast(
+                        ToastKind::Warn,
+                        ToastIcon::Info,
+                        format!("插件更新失败：{e}"),
+                    );
+                    let _ = self.activity.post_message(
+                        NewMessage::new(
+                            ActivitySource::host("插件管理"),
+                            ActivityLevel::Error,
+                            "插件更新失败",
+                            e,
+                        )
+                        .key("plugin-install-result"),
+                    );
+                }
+            }
+            ai::AiPlanKind::UninstallPlugin { plugin_id } => {
+                self.plugin_uninstall(plugin_id);
+            }
         }
     }
 
@@ -4656,6 +4753,105 @@ impl AppState {
             "pinned_dock": self.console.is_pinned(id),
             "can_launch": app.can_launch(),
             "recent_rank": dock.recent_launches.iter().position(|x| x == id),
+        })
+    }
+
+    fn ai_plugin_json(&self, info: &crate::plugins::PluginInfo) -> Value {
+        let manifest = info.manifest.as_ref();
+        let id = info.id().unwrap_or("");
+        let source = if id.is_empty() {
+            Value::Null
+        } else if let Some(src) = self.plugins.source_for(id) {
+            json!({
+                "type": "github",
+                "repo": src.repo,
+                "ref": src.ref_,
+                "subdir": src.subdir,
+                "installed_version": src.installed_version,
+            })
+        } else if self.plugins.is_locally_installed(id) {
+            json!({"type": "local"})
+        } else {
+            Value::Null
+        };
+        let widgets: Vec<Value> = manifest
+            .map(|m| {
+                m.widgets
+                    .iter()
+                    .map(|w| {
+                        json!({
+                            "id": w.id,
+                            "title": w.title,
+                            "description": w.description,
+                            "icon": w.icon,
+                            "min_w": w.min_w,
+                            "min_h": w.min_h,
+                            "default_w": w.default_w,
+                            "default_h": w.default_h,
+                            "refresh_secs": w.refresh_secs,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pages: Vec<Value> = manifest
+            .map(|m| {
+                m.pages
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "id": p.id,
+                            "title": p.title,
+                            "description": p.description,
+                            "icon": p.icon,
+                            "refresh_secs": p.refresh_secs,
+                            "fill": p.fill,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let themes: Vec<Value> = manifest
+            .map(|m| {
+                m.themes
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "name": t.name,
+                            "description": t.description,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        json!({
+            "plugin_id": if id.is_empty() { Value::Null } else { json!(id) },
+            "name": info.display_name(),
+            "version": manifest.map(|m| m.version.clone()),
+            "description": manifest.map(|m| m.description.clone()).unwrap_or_default(),
+            "author": manifest.map(|m| m.author.clone()).unwrap_or_default(),
+            "api_version": manifest.map(|m| m.api_version),
+            "enabled": info.enabled,
+            "loadable": manifest.is_some(),
+            "install_dir": info.dir.display().to_string(),
+            "data_dir": if id.is_empty() {
+                Value::Null
+            } else {
+                json!(appdock_core::plugins::default_plugin_data_dir(id).display().to_string())
+            },
+            "source": source,
+            "entry": manifest.map(|m| m.entry.clone()).unwrap_or_default(),
+            "widgets": widgets,
+            "pages": pages,
+            "themes": themes,
+            "error": info.error,
+            "settings": {
+                "can_enable": manifest.is_some(),
+                "enabled": info.enabled,
+                "can_uninstall": !id.is_empty() && self.plugins.can_uninstall(id),
+                "has_github_source": !id.is_empty() && self.plugins.source_for(id).is_some(),
+            },
         })
     }
 
@@ -4801,6 +4997,155 @@ impl AppState {
                 out["install_dir"] = json!(app.install_dir);
                 out["has_uninstall"] = json!(app.has_uninstall());
                 Ok(out)
+            }
+            "list_plugins" => {
+                let query = str_arg("query").unwrap_or_default().to_lowercase();
+                let plugins: Vec<Value> = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .filter(|info| {
+                        if query.is_empty() {
+                            return true;
+                        }
+                        let name = info.display_name().to_lowercase();
+                        let id = info.id().unwrap_or("").to_lowercase();
+                        let description = info
+                            .manifest
+                            .as_ref()
+                            .map(|m| m.description.to_lowercase())
+                            .unwrap_or_default();
+                        name.contains(&query) || id.contains(&query) || description.contains(&query)
+                    })
+                    .map(|info| self.ai_plugin_json(info))
+                    .collect();
+                Ok(json!({ "count": plugins.len(), "plugins": plugins }))
+            }
+            "get_plugin" => {
+                let Some(plugin_id) = str_arg("plugin_id") else {
+                    return Err("缺少 plugin_id".into());
+                };
+                let Some(info) = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == Some(plugin_id.as_str()))
+                else {
+                    return Err(format!(
+                        "找不到已安装插件「{plugin_id}」；请先调用 list_plugins。"
+                    ));
+                };
+                Ok(self.ai_plugin_json(info))
+            }
+            "scan_plugin_source" => {
+                let Some(source) = str_arg("source") else {
+                    return Err("缺少 source".into());
+                };
+                let candidates = ai_resolve_plugin_source(&source)?;
+                let mut plugins = Vec::new();
+                let mut errors = Vec::new();
+                for candidate in candidates {
+                    if let Some(error) = candidate.error {
+                        errors.push(error);
+                        continue;
+                    }
+                    let source_label = candidate.source_label();
+                    let Some(manifest) = candidate.manifest else {
+                        continue;
+                    };
+                    let installed_version = self
+                        .plugins
+                        .plugins
+                        .iter()
+                        .find(|p| p.id() == Some(manifest.id.as_str()))
+                        .and_then(|p| p.manifest.as_ref())
+                        .map(|m| m.version.clone());
+                    let status = match installed_version.as_deref() {
+                        Some(current)
+                            if appdock_core::github::version_newer(
+                                &manifest.version,
+                                current,
+                            ) =>
+                        {
+                            "updatable"
+                        }
+                        Some(_) => "installed",
+                        None => "not_installed",
+                    };
+                    let origin = match &candidate.origin {
+                        Some(AiPluginOrigin::Local { dir }) => {
+                            json!({"type": "local", "path": dir.display().to_string()})
+                        }
+                        Some(AiPluginOrigin::GitHub { source }) => {
+                            json!({"type": "github", "source": source.display()})
+                        }
+                        None => Value::Null,
+                    };
+                    plugins.push(json!({
+                        "plugin_id": manifest.id,
+                        "name": manifest.name,
+                        "version": manifest.version,
+                        "description": manifest.description,
+                        "source": source_label,
+                        "origin": origin,
+                        "status": status,
+                        "installed_version": installed_version,
+                        "widgets": manifest.widgets.iter().map(|w| w.title.clone()).collect::<Vec<_>>(),
+                        "pages": manifest.pages.iter().map(|p| p.title.clone()).collect::<Vec<_>>(),
+                        "themes": manifest.themes.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                    }));
+                }
+                Ok(json!({
+                    "source": source,
+                    "count": plugins.len(),
+                    "plugins": plugins,
+                    "errors": errors,
+                }))
+            }
+            "open_plugin_folder" => {
+                let Some(plugin_id) = str_arg("plugin_id") else {
+                    return Err("缺少 plugin_id".into());
+                };
+                let Some(info) = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == Some(plugin_id.as_str()))
+                    .cloned()
+                else {
+                    return Err(format!("找不到已安装插件「{plugin_id}」"));
+                };
+                std::fs::create_dir_all(&info.dir)
+                    .map_err(|e| format!("无法访问插件目录 {}：{e}", info.dir.display()))?;
+                appdock_core::actions::open_folder(&info.dir.display().to_string())?;
+                Ok(json!({"ok": true, "plugin_id": plugin_id, "path": info.dir.display().to_string()}))
+            }
+            "reload_plugins" => {
+                self.plugin_reload();
+                Ok(json!({"ok": true, "count": self.plugins.plugins.len()}))
+            }
+            "set_plugin_enabled" => {
+                let Some(plugin_id) = str_arg("plugin_id") else {
+                    return Err("缺少 plugin_id".into());
+                };
+                let Some(enabled) = args.get("enabled").and_then(Value::as_bool) else {
+                    return Err("缺少 enabled 布尔值".into());
+                };
+                let Some(info) = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == Some(plugin_id.as_str()))
+                else {
+                    return Err(format!(
+                        "找不到已安装插件「{plugin_id}」；请先调用 list_plugins。"
+                    ));
+                };
+                if info.manifest.is_none() {
+                    return Err(format!("插件「{plugin_id}」清单无效，无法修改启用状态"));
+                }
+                self.plugins.set_enabled(&plugin_id, enabled)?;
+                Ok(json!({"ok": true, "plugin_id": plugin_id, "enabled": enabled}))
             }
             "list_updates" => {
                 let dock = &self.dock;
@@ -5231,6 +5576,220 @@ impl AppState {
                     "order": order,
                 }))
             }
+            "plan_install_plugin" => {
+                if self.market.installing {
+                    return Err("已有插件安装或更新正在进行中，请稍后再试".into());
+                }
+                let Some(source_text) = str_arg("source") else {
+                    return Err("缺少 source".into());
+                };
+                let want_id = str_arg("plugin_id");
+                let candidates = ai_resolve_plugin_source(&source_text)?;
+                let errors: Vec<String> = candidates
+                    .iter()
+                    .filter_map(|c| c.error.clone())
+                    .collect();
+                let mut valid: Vec<AiPluginCandidate> = candidates
+                    .into_iter()
+                    .filter(|c| c.manifest.is_some() && c.origin.is_some())
+                    .collect();
+                if valid.is_empty() {
+                    let detail = if errors.is_empty() {
+                        String::new()
+                    } else {
+                        format!("：{}", errors.join("；"))
+                    };
+                    return Err(format!("来源中没有可用插件{detail}"));
+                }
+                let chosen = if let Some(id) = want_id {
+                    let found = valid
+                        .iter()
+                        .position(|c| {
+                            c.manifest
+                                .as_ref()
+                                .is_some_and(|m| m.id == id)
+                        })
+                        .ok_or_else(|| {
+                            let ids: Vec<&str> = valid
+                                .iter()
+                                .filter_map(|c| c.manifest.as_ref().map(|m| m.id.as_str()))
+                                .collect();
+                            format!(
+                                "来源中找不到插件「{id}」；可用插件：{}",
+                                ids.join("、")
+                            )
+                        })?;
+                    valid.remove(found)
+                } else if valid.len() == 1 {
+                    valid.remove(0)
+                } else {
+                    let ids: Vec<&str> = valid
+                        .iter()
+                        .filter_map(|c| c.manifest.as_ref().map(|m| m.id.as_str()))
+                        .collect();
+                    return Err(format!(
+                        "来源包含多个插件，请通过 plugin_id 指定要安装的插件：{}",
+                        ids.join("、")
+                    ));
+                };
+                let manifest = chosen.manifest.clone().expect("validated manifest");
+                let source_label = chosen.source_label();
+                let origin = chosen.origin.expect("validated origin");
+                let plan_source = match origin {
+                    AiPluginOrigin::Local { dir } => ai::AiPluginSource::Local { dir },
+                    AiPluginOrigin::GitHub { source } => ai::AiPluginSource::GitHub { source },
+                };
+                let existing_version = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == Some(manifest.id.as_str()))
+                    .and_then(|p| p.manifest.as_ref())
+                    .map(|m| m.version.clone());
+                let mut lines = vec![
+                    format!("插件：{} v{}（{}）", manifest.name, manifest.version, manifest.id),
+                    format!("来源：{source_label}"),
+                    format!(
+                        "入口：{}",
+                        if manifest.entry.is_empty() {
+                            "无（纯主题包不启动外部进程）".to_string()
+                        } else {
+                            manifest.entry.join(" ")
+                        }
+                    ),
+                ];
+                if let Some(current) = &existing_version {
+                    lines.push(format!("本机已安装版本：v{current}，确认后将覆盖安装"));
+                }
+                let title = if existing_version.is_some() {
+                    format!("覆盖安装插件 {}", manifest.name)
+                } else {
+                    format!("安装插件 {}", manifest.name)
+                };
+                let plan = self.ai_new_plan(
+                    ai::AiPlanKind::InstallPlugin {
+                        source: plan_source,
+                        manifest,
+                    },
+                    title,
+                    "插件安装属于高影响操作，需要在 AppDock 原生确认弹窗中由用户确认后才执行。".into(),
+                    lines,
+                    vec![
+                        "插件将在本机以当前用户权限执行任意代码，请只安装可信来源".into(),
+                        "确认前不会下载或复制任何插件文件".into(),
+                    ],
+                );
+                Ok(plan)
+            }
+            "plan_update_plugin" => {
+                if self.market.installing {
+                    return Err("已有插件安装或更新正在进行中，请稍后再试".into());
+                }
+                let Some(plugin_id) = str_arg("plugin_id") else {
+                    return Err("缺少 plugin_id".into());
+                };
+                let Some(info) = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == Some(plugin_id.as_str()))
+                    .cloned()
+                else {
+                    return Err(format!(
+                        "找不到已安装插件「{plugin_id}」；请先调用 list_plugins。"
+                    ));
+                };
+                let Some(current) = info.manifest.clone() else {
+                    return Err(format!("插件「{plugin_id}」清单无效，无法更新"));
+                };
+                let Some(source) = self.plugins.source_as_github(&plugin_id) else {
+                    return Err(format!(
+                        "插件「{plugin_id}」没有记录 GitHub 来源，无法通过 MCP 更新；本地来源请重新通过来源安装。"
+                    ));
+                };
+                let latest = appdock_core::github::fetch_github_manifest(&source)
+                    .map_err(|e| format!("读取插件「{plugin_id}」最新清单失败：{e}"))?;
+                if latest.id != plugin_id {
+                    return Err(format!(
+                        "来源清单的插件 ID 为 {}，与已安装插件 {plugin_id} 不一致",
+                        latest.id
+                    ));
+                }
+                if !appdock_core::github::version_newer(&latest.version, &current.version) {
+                    return Ok(json!({
+                        "status": "up_to_date",
+                        "plugin_id": plugin_id,
+                        "current_version": current.version,
+                        "latest_version": latest.version,
+                    }));
+                }
+                let plan = self.ai_new_plan(
+                    ai::AiPlanKind::UpdatePlugin {
+                        plugin_id: plugin_id.clone(),
+                        source: source.clone(),
+                        manifest: latest.clone(),
+                    },
+                    format!("更新插件 {}", info.display_name()),
+                    "插件更新属于高影响操作，需要在 AppDock 原生确认弹窗中由用户确认后才执行。".into(),
+                    vec![
+                        format!("插件：{}（{}）", info.display_name(), plugin_id),
+                        format!("版本：v{} → v{}", current.version, latest.version),
+                        format!("来源：{}", source.display()),
+                        "确认后将下载并替换插件目录，插件数据目录保留".into(),
+                    ],
+                    vec![
+                        "更新内容来自 GitHub 仓库最新清单，插件将以当前用户权限执行".into(),
+                        "确认前不会修改已安装插件".into(),
+                    ],
+                );
+                Ok(plan)
+            }
+            "plan_uninstall_plugin" => {
+                let Some(plugin_id) = str_arg("plugin_id") else {
+                    return Err("缺少 plugin_id".into());
+                };
+                let Some(info) = self
+                    .plugins
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == Some(plugin_id.as_str()))
+                    .cloned()
+                else {
+                    return Err(format!(
+                        "找不到已安装插件「{plugin_id}」；请先调用 list_plugins。"
+                    ));
+                };
+                if !self.plugins.can_uninstall(&plugin_id) {
+                    return Err(format!(
+                        "插件「{plugin_id}」不在 AppDock 受管插件目录中，无法通过 MCP 卸载"
+                    ));
+                }
+                let mut lines = vec![
+                    format!("插件：{}（{plugin_id}）", info.display_name()),
+                    format!("安装目录：{}", info.dir.display()),
+                    format!(
+                        "数据目录：{}（卸载后保留）",
+                        appdock_core::plugins::default_plugin_data_dir(&plugin_id).display()
+                    ),
+                    "确认后将删除该插件的受管安装目录与来源记录".into(),
+                ];
+                if let Some(manifest) = &info.manifest {
+                    lines.insert(1, format!("版本：v{}", manifest.version));
+                }
+                let plan = self.ai_new_plan(
+                    ai::AiPlanKind::UninstallPlugin {
+                        plugin_id: plugin_id.clone(),
+                    },
+                    format!("卸载插件 {}", info.display_name()),
+                    "卸载插件属于不可撤销操作，需要在 AppDock 原生确认弹窗中由用户确认后才执行。".into(),
+                    lines,
+                    vec![
+                        "卸载会删除受管插件目录，无法在应用内恢复".into(),
+                        "插件私有数据目录会保留，不会删除笔记等数据".into(),
+                    ],
+                );
+                Ok(plan)
+            }
             "plan_updates" => {
                 let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
                 let want: Vec<String> = args
@@ -5381,9 +5940,127 @@ impl AppState {
     }
 }
 
+enum AiPluginOrigin {
+    Local { dir: std::path::PathBuf },
+    GitHub { source: appdock_core::github::GitHubSource },
+}
+
+struct AiPluginCandidate {
+    origin: Option<AiPluginOrigin>,
+    manifest: Option<appdock_core::plugins::PluginManifest>,
+    error: Option<String>,
+}
+
+impl AiPluginCandidate {
+    fn source_label(&self) -> String {
+        match &self.origin {
+            Some(AiPluginOrigin::Local { dir }) => format!("本地 · {}", dir.display()),
+            Some(AiPluginOrigin::GitHub { source }) => format!("GitHub · {}", source.display()),
+            None => "未知来源".into(),
+        }
+    }
+}
+
+fn ai_resolve_plugin_source(
+    input: &str,
+) -> Result<Vec<AiPluginCandidate>, String> {
+    let trimmed = input.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return Err("插件来源不能为空".into());
+    }
+    if crate::plugin_market::should_scan_local_source(trimmed) {
+        let path = crate::plugin_market::local_source_path(trimmed);
+        let (_root, entries) = appdock_core::plugins::scan_local_plugin_dir(&path)
+            .map_err(|e| format!("扫描本地插件来源失败：{e}"))?;
+        return Ok(entries
+            .into_iter()
+            .map(|entry| AiPluginCandidate {
+                origin: entry
+                    .manifest
+                    .as_ref()
+                    .map(|_| AiPluginOrigin::Local { dir: entry.dir.clone() }),
+                manifest: entry.manifest,
+                error: entry.error,
+            })
+            .collect());
+    }
+    let source = appdock_core::github::GitHubSource::parse(trimmed)
+        .map_err(|e| format!("无法识别为本地目录或 GitHub 地址：{e}"))?;
+    let discovery = appdock_core::github::discover_repo_plugins(&source)?;
+    let mut out: Vec<AiPluginCandidate> = discovery
+        .plugins
+        .into_iter()
+        .map(|plugin| AiPluginCandidate {
+            origin: Some(AiPluginOrigin::GitHub {
+                source: plugin.source,
+            }),
+            manifest: Some(plugin.manifest),
+            error: None,
+        })
+        .collect();
+    for error in discovery.errors {
+        out.push(AiPluginCandidate {
+            origin: None,
+            manifest: None,
+            error: Some(error),
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod preference_tests {
     use super::*;
+
+    #[test]
+    fn mcp_plugin_tools_scan_source_and_plan_local_install() {
+        let base = std::env::temp_dir().join(format!(
+            "appdock-mcp-plugin-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let plugin_dir = base.join("plugins").join("demo");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{"id":"mcp.demo","name":"MCP 演示","version":"1.0.0","apiVersion":1,"entry":["node","main.js"],"widgets":[{"id":"main","title":"Main"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("appdock-plugins.json"),
+            r#"{"schemaVersion":1,"plugins":[{"path":"plugins/demo"}]}"#,
+        )
+        .unwrap();
+
+        let mut state = AppState::default();
+        let scan = state
+            .ai_execute_tool(
+                "scan_plugin_source",
+                &json!({"source": base.display().to_string()}),
+            )
+            .unwrap();
+        assert_eq!(scan["count"], 1, "{scan}");
+        assert_eq!(scan["plugins"][0]["plugin_id"], "mcp.demo", "{scan}");
+
+        let plan = state
+            .ai_execute_tool(
+                "plan_install_plugin",
+                &json!({"source": base.display().to_string()}),
+            )
+            .unwrap();
+        assert_eq!(plan["status"], "awaiting_confirmation", "{plan}");
+        assert!(plan["plan_id"].is_string(), "{plan}");
+
+        let missing = state
+            .ai_execute_tool("get_plugin", &json!({"plugin_id": "missing.plugin"}))
+            .unwrap_err();
+        assert!(missing.contains("找不到"), "{missing}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn host_flows_sync_tasks_and_messages_into_activity_center() {

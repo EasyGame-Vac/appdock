@@ -2,7 +2,8 @@
 //!
 //! - 服务器线程只负责 HTTP / JSON-RPC 协议；工具执行统一投递到 Rune 主线程（`poll_ai`），
 //!   与 UI 共用同一份 AppState 与动作语义，不产生影子写入实例。
-//! - 仅暴露只读与可撤销动作（P0）；高影响动作（更新 / 卸载 / 结束运行 / 插件安装）不在 P0 暴露。
+//! - 只读查询和可撤销设置可直接调用；高影响动作（软件更新/卸载/结束运行、插件安装/更新/卸载）
+//!   必须通过 `plan_*` + `confirm_plan` 在 AppDock 原生弹窗确认后执行。
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -33,6 +34,24 @@ pub enum AiPlanKind {
     Update { winget_ids: Vec<String> },
     Uninstall { app_id: String },
     StopApp { app_id: String },
+    InstallPlugin {
+        source: AiPluginSource,
+        manifest: appdock_core::plugins::PluginManifest,
+    },
+    UpdatePlugin {
+        plugin_id: String,
+        source: appdock_core::github::GitHubSource,
+        manifest: appdock_core::plugins::PluginManifest,
+    },
+    UninstallPlugin {
+        plugin_id: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum AiPluginSource {
+    Local { dir: PathBuf },
+    GitHub { source: appdock_core::github::GitHubSource },
 }
 
 #[derive(Clone, Debug)]
@@ -406,6 +425,8 @@ fn tool(name: &str, description: &str, read_only: bool, destructive: bool, schem
 
 pub fn mcp_tools() -> Vec<Value> {
     let app_id = json!({"type":"string","description":"AppDock 的稳定软件 ID（来自 list_apps）"});
+    let plugin_id = json!({"type":"string","description":"已安装插件的稳定 ID（来自 list_plugins / scan_plugin_source）"});
+    let plugin_source = json!({"type":"string","description":"本地插件目录路径或 GitHub 地址（owner/repo、仓库 URL 或 /tree/<ref>/<subdir>）"});
     let no_args = json!({"type":"object","properties":{},"additionalProperties":false});
     vec![
         tool(
@@ -592,6 +613,91 @@ pub fn mcp_tools() -> Vec<Value> {
             }),
         ),
         tool(
+            "list_plugins",
+            "列出已安装的外部插件（ID、名称、版本、启用状态、来源、安装目录、提供能力）。",
+            true,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "query":{"type":"string","description":"可选：按插件 ID、名称或简介模糊筛选"}
+                },
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "get_plugin",
+            "获取单个已安装插件的详情（清单信息、来源、安装目录、数据目录、宿主级设置与各项能力）。",
+            true,
+            false,
+            json!({"type":"object","properties":{"plugin_id":plugin_id},"required":["plugin_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "scan_plugin_source",
+            "扫描本地目录或 GitHub 地址中的全部插件但不安装，返回每个插件的 ID、版本、能力及是否已安装/可更新状态。",
+            true,
+            false,
+            json!({"type":"object","properties":{"source":plugin_source},"required":["source"],"additionalProperties":false}),
+        ),
+        tool(
+            "open_plugin_folder",
+            "在文件管理器中打开指定已安装插件的安装目录。",
+            false,
+            false,
+            json!({"type":"object","properties":{"plugin_id":plugin_id},"required":["plugin_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "reload_plugins",
+            "重新扫描并加载已安装插件（用于本地开发目录或手动修改插件文件后）。",
+            false,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "set_plugin_enabled",
+            "启用或禁用指定已安装插件（宿主级设置，直接生效并持久化）。",
+            false,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "plugin_id":plugin_id,
+                    "enabled":{"type":"boolean","description":"true 启用，false 禁用"}
+                },
+                "required":["plugin_id","enabled"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "plan_install_plugin",
+            "为从本地目录或 GitHub 地址安装插件生成计划（不执行）。来源包含多个插件时必须指定 plugin_id；必须再调用 confirm_plan 由用户确认后才会下载/复制安装。",
+            true,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "source":plugin_source,
+                    "plugin_id":{"type":"string","description":"可选：来源包含多个插件时指定要安装的插件 ID"}
+                },
+                "required":["source"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "plan_update_plugin",
+            "为更新已安装的 GitHub 来源插件生成计划（先读取最新清单校验版本）；必须再调用 confirm_plan 由用户确认后才会下载安装。",
+            true,
+            false,
+            json!({"type":"object","properties":{"plugin_id":plugin_id},"required":["plugin_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "plan_uninstall_plugin",
+            "为卸载已安装的受管插件生成计划（不执行）；必须再调用 confirm_plan 由用户确认后才会删除插件目录。",
+            true,
+            false,
+            json!({"type":"object","properties":{"plugin_id":plugin_id},"required":["plugin_id"],"additionalProperties":false}),
+        ),
+        tool(
             "plan_updates",
             "为软件更新生成计划（不执行）。返回 plan_id 与影响清单；必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会执行。",
             true,
@@ -753,6 +859,28 @@ mod tests {
         let mut resp = String::new();
         stream.read_to_string(&mut resp).unwrap();
         resp
+    }
+
+    #[test]
+    fn mcp_tools_include_plugin_management_tools() {
+        let tools = mcp_tools();
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+            .collect();
+        for expected in [
+            "list_plugins",
+            "get_plugin",
+            "scan_plugin_source",
+            "set_plugin_enabled",
+            "open_plugin_folder",
+            "reload_plugins",
+            "plan_install_plugin",
+            "plan_update_plugin",
+            "plan_uninstall_plugin",
+        ] {
+            assert!(names.contains(&expected), "missing MCP tool: {expected}");
+        }
     }
 
     #[test]

@@ -176,7 +176,7 @@ fn looks_like_local_path(input: &str) -> bool {
         || has_drive_prefix
 }
 
-fn should_scan_local_source(input: &str) -> bool {
+pub(crate) fn should_scan_local_source(input: &str) -> bool {
     let trimmed = input.trim().trim_matches('"');
     if trimmed.starts_with("file://") {
         return true;
@@ -190,7 +190,7 @@ fn should_scan_local_source(input: &str) -> bool {
     local_source_path(trimmed).exists() || looks_like_local_path(trimmed)
 }
 
-fn local_source_path(input: &str) -> PathBuf {
+pub(crate) fn local_source_path(input: &str) -> PathBuf {
     let trimmed = input.trim().trim_matches('"');
     if let Some(rest) = trimmed.strip_prefix("file://") {
         let rest = rest.strip_prefix('/').unwrap_or(rest);
@@ -876,6 +876,38 @@ impl PluginMarketState {
                 wake();
             }
         });
+    }
+
+    /// 由 MCP 计划确认后直接安装/更新指定 GitHub 插件，不经过插件市场预览界面。
+    pub fn start_direct_install(
+        &mut self,
+        source: GitHubSource,
+        expected: PluginManifest,
+    ) -> Result<(), String> {
+        if self.installing {
+            return Err("已有插件安装或更新正在进行中，请稍后再试".into());
+        }
+        self.installing = true;
+        self.install_error = None;
+        let tx = self.tx.clone();
+        let wake = self.waker.clone();
+        let src_for_msg = source.clone();
+        thread::spawn(move || {
+            let result = github::install_github_plugin(
+                &source,
+                &PluginState::plugins_dir(),
+                Some(&expected),
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(MarketMsg::Install {
+                source: src_for_msg,
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        Ok(())
     }
 
     pub fn check_update(&mut self, plugin_id: String, source: GitHubSource, current_version: String) {

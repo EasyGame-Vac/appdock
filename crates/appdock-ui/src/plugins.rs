@@ -900,6 +900,10 @@ impl PluginState {
         Ok(changed)
     }
 
+    pub fn is_locally_installed(&self, plugin_id: &str) -> bool {
+        self.local_installed.contains(plugin_id)
+    }
+
     /// 记录插件从本地来源安装：清除 GitHub 来源并记录本地安装标记。
     pub fn mark_local_installed(&mut self, plugin_id: &str) -> Result<(), String> {
         let source_changed = self.sources.remove(plugin_id).is_some();
