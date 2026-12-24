@@ -487,7 +487,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "get_app",
-            "获取单个软件的详细信息（版本、大小、状态、安装目录、启动/卸载能力、是否在桌面/固定到 Dock）。",
+            "获取单个软件的详细信息（版本、大小、状态、安装目录、启动/卸载能力、是否在桌面/在 Dock）。",
             true,
             false,
             json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
@@ -550,14 +550,14 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "set_dock_pin",
-            "固定或取消固定软件到控制台底部 Dock（上限 4 个，满额返回明确错误）。",
+            "把软件移到控制台底部 Dock 存放，或从 Dock 移出并放回桌面（不设数量上限；同一软件不会同时出现在桌面和 Dock）。",
             false,
             false,
             json!({
                 "type":"object",
                 "properties":{
                     "app_id": app_id,
-                    "pinned":{"type":"boolean","description":"true 固定，false 取消固定"}
+                    "pinned":{"type":"boolean","description":"true 移到 Dock，false 移出 Dock 并放回桌面"}
                 },
                 "required":["app_id","pinned"],
                 "additionalProperties":false
@@ -565,7 +565,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "add_app_to_desktop",
-            "把指定 App 添加到控制台桌面（不修改已固定的 Dock）。",
+            "把指定 App 放到控制台桌面（若它在底部 Dock 中则同时移出 Dock）。",
             false,
             false,
             json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),

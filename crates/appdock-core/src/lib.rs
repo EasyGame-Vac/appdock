@@ -7,6 +7,7 @@ pub mod data;
 pub mod dock;
 pub mod github;
 pub mod plugins;
+pub mod profile;
 pub mod running;
 pub mod scan;
 pub mod scan_cache;

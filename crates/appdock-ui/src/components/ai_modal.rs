@@ -128,7 +128,7 @@ pub fn ai_inline_confirm_bar(s: &AppState) -> El {
                 .child(text(apply_label).font(T_SMALL).color(Color::WHITE)),
         );
 
-    el().key("ai-inline-confirm-bar")
+    col().key("ai-inline-confirm-bar")
         .pin(None, Some(TOPBAR_HEIGHT + 12.0), Some(28.0), None)
         .w(420.0)
         .max_h(320.0)

@@ -91,6 +91,128 @@ pub fn xiaowu_wave_pixels(index: usize) -> Pixels {
     })
 }
 
+/// 小坞整理桌面动画的动作帧集合（每个动作 4 帧透明 PNG，按顺序对应 assets/xiaowu-tidy-avatar-<action>-0..3.png）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TidyFrameAction {
+    Appear,
+    Run,
+    Grab,
+    Carry,
+    Place,
+    Cheer,
+    Leave,
+}
+
+impl TidyFrameAction {
+    pub const COUNT: usize = 7;
+    pub const MAX_FRAMES: usize = 6;
+
+    const ALL: [TidyFrameAction; Self::COUNT] = [
+        TidyFrameAction::Appear,
+        TidyFrameAction::Run,
+        TidyFrameAction::Grab,
+        TidyFrameAction::Carry,
+        TidyFrameAction::Place,
+        TidyFrameAction::Cheer,
+        TidyFrameAction::Leave,
+    ];
+
+    pub const fn frame_count(self) -> usize {
+        match self {
+            TidyFrameAction::Run | TidyFrameAction::Carry => 6,
+            _ => 4,
+        }
+    }
+
+    pub fn frame_bytes(self, frame: usize) -> &'static [u8] {
+        let frames: &[&'static [u8]] = match self {
+            TidyFrameAction::Appear => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-appear-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-appear-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-appear-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-appear-3.png"),
+            ],
+            TidyFrameAction::Run => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-run-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-run-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-run-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-run-3.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-run-4.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-run-5.png"),
+            ],
+            TidyFrameAction::Grab => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-grab-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-grab-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-grab-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-grab-3.png"),
+            ],
+            TidyFrameAction::Carry => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-carry-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-carry-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-carry-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-carry-3.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-carry-4.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-carry-5.png"),
+            ],
+            TidyFrameAction::Place => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-place-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-place-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-place-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-place-3.png"),
+            ],
+            TidyFrameAction::Cheer => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-cheer-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-cheer-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-cheer-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-cheer-3.png"),
+            ],
+            TidyFrameAction::Leave => &[
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-leave-0.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-leave-1.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-leave-2.png"),
+                include_bytes!("../../../assets/xiaowu-tidy-avatar-leave-3.png"),
+            ],
+        };
+        frames[frame.min(frames.len().saturating_sub(1))]
+    }
+}
+
+thread_local! {
+    static XIAOWU_TIDY_PIXELS: RefCell<[[Option<Pixels>; TidyFrameAction::MAX_FRAMES]; TidyFrameAction::COUNT]> = const {
+        RefCell::new([
+            [None, None, None, None, None, None],
+            [None, None, None, None, None, None],
+            [None, None, None, None, None, None],
+            [None, None, None, None, None, None],
+            [None, None, None, None, None, None],
+            [None, None, None, None, None, None],
+            [None, None, None, None, None, None],
+        ])
+    };
+}
+
+/// 小坞整理桌面头像帧动画的某一帧纹理（按动作与帧号懒加载缓存，128×128 圆形透明头像）。
+pub fn xiaowu_tidy_pixels(action: TidyFrameAction, frame: usize) -> Pixels {
+    let frame = frame.min(action.frame_count().saturating_sub(1));
+    let action_idx = TidyFrameAction::ALL
+        .iter()
+        .position(|a| *a == action)
+        .expect("未知的小坞整理动作");
+    XIAOWU_TIDY_PIXELS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot[action_idx][frame].is_none() {
+            let bytes = action.frame_bytes(frame);
+            let (w, h, rgba) = rune::raster_rgba_contain(bytes, 128, 128, rune::ImageLimits::new())
+                .expect("内嵌小坞整理头像帧 assets/xiaowu-tidy-avatar-*.png 解码失败");
+            slot[action_idx][frame] = Some(Pixels::from_rgba(w, h, rgba));
+        }
+        slot[action_idx][frame]
+            .as_ref()
+            .expect("内嵌小坞整理帧纹理缺失")
+            .clone()
+    })
+}
+
 /// 内嵌品牌头像（`assets/brand-avatar.png`：从 `icon.png` 裁剪面部并针对 28px 顶栏显示锐化的 56px 小图）
 /// 解码后的像素纹理，供顶栏 / 设置「关于」品牌区显示。
 pub fn brand_pixels() -> Pixels {
@@ -324,6 +446,10 @@ pub struct Preferences {
     pub ai_enabled: bool,
     /// 内置助手使用的模型（provider/model#variant）；空字符串表示跟随 OpenCode 默认。
     pub assistant_model: String,
+    /// 整理桌面排序时逐个缩放并拖拽到目标落位的演示动画。
+    pub layout_tidy_animation: bool,
+    /// 整理桌面动画的速度倍率（越小越慢，默认 0.85×）。
+    pub layout_tidy_speed: f32,
 }
 
 impl Default for Preferences {
@@ -340,16 +466,14 @@ impl Default for Preferences {
             language: "system".to_string(),
             ai_enabled: true,
             assistant_model: String::new(),
+            layout_tidy_animation: true,
+            layout_tidy_speed: 0.85,
         }
     }
 }
 
 fn prefs_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("AppDock").join("settings.ini")
+    appdock_core::profile::roaming_data_dir().join("settings.ini")
 }
 
 /// 设置文件所在目录（`%APPDATA%\AppDock`）；设置面板里「打开配置目录」使用。
@@ -392,7 +516,7 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         format!(
-            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\n",
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\n",
             self.theme.key(),
             self.color_theme.key(),
             self.plugin_theme
@@ -407,6 +531,8 @@ impl Preferences {
             self.language,
             u8::from(self.ai_enabled),
             self.assistant_model,
+            u8::from(self.layout_tidy_animation),
+            self.layout_tidy_speed,
         )
     }
 
@@ -485,6 +611,18 @@ impl Preferences {
                 }
                 "assistant_model" => {
                     prefs.assistant_model = value.to_string();
+                }
+                "layout_tidy_animation" => {
+                    if let Some(v) = flag {
+                        prefs.layout_tidy_animation = v;
+                    }
+                }
+                "layout_tidy_speed" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        prefs.layout_tidy_speed = v.clamp(0.3, 2.5);
+                    }
                 }
                 _ => {}
             }
@@ -662,6 +800,12 @@ pub struct AppState {
     pub active_plugin_page: Option<(String, String)>,
     /// 当前展开的插件下拉选择器标识（宿主临时状态，不写入插件配置）。
     pub plugin_select_open: Option<String>,
+    /// 当前展开的插件页顶栏菜单标识（`plugin_id:page_id:menu_id`，仅当前页面激活时有效）。
+    pub plugin_menu_open: Option<String>,
+    /// 插件 `split` 节点拖拽中的临时尺寸覆盖（`plugin_id:page_id:split_key` -> 像素值）。
+    pub plugin_splits: std::collections::HashMap<String, f32>,
+    /// 当前正在拖拽的插件分隔条标识。
+    pub(crate) plugin_split_dragging: Option<String>,
     pub market: PluginMarketState,
     pub settings_open: bool,
     /// 设置面板当前选中的左侧分类。
@@ -695,6 +839,12 @@ pub struct AppState {
     /// 本轮助手提问开始时的桌面快照，用于把一轮内的多次 AI 修改合并为一条撤销记录。
     pub(crate) ai_turn_snapshot: Option<(Vec<DeskItem>, HashMap<u64, GridSlot>)>,
     pub(crate) ai_turn_undo_registered: bool,
+    /// 整理桌面排序时的逐个缩放拖拽动画（仅短时存在，不阻塞状态落盘）。
+    pub layout_tidy: Option<LayoutTidyAnim>,
+    /// 每次整理动画的递增编号，用于让帧动画元素 key 重新挂载以从头播放。
+    pub(crate) layout_tidy_seq: u64,
+    /// 每个桌面项的动画版本号：仅移动过的项递增，用于触发该项重新入场播放动画。
+    pub(crate) layout_tidy_versions: HashMap<u64, u32>,
     /// 内置 AI 助手（OpenCode ACP）。
     pub assistant: assistant::AssistantState,
     /// 已经落盘的软件扫描时间戳，避免每帧重复写扫描缓存。
@@ -707,6 +857,68 @@ pub struct AppState {
     icons: RefCell<IconCache>,
     /// 壁纸纹理缓存：`None` 尚未加载；`Some((来源 key, 像素))` 缓存当前来源的加载结果（失败为 `None`）。
     wallpaper: RefCell<Option<(String, Option<Pixels>)>>,
+}
+
+/// 整理桌面动画的统一自然节奏（秒，未按用户速度/整体上限缩放）。
+pub(crate) const TIDY_APPEAR_DUR: f32 = 0.24;
+pub(crate) const TIDY_RUN_DUR: f32 = 0.30;
+pub(crate) const TIDY_GRAB_DUR: f32 = 0.24;
+pub(crate) const TIDY_CARRY_DUR: f32 = 0.30;
+pub(crate) const TIDY_PLACE_DUR: f32 = 0.24;
+pub(crate) const TIDY_CHEER_DUR: f32 = 0.28;
+pub(crate) const TIDY_LEAVE_DUR: f32 = 0.24;
+/// 小坞整理头像的显示尺寸（正方形头像，透明抠图）。
+pub(crate) const TIDY_PET_W: f32 = 64.0;
+pub(crate) const TIDY_PET_H: f32 = 64.0;
+
+/// 整理桌面时单个桌面项的入场动画参数（从旧位置偏移 + 缩小进入目标位置）与小坞搬运调度。
+#[derive(Clone, Debug)]
+pub struct LayoutTidyMove {
+    pub item_id: u64,
+    pub dx: f32,
+    pub dy: f32,
+    /// 组件开始搬运滑动的实际时间（秒，已按 speed 换算）。
+    pub delay: f32,
+    /// 组件搬运滑动的实际时长（秒，已按 speed 换算）。
+    pub duration: f32,
+    pub old_page: usize,
+    pub new_page: usize,
+    /// 桌面项旧/新落位的小坞锚点（所在页的网格局部坐标；跨页时 old_anchor 为目标页边缘接应点）。
+    pub old_anchor: [f32; 2],
+    pub new_anchor: [f32; 2],
+    /// 桌面项在旧页上的真实锚点（跨页且当前停留在旧页时用于显示离场动画）。
+    pub actual_old_anchor: [f32; 2],
+    /// 小坞本次跑腿的起点锚点与页码（上一件目标位置；首件为出场位置）。
+    pub run_from_anchor: [f32; 2],
+    pub run_from_page: usize,
+    /// 是否由小坞头像亲自搬运（循环互换批次里只让领头的组件带头像，其余组件同步滑走）。
+    pub show_pet: bool,
+    /// 自然节奏下的各阶段起始时间（秒，未按 speed 缩放）。帧动画/过渡统一通过 time_scale(speed) 播放。
+    pub run_start: f32,
+    pub grab_start: f32,
+    pub carry_start: f32,
+    pub place_start: f32,
+    pub place_end: f32,
+}
+
+/// 整理桌面排序时的短时演示动画：小坞按目标顺序逐件跑腿搬运。
+#[derive(Clone, Debug)]
+pub struct LayoutTidyAnim {
+    pub id: u64,
+    pub started_at: f64,
+    pub until: f64,
+    /// 整体播放速度倍率（统一缩放帧动画、过渡与延迟）。
+    pub speed: f32,
+    pub moves: HashMap<u64, LayoutTidyMove>,
+    /// 目标顺序下的移动项 item_id 列表。
+    pub order: Vec<u64>,
+    pub appear_anchor: [f32; 2],
+    pub appear_page: usize,
+    pub last_anchor: [f32; 2],
+    pub last_page: usize,
+    pub cheer_start: f32,
+    pub leave_start: f32,
+    pub leave_end: f32,
 }
 
 /// 精确触控板 / 触摸分页手势累计状态：一次手势最多翻一页，结束后 / 空闲后重新武装。
@@ -766,6 +978,9 @@ impl Default for AppState {
             plugins: PluginState::load(),
             active_plugin_page: None,
             plugin_select_open: None,
+            plugin_menu_open: None,
+            plugin_splits: std::collections::HashMap::new(),
+            plugin_split_dragging: None,
             market: PluginMarketState::new(),
             settings_open: false,
             settings_section: SettingsSection::Appearance,
@@ -773,7 +988,13 @@ impl Default for AppState {
             debug_open: false,
             debug_error: None,
             nav_menu_open: false,
-            update: update::AppUpdateUi::default(),
+            update: if update::self_update_supported() {
+                update::AppUpdateUi::default()
+            } else {
+                update::AppUpdateUi {
+                    status: update::AppUpdateStatus::Disabled,
+                }
+            },
             updater: None,
             activity: ActivityState::load(),
             activity_open: false,
@@ -787,6 +1008,9 @@ impl Default for AppState {
             ai_layout_preview: None,
             ai_turn_snapshot: None,
             ai_turn_undo_registered: false,
+            layout_tidy: None,
+            layout_tidy_seq: 0,
+            layout_tidy_versions: HashMap::new(),
             assistant: assistant_state,
             scan_cache_saved_at: None,
             theme_error: None,
@@ -834,7 +1058,13 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
 
 impl AppState {
     /// 启动 AppDock 自更新服务（由 `AppSpec::setup` 在拿到 Rune `Waker` 后调用）。
+    /// 开发版不启动自更新，避免误装 stable 发布包。
     pub fn start_updater(&mut self, waker: Waker) {
+        if !update::self_update_supported() {
+            self.updater = None;
+            self.update.status = update::AppUpdateStatus::Disabled;
+            return;
+        }
         self.updater = update::AppUpdater::start(waker);
     }
 
@@ -975,6 +1205,40 @@ impl AppState {
         let _ = exe;
         self.debug_open = false;
         tx.relaunch();
+    }
+
+    /// Debug 面板「测试整理桌面动画」：反转当前桌面项顺序并立刻播放一次整理动画。
+    /// 仅改内存状态、不写入 console.ini，并挂到撤销条方便恢复原布局。
+    pub fn debug_test_layout_tidy(&mut self) {
+        self.debug_open = false;
+        self.debug_error = None;
+        self.go_page(Page::Console);
+        if self.console.items.len() < 2 {
+            return;
+        }
+        let snapshot_items = self.console.items.clone();
+        let snapshot_slots = self.console.slots.clone();
+        let before = self.console.layout();
+        let mut next_items = snapshot_items.clone();
+        next_items.reverse();
+        self.console.items = next_items;
+        self.console.clear_slots();
+        self.console.clamp_page();
+        let after = self.console.layout();
+        // 调试按钮显式要求演示，临时绕过关闭开关与「减少动效」，但不改动持久化设置。
+        let was_on = self.prefs.layout_tidy_animation;
+        let motion = self.prefs.motion;
+        self.prefs.layout_tidy_animation = true;
+        if self.prefs.motion == MotionPref::Reduce {
+            self.prefs.motion = MotionPref::Full;
+        }
+        self.start_layout_tidy_animation(&before, &after);
+        self.prefs.layout_tidy_animation = was_on;
+        self.prefs.motion = motion;
+        self.set_console_undo("调试：测试整理动画", snapshot_items, snapshot_slots);
+        if let Some(undo) = self.console.undo.as_mut() {
+            undo.expires_at = self.dock.clock + 20.0;
+        }
     }
 
     /* ---------------- 全屏模式（保留完整现有界面，仅隐藏窗口边框并整页缩放） ---------------- */
@@ -1557,6 +1821,15 @@ impl AppState {
 
     /// 手动检查 AppDock 更新（检查通过后更新器会自动下载并校验）。
     pub fn app_check_updates(&mut self, _tx: &mut Tx) {
+        if !update::self_update_supported() {
+            self.update.status = update::AppUpdateStatus::Disabled;
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                "开发版不启用自更新，请在发布版中检查更新",
+            );
+            return;
+        }
         let Some(updater) = self.updater.as_mut() else {
             self.dock.push_toast(
                 ToastKind::Warn,
@@ -1570,6 +1843,10 @@ impl AppState {
 
     /// 安装已就绪的更新（Windows 上由 `--apply-update` 助手在退出后换包并重启）。
     pub fn app_install_update(&mut self, _tx: &mut Tx) {
+        if !update::self_update_supported() {
+            self.update.status = update::AppUpdateStatus::Disabled;
+            return;
+        }
         if let Some(updater) = self.updater.as_mut() {
             updater.request_install(&mut self.update);
         }
@@ -1795,6 +2072,26 @@ impl AppState {
 
     pub fn set_motion_pref(&mut self, pref: MotionPref) {
         self.prefs.motion = pref;
+        if pref == MotionPref::Reduce {
+            self.layout_tidy = None;
+        }
+        self.save_prefs();
+    }
+
+    pub fn set_layout_tidy_animation(&mut self, on: bool) {
+        self.prefs.layout_tidy_animation = on;
+        if !on {
+            self.layout_tidy = None;
+        }
+        self.save_prefs();
+    }
+
+    /// 设置整理桌面动画速度倍率（越小越慢，范围 0.3×~2.5×）。
+    pub fn set_layout_tidy_speed(&mut self, speed: f32) {
+        if !speed.is_finite() {
+            return;
+        }
+        self.prefs.layout_tidy_speed = speed.clamp(0.3, 2.5);
         self.save_prefs();
     }
 
@@ -1953,6 +2250,8 @@ impl AppState {
         self.dock.close_modal();
         self.ai_cancel_confirm();
         self.plugin_select_open = None;
+        self.plugin_menu_open = None;
+        self.plugin_split_dragging = None;
         self.detail_modal = None;
         self.devctl.close_logs();
         self.console.picker_open = false;
@@ -2047,6 +2346,7 @@ impl AppState {
         args: serde_json::Value,
     ) {
         self.plugin_select_open = None;
+        self.plugin_menu_open = None;
         if let Some(reason) = self.plugins.page_blocked_reason(plugin_id, page_id) {
             self.dock.push_toast(
                 ToastKind::Warn,
@@ -2473,7 +2773,14 @@ impl AppState {
         if self.dock.app(app_id).is_none() {
             return;
         }
-        if self.console.restore_app(app_id) {
+        let unpinned = if self.console.is_pinned(app_id) {
+            self.console.toggle_pin(app_id);
+            true
+        } else {
+            false
+        };
+        let added = self.console.restore_app(app_id);
+        if added || unpinned {
             self.persist_console();
             self.console.clamp_page();
         }
@@ -2501,25 +2808,61 @@ impl AppState {
         }
     }
 
-    pub fn console_toggle_dock_pin(&mut self, app_id: &str) -> bool {
+    /// Moves an App from the desktop / folder into the bottom Dock storage area (state only).
+    fn console_move_app_to_dock_state(&mut self, app_id: &str) -> bool {
         if self.dock.app(app_id).is_none() {
             return false;
         }
-        let pinned = self.console.is_pinned(app_id);
-        if !pinned {
-            let count = self
-                .console
-                .pinned_apps
-                .iter()
-                .filter(|id| self.dock.app(id).is_some())
-                .count();
-            if count >= 4 {
-                return false;
-            }
+        let mut changed = false;
+        if !self.console.is_pinned(app_id) {
+            self.console.toggle_pin(app_id);
+            changed = true;
         }
-        self.console.toggle_pin(app_id);
-        self.persist_console();
-        true
+        if self.console.hide_app(app_id) {
+            self.console.app_menu = None;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Moves an App into the bottom Dock storage area: adds it to the Dock and removes it from
+    /// the desktop / folder. Persists the console layout.
+    pub fn console_move_app_to_dock(&mut self, app_id: &str) -> bool {
+        let changed = self.console_move_app_to_dock_state(app_id);
+        if changed {
+            self.console.clamp_page();
+            self.persist_console();
+        }
+        changed
+    }
+
+    fn console_toggle_dock_pin_state(&mut self, app_id: &str) -> Option<bool> {
+        if self.dock.app(app_id).is_none() {
+            return None;
+        }
+        if self.console.is_pinned(app_id) {
+            self.console.toggle_pin(app_id);
+            if !self.console.app_on_desktop(app_id) {
+                self.console.restore_app(app_id);
+            }
+            self.console.clamp_page();
+            Some(true)
+        } else {
+            Some(self.console_move_app_to_dock_state(app_id))
+        }
+    }
+
+    /// Toggles Dock storage membership: moving an App into the Dock or back to the desktop.
+    pub fn console_toggle_dock_pin(&mut self, app_id: &str) -> bool {
+        match self.console_toggle_dock_pin_state(app_id) {
+            Some(changed) => {
+                if changed {
+                    self.persist_console();
+                }
+                changed
+            }
+            None => false,
+        }
     }
 
     pub fn console_dock_pinned_count(&self) -> usize {
@@ -2786,6 +3129,87 @@ impl AppState {
         self.console_glide_to_page(page, tx);
     }
 
+    pub(crate) fn console_dock_visible(&self) -> bool {
+        !self.console.edit_mode
+            && self
+                .console
+                .pinned_apps
+                .iter()
+                .any(|id| self.dock.app(id).is_some())
+    }
+
+    pub(crate) fn console_dock_drop_zone(&self) -> [f32; 4] {
+        let [rx, ry, rw, rh] = self.console.root_rect;
+        let bottom = ry + rh;
+        if self.console_dock_visible() {
+            [
+                rx,
+                bottom - console::DOCK_BAR_HEIGHT,
+                rw,
+                console::DOCK_BAR_HEIGHT,
+            ]
+        } else {
+            let w = console::DOCK_DROP_STRIP_WIDTH.min((rw - 32.0).max(140.0));
+            let h = console::DOCK_DROP_STRIP_HEIGHT;
+            [
+                rx + (rw - w) * 0.5,
+                bottom - console::DOCK_DROP_STRIP_BOTTOM - h,
+                w,
+                h,
+            ]
+        }
+    }
+
+    pub(crate) fn console_dock_drop_hit(&self, pointer: [f32; 2]) -> bool {
+        if self.console.edit_mode {
+            return false;
+        }
+        let [x, y, w, h] = self.console_dock_drop_zone();
+        pointer[0] >= x - 8.0
+            && pointer[0] <= x + w + 8.0
+            && pointer[1] >= y - 4.0
+            && pointer[1] <= y + h + 8.0
+    }
+
+    pub(crate) fn console_dock_drop_hover(&self) -> bool {
+        self.console
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.active && drag.dock_target)
+            || self
+                .console
+                .folder_drag
+                .as_ref()
+                .is_some_and(|fd| fd.dock_hover)
+    }
+
+    pub(crate) fn console_dock_dragging_app(&self) -> bool {
+        if self.console.edit_mode {
+            return false;
+        }
+        if self.console.folder_drag.is_some() {
+            return true;
+        }
+        self.console.drag.as_ref().is_some_and(|drag| {
+            drag.active
+                && self
+                    .console
+                    .item(drag.item_id)
+                    .is_some_and(|item| matches!(item.kind, console::DeskItemKind::App { .. }))
+        })
+    }
+
+    pub(crate) fn console_dock_scrollable(&self) -> bool {
+        let count = self
+            .console
+            .pinned_apps
+            .iter()
+            .filter(|id| self.dock.app(id).is_some())
+            .count();
+        let avail = (self.console.root_rect[2] - 48.0).max(120.0);
+        console::dock_layout(avail, count).max_scroll > 0.0
+    }
+
     fn console_drag_edge_dir(&self, pointer: [f32; 2]) -> i8 {
         let [rx, ry, rw, rh] = self.console.root_rect;
         if rw <= 0.0 || rh <= 0.0 || pointer[1] < ry || pointer[1] > ry + rh {
@@ -2886,9 +3310,11 @@ impl AppState {
             return;
         };
         let layout = self.console.layout();
+        let dock_target = matches!(item.kind, DeskItemKind::App { .. })
+            && self.console_dock_drop_hit(pointer);
         let mut merge_target: Option<u64> = None;
         // 合并 / 移入文件夹只保留在起始页内，跨页只做槽位移动。
-        if target_page == from_page {
+        if !dock_target && target_page == from_page {
             let target = layout
                 .hit_test(target_page, pointer[0], pointer[1], Some(item_id))
                 .cloned();
@@ -2908,7 +3334,7 @@ impl AppState {
                 merge_target = Some(target.item_id);
             }
         }
-        let snap_slot = if merge_target.is_some() {
+        let snap_slot = if dock_target || merge_target.is_some() {
             None
         } else {
             let pitch = (layout.metrics.cell + layout.metrics.gap).max(1.0);
@@ -2935,6 +3361,7 @@ impl AppState {
         if let Some(drag) = self.console.drag.as_mut() {
             drag.merge_target = merge_target;
             drag.snap_slot = snap_slot;
+            drag.dock_target = dock_target;
         }
     }
 
@@ -2970,6 +3397,7 @@ impl AppState {
             target_page: from_page,
             edge_dir: 0,
             edge_since: None,
+            dock_target: false,
         });
     }
 
@@ -3000,7 +3428,17 @@ impl AppState {
         if let Some(drag) = self.console.drag.as_mut() {
             drag.pointer = pointer;
         }
-        let dir = self.console_drag_edge_dir(pointer);
+        let dragging_app = self
+            .console
+            .drag
+            .as_ref()
+            .and_then(|drag| self.console.item(drag.item_id))
+            .is_some_and(|item| matches!(item.kind, console::DeskItemKind::App { .. }));
+        let dir = if dragging_app && self.console_dock_drop_hit(pointer) {
+            0
+        } else {
+            self.console_drag_edge_dir(pointer)
+        };
         let now = self.dock.clock;
         if let Some(drag) = self.console.drag.as_mut() {
             if dir != drag.edge_dir {
@@ -3045,6 +3483,19 @@ impl AppState {
             self.console.items = drag.snapshot;
             return;
         };
+        if drag.dock_target
+            && let console::DeskItemKind::App { app_id } = &source.kind
+        {
+            let app_id = app_id.clone();
+            if self.console_move_app_to_dock_state(&app_id) {
+                self.console.clamp_page();
+                if persist {
+                    self.persist_console();
+                }
+                tx.scroll_into_view(format!("console-dock-{app_id}"));
+            }
+            return;
+        }
         let mut changed = false;
         let mut landed_page = None;
 
@@ -3337,6 +3788,7 @@ impl AppState {
             app_id,
             pointer,
             snap_slot: None,
+            dock_hover: false,
         });
     }
 
@@ -3359,18 +3811,24 @@ impl AppState {
         let desired_row = ((top - layout.grid_y) / pitch)
             .round()
             .clamp(0.0, m.rows.saturating_sub(1) as f32) as usize;
-        let snap = self.console.nearest_free_slot_for(
-            &layout,
-            page,
-            1,
-            1,
-            desired_col,
-            desired_row,
-            None,
-        );
+        let dock_hover = self.console_dock_drop_hit(pointer);
+        let snap = if dock_hover {
+            None
+        } else {
+            self.console.nearest_free_slot_for(
+                &layout,
+                page,
+                1,
+                1,
+                desired_col,
+                desired_row,
+                None,
+            )
+        };
         if let Some(fd) = self.console.folder_drag.as_mut() {
             fd.pointer = pointer;
             fd.snap_slot = snap;
+            fd.dock_hover = dock_hover;
         }
     }
 
@@ -3379,6 +3837,14 @@ impl AppState {
             return;
         };
         if cancelled {
+            return;
+        }
+        if fd.dock_hover {
+            if self.console_move_app_to_dock_state(&fd.app_id) {
+                self.console.clamp_page();
+                self.console.folder_panel = None;
+                self.persist_console();
+            }
             return;
         }
         let Some(slot) = fd.snap_slot else {
@@ -3574,6 +4040,16 @@ impl AppState {
                     self.console_drop_snap = None;
                 }
                 changed = true;
+            }
+        }
+        if let Some(anim) = &self.layout_tidy {
+            let now = self.dock.clock;
+            if now >= anim.until {
+                self.layout_tidy = None;
+                changed = true;
+            } else {
+                let wait = (anim.until - now).max(0.016);
+                tx.wake_after(std::time::Duration::from_secs_f64(wait.min(60.0)));
             }
         }
         changed
@@ -4656,8 +5132,18 @@ impl AppState {
     pub fn assistant_close(&mut self) {
         self.assistant.open = false;
         self.assistant.model_menu_open = false;
+        self.assistant.settings_open = false;
         self.assistant.history_open = false;
         self.assistant_choose_permission(None);
+    }
+
+    /// 打开/收起小坞专属设置面板，同时收起历史与模型菜单。
+    pub fn assistant_toggle_settings(&mut self) {
+        self.assistant.settings_open = !self.assistant.settings_open;
+        if self.assistant.settings_open {
+            self.assistant.model_menu_open = false;
+            self.assistant.history_open = false;
+        }
     }
 
     pub fn assistant_refresh_models(&mut self) {
@@ -4671,6 +5157,7 @@ impl AppState {
         }
         self.assistant.history_open = !self.assistant.history_open;
         self.assistant.model_menu_open = false;
+        self.assistant.settings_open = false;
         if self.assistant.history_open {
             self.assistant.refresh_sessions();
         }
@@ -4920,6 +5407,7 @@ impl AppState {
         self.assistant.model_menu_open = !self.assistant.model_menu_open;
         if self.assistant.model_menu_open {
             self.assistant.history_open = false;
+            self.assistant.settings_open = false;
             self.assistant.refresh_models();
         }
     }
@@ -5687,6 +6175,188 @@ impl AppState {
         self.console.layout_for_items(&items)
     }
 
+    /// 记录并启动物理上发生移动的桌面项的逐个缩放拖拽动画（不阻塞实际布局与落盘）。
+    fn start_layout_tidy_animation(&mut self, before: &DeskLayout, after: &DeskLayout) {
+        if !self.prefs.layout_tidy_animation || self.prefs.motion == MotionPref::Reduce {
+            return;
+        }
+        struct PendingMove {
+            item_id: u64,
+            dx: f32,
+            dy: f32,
+            old_page: usize,
+            new_page: usize,
+            old_anchor: [f32; 2],
+            new_anchor: [f32; 2],
+            actual_old_anchor: [f32; 2],
+            old_cells: Vec<(usize, usize)>,
+            new_cells: Vec<(usize, usize)>,
+        }
+        let pitch = (after.metrics.cell + after.metrics.gap).max(1.0);
+        let anchor = |layout: &DeskLayout, placed: &console::PlacedItem| -> [f32; 2] {
+            let r = layout.item_rect(placed);
+            let lx = r[0] - layout.grid_x;
+            let ly = r[1] - layout.grid_y;
+            // 头像悬浮在组件右上角，避免遮挡卡片主体。
+            [lx + r[2] - 20.0, ly + 22.0]
+        };
+        let mut pending = Vec::new();
+        for entries in &after.pages {
+            for new in entries {
+                let Some(old) = before.placed(new.item_id) else {
+                    continue;
+                };
+                if old.page == new.page
+                    && old.x == new.x
+                    && old.y == new.y
+                    && old.w == new.w
+                    && old.h == new.h
+                {
+                    continue;
+                }
+                let new_rect = after.item_rect(new);
+                let target_local_x = new.x as f32 * pitch;
+                let target_local_y = new.y as f32 * pitch;
+                let actual_old_anchor = anchor(before, old);
+                let mut old_anchor = actual_old_anchor;
+                let (dx, dy) = if old.page == new.page {
+                    (
+                        (old.x as f32 - new.x as f32) * pitch,
+                        (old.y as f32 - new.y as f32) * pitch,
+                    )
+                } else {
+                    // 跨页：组件从当前页边缘滑入目标页，小坞头像停在目标页边缘接应，避免在页外“消失”。
+                    let page_blank = ((after.page_w - after.metrics.grid_w) * 0.5).max(0.0);
+                    if old.page > new.page {
+                        let start_x = after.metrics.grid_w + page_blank + 16.0;
+                        let pet_x = after.metrics.grid_w + page_blank - TIDY_PET_W * 0.5 - 12.0;
+                        old_anchor = [pet_x, target_local_y + 22.0];
+                        (start_x - target_local_x, 0.0)
+                    } else {
+                        let start_x = -page_blank - new_rect[2] - 16.0;
+                        let pet_x = -page_blank + TIDY_PET_W * 0.5 + 12.0;
+                        old_anchor = [pet_x, target_local_y + 22.0];
+                        (start_x - target_local_x, 0.0)
+                    }
+                };
+                let mut old_cells = Vec::new();
+                for gy in old.y..old.y + old.h {
+                    for gx in old.x..old.x + old.w {
+                        old_cells.push((old.page, gy * 64 + gx));
+                    }
+                }
+                let mut new_cells = Vec::new();
+                for gy in new.y..new.y + new.h {
+                    for gx in new.x..new.x + new.w {
+                        new_cells.push((new.page, gy * 64 + gx));
+                    }
+                }
+                pending.push(PendingMove {
+                    item_id: new.item_id,
+                    dx,
+                    dy,
+                    old_page: old.page,
+                    new_page: new.page,
+                    old_anchor,
+                    new_anchor: anchor(after, new),
+                    actual_old_anchor,
+                    old_cells,
+                    new_cells,
+                });
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        // 始终由小坞头像一件一件按顺序操作：优先挑选目标格位已经空出的组件，
+        // 避免无关组件互相压住；形成互换循环时也顺序处理，不做并行搬运。
+        let mut remaining: Vec<usize> = (0..pending.len()).collect();
+        let mut safe_order = Vec::with_capacity(pending.len());
+        while !remaining.is_empty() {
+            let free_pos = remaining.iter().position(|&idx| {
+                pending[idx].new_cells.iter().all(|cell| {
+                    !remaining.iter().any(|&other| {
+                        other != idx && pending[other].old_cells.iter().any(|c| c == cell)
+                    })
+                })
+            });
+            let idx = match free_pos {
+                Some(pos) => remaining.remove(pos),
+                None => remaining.remove(0),
+            };
+            safe_order.push(idx);
+        }
+        let speed = self.prefs.layout_tidy_speed.clamp(0.3, 2.5);
+        let started_at = self.dock.clock;
+        let appear_page = self.console.page.min(after.page_count().saturating_sub(1));
+        let appear_anchor = [
+            after.metrics.grid_w - TIDY_PET_W * 0.5 - 18.0,
+            after.metrics.grid_h - TIDY_PET_H * 0.5 - 18.0,
+        ];
+        let mut moves = HashMap::new();
+        let mut order = Vec::with_capacity(pending.len());
+        let mut prev: Option<([f32; 2], usize)> = None;
+        let mut t = TIDY_APPEAR_DUR;
+        for idx in safe_order {
+            let p = &pending[idx];
+            let run_start = t;
+            let grab_start = run_start + TIDY_RUN_DUR;
+            let carry_start = grab_start + TIDY_GRAB_DUR;
+            let place_start = carry_start + TIDY_CARRY_DUR;
+            let place_end = place_start + TIDY_PLACE_DUR;
+            let (run_from_anchor, run_from_page) = prev.unwrap_or((appear_anchor, appear_page));
+            moves.insert(
+                p.item_id,
+                LayoutTidyMove {
+                    item_id: p.item_id,
+                    dx: p.dx,
+                    dy: p.dy,
+                    delay: carry_start / speed,
+                    duration: TIDY_CARRY_DUR / speed,
+                    old_page: p.old_page,
+                    new_page: p.new_page,
+                    old_anchor: p.old_anchor,
+                    new_anchor: p.new_anchor,
+                    actual_old_anchor: p.actual_old_anchor,
+                    run_from_anchor,
+                    run_from_page,
+                    show_pet: true,
+                    run_start,
+                    grab_start,
+                    carry_start,
+                    place_start,
+                    place_end,
+                },
+            );
+            order.push(p.item_id);
+            prev = Some((p.new_anchor, p.new_page));
+            let version = self.layout_tidy_versions.entry(p.item_id).or_insert(0);
+            *version = version.saturating_add(1);
+            t = place_end;
+        }
+        let (last_anchor, last_page) = prev.expect("pending 非空");
+        let cheer_start = t;
+        let leave_start = cheer_start + TIDY_CHEER_DUR;
+        let leave_end = leave_start + TIDY_LEAVE_DUR;
+        let actual_total = leave_end / speed;
+        self.layout_tidy_seq = self.layout_tidy_seq.wrapping_add(1);
+        self.layout_tidy = Some(LayoutTidyAnim {
+            id: self.layout_tidy_seq,
+            started_at,
+            until: started_at + actual_total as f64 + 0.12,
+            speed,
+            moves,
+            order,
+            appear_anchor,
+            appear_page,
+            last_anchor,
+            last_page,
+            cheer_start,
+            leave_start,
+            leave_end,
+        });
+    }
+
     fn ai_apply_console_order(
         &mut self,
         order: &[u64],
@@ -5697,6 +6367,7 @@ impl AppState {
         let final_order = self.ai_resolve_order(order, page, allow_cross_page, lock_items)?;
         let snapshot_items = self.console.items.clone();
         let snapshot_slots = self.console.slots.clone();
+        let before_layout = self.console.layout();
         let current: Vec<u64> = snapshot_items.iter().map(|i| i.id).collect();
         let changed = current != final_order;
         if changed {
@@ -5720,6 +6391,8 @@ impl AppState {
                 "OpenCode 调整了控制台顺序",
                 "可在 AppDock 撤销条撤销",
             );
+            let after_layout = self.console.layout();
+            self.start_layout_tidy_animation(&before_layout, &after_layout);
         }
         let metrics = self.ai_layout_metrics(&self.console.layout());
         Ok((changed, metrics))
@@ -6774,12 +7447,12 @@ impl AppState {
                     return Ok(json!({"ok": true, "changed": false, "pinned": pinned}));
                 }
                 if !self.console_toggle_dock_pin(&app_id) {
-                    return Err("Dock 已满（最多 4 个），请先取消固定其他软件".into());
+                    return Err(format!("无法移动软件「{}」到 Dock", app.name));
                 }
                 self.ai_record_activity(
                     &format!("dock-pin-{app_id}"),
-                    if pinned { "OpenCode 固定了 Dock 软件" } else { "OpenCode 取消了 Dock 固定" },
-                    format!("{} · {}", app.name, if pinned { "固定到 Dock" } else { "从 Dock 移除" }),
+                    if pinned { "OpenCode 把软件移到了 Dock" } else { "OpenCode 把软件移出了 Dock" },
+                    format!("{} · {}", app.name, if pinned { "移到 Dock" } else { "移出 Dock（放回桌面）" }),
                 );
                 Ok(json!({"ok": true, "changed": true, "app_id": app_id, "pinned": pinned}))
             }
@@ -8071,6 +8744,8 @@ mod preference_tests {
             language: "en-US".to_string(),
             ai_enabled: false,
             assistant_model: String::new(),
+            layout_tidy_animation: true,
+            layout_tidy_speed: 0.7,
         };
         let text = p.serialize();
         assert_eq!(Preferences::parse(&text), p);
@@ -8442,6 +9117,104 @@ mod preference_tests {
         let restored = s.console.layout();
         assert_eq!(restored.placed(99).unwrap().page, 0);
         assert_eq!(s.console.slots.get(&99).map(|slot| slot.page), Some(0));
+    }
+
+    fn add_test_app(s: &mut AppState, id: &str, name: &str) {
+        s.dock.items.push(appdock_core::AppItem::new_base(
+            id.to_string(),
+            name.to_string(),
+            appdock_core::AppSource::Registry,
+        ));
+    }
+
+    #[test]
+    fn drag_app_to_dock_moves_it_out_of_desktop_into_dock_storage() {
+        let mut s = AppState::default();
+        s.dock.items.clear();
+        add_test_app(&mut s, "reg-dock-move", "Dock App");
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.edit_mode = false;
+        s.console.grid_size = console::GridSize::Small;
+        s.console.pinned_apps.clear();
+        s.console.slots.clear();
+        s.console.page = 0;
+        s.console.items = vec![console::DeskItem {
+            id: 99,
+            kind: console::DeskItemKind::App {
+                app_id: "reg-dock-move".into(),
+            },
+            w: 1,
+            h: 1,
+        }];
+        let layout = s.console.layout();
+        let start = [layout.grid_x + 8.0, layout.grid_y + 8.0];
+        s.console_begin_drag(99, start, true);
+        let zone = s.console_dock_drop_zone();
+        let drop = [zone[0] + zone[2] * 0.5, zone[1] + zone[3] * 0.5];
+        let mut tx = rune::Tx::default();
+        s.console_update_drag(drop, &mut tx);
+        let drag = s.console.drag.as_ref().expect("active drag");
+        assert!(drag.dock_target, "App hovered over the Dock drop zone");
+        assert!(drag.snap_slot.is_none(), "grid preview hidden over Dock");
+        s.console_end_drag_inner(false, false, &mut tx);
+        assert!(s.console.drag.is_none());
+        assert!(!s.console.app_on_desktop("reg-dock-move"));
+        assert!(s.console.is_pinned("reg-dock-move"));
+        assert!(s.console.items.is_empty());
+        // Moving it back out of the Dock restores a desktop item.
+        assert_eq!(
+            s.console_toggle_dock_pin_state("reg-dock-move"),
+            Some(true)
+        );
+        assert!(!s.console.is_pinned("reg-dock-move"));
+        assert!(s.console.app_on_desktop("reg-dock-move"));
+    }
+
+    #[test]
+    fn drag_widget_to_bottom_does_not_target_dock() {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.edit_mode = false;
+        s.console.pinned_apps.clear();
+        s.console.slots.clear();
+        s.console.page = 0;
+        s.console.items = vec![console::DeskItem {
+            id: 99,
+            kind: console::DeskItemKind::System,
+            w: 3,
+            h: 2,
+        }];
+        let layout = s.console.layout();
+        let start = [layout.grid_x + 8.0, layout.grid_y + 8.0];
+        s.console_begin_drag(99, start, true);
+        let zone = s.console_dock_drop_zone();
+        let drop = [zone[0] + zone[2] * 0.5, zone[1] + zone[3] * 0.5];
+        let mut tx = rune::Tx::default();
+        s.console_update_drag(drop, &mut tx);
+        let drag = s.console.drag.as_ref().expect("active drag");
+        assert!(!drag.dock_target);
+        assert!(s.console.items.len() == 1);
+        s.console_end_drag_inner(true, false, &mut tx);
+    }
+
+    #[test]
+    fn dock_supports_more_than_four_apps_without_cap() {
+        let mut s = AppState::default();
+        s.dock.items.clear();
+        s.console.pinned_apps.clear();
+        for i in 0..8 {
+            let id = format!("reg-dock-{i}");
+            add_test_app(&mut s, &id, &format!("Dock App {i}"));
+            s.console.pinned_apps.push(id);
+        }
+        assert_eq!(s.console_dock_pinned_count(), 8);
+        let layout = console::dock_layout(1392.0, 8);
+        assert_eq!(layout.icon, console::DOCK_ICON_MAX);
+        assert_eq!(layout.max_scroll, 0.0);
+        // Very many Apps scroll instead of failing a hard cap.
+        let many = console::dock_layout(400.0, 40);
+        assert!(many.icon >= console::DOCK_ICON_MIN);
+        assert!(many.max_scroll > 0.0);
     }
 
     #[test]
@@ -8959,6 +9732,69 @@ mod ai_desktop_order_tests {
         assert_eq!(preview.added_item_ids.len(), 1);
         assert!(preview.add_widget.is_some());
         assert!(s.ai_resolve_widget_target("unknown:widget").is_err());
+    }
+
+    #[test]
+    fn tidy_animation_records_staggered_moves_and_respects_toggle() {
+        let mut s = sample_state(9);
+        s.prefs.layout_tidy_animation = true;
+        s.prefs.motion = crate::MotionPref::Full;
+        let before = s.console.layout();
+        let mut items = s.console.items.clone();
+        items.reverse();
+        let after = s.console.layout_for_items(&items);
+        s.start_layout_tidy_animation(&before, &after);
+        let anim = s.layout_tidy.clone().expect("移动项应产生整理动画");
+        assert!(!anim.moves.is_empty());
+        assert_eq!(anim.order.len(), anim.moves.len());
+        let first = anim
+            .moves
+            .get(&anim.order[0])
+            .expect("首个移动项调度存在");
+        // 先出场 1 个动作，随后每件依次小跑 / 抓起 / 搬运 / 放下。
+        assert!((first.run_start - crate::TIDY_APPEAR_DUR).abs() < 0.001);
+        assert!((first.grab_start - first.run_start - crate::TIDY_RUN_DUR).abs() < 0.001);
+        assert!((first.carry_start - first.grab_start - crate::TIDY_GRAB_DUR).abs() < 0.001);
+        assert!((first.place_start - first.carry_start - crate::TIDY_CARRY_DUR).abs() < 0.001);
+        assert!((first.place_end - first.place_start - crate::TIDY_PLACE_DUR).abs() < 0.001);
+        assert!((first.delay - first.carry_start / anim.speed).abs() < 0.001);
+        assert!((first.duration - crate::TIDY_CARRY_DUR / anim.speed).abs() < 0.001);
+        if let Some(second_id) = anim.order.get(1) {
+            let second = anim.moves.get(second_id).expect("第二项调度存在");
+            // 始终一件一件顺序操作，后一件在前一件落位后才开始。
+            assert!((second.run_start - first.place_end).abs() < 0.001);
+        }
+        assert!(anim.until > anim.started_at + 0.5);
+        assert_eq!(s.layout_tidy_versions.len(), anim.moves.len());
+
+        // 关闭开关或选择减少动效时不再触发展示动画。
+        s.layout_tidy = None;
+        s.prefs.layout_tidy_animation = false;
+        s.start_layout_tidy_animation(&before, &after);
+        assert!(s.layout_tidy.is_none());
+        s.prefs.layout_tidy_animation = true;
+        s.prefs.motion = crate::MotionPref::Reduce;
+        s.start_layout_tidy_animation(&before, &after);
+        assert!(s.layout_tidy.is_none());
+    }
+
+    #[test]
+    fn debug_tidy_test_button_reverses_items_and_plays_without_changing_prefs() {
+        let mut s = sample_state(9);
+        s.prefs.layout_tidy_animation = false;
+        s.prefs.motion = crate::MotionPref::Reduce;
+        s.debug_open = true;
+        let before_ids: Vec<u64> = s.console.items.iter().map(|item| item.id).collect();
+        s.debug_test_layout_tidy();
+        assert!(!s.debug_open);
+        assert!(s.layout_tidy.is_some(), "调试按钮应强制播放整理动画");
+        let mut expected = before_ids;
+        expected.reverse();
+        let after_ids: Vec<u64> = s.console.items.iter().map(|item| item.id).collect();
+        assert_eq!(after_ids, expected);
+        assert!(!s.prefs.layout_tidy_animation);
+        assert_eq!(s.prefs.motion, crate::MotionPref::Reduce);
+        assert!(s.console.undo.is_some());
     }
 
     #[test]

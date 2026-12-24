@@ -256,7 +256,7 @@ fn widgets_tab(s: &AppState) -> El {
         .child(main)
 }
 
-fn app_row(s: &AppState, app: &AppItem, on_desktop: bool) -> El {
+fn app_row(s: &AppState, app: &AppItem, on_desktop: bool, on_dock: bool) -> El {
     let app_id = app.id.clone();
     let publisher = app.publisher.trim().to_string();
     let meta = if publisher.is_empty() {
@@ -280,7 +280,13 @@ fn app_row(s: &AppState, app: &AppItem, on_desktop: bool) -> El {
                 .child(text(meta).font(T_MICRO).color(muted()).truncate()),
         )
         .child(add_pill(
-            if on_desktop { "已添加" } else { "添加" },
+            if on_desktop {
+                "已添加"
+            } else if on_dock {
+                "移回桌面"
+            } else {
+                "添加"
+            },
             !on_desktop,
             move |s, _tx| s.console_add_app_to_desktop(&app_id),
         ))
@@ -414,7 +420,12 @@ fn apps_tab(s: &AppState) -> El {
         );
     } else {
         for app in &filtered {
-            list = list.child(app_row(s, app, s.console.app_on_desktop(&app.id)));
+            list = list.child(app_row(
+                s,
+                app,
+                s.console.app_on_desktop(&app.id),
+                s.console.is_pinned(&app.id),
+            ));
         }
     }
 

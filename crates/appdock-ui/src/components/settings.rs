@@ -954,7 +954,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         ),
                 );
             }
-            col().w_full().gap(5.0).child(motion_buttons)
+            col().w_full().child(motion_buttons)
         });
 
     /* ---------- 扫描与运行 ---------- */

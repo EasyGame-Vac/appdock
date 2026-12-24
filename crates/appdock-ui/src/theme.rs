@@ -587,6 +587,22 @@ thread_local! {
     static CUSTOM_DARK: Cell<Option<Palette>> = const { Cell::new(None) };
     static CUSTOM_LIGHT: Cell<Option<Palette>> = const { Cell::new(None) };
     static UI_OPACITY: Cell<f32> = const { Cell::new(DEFAULT_UI_OPACITY) };
+    static VIEW_ZOOM: Cell<f32> = const { Cell::new(1.0) };
+}
+
+/// 当前整页 UI 缩放系数（全屏模式按窗口尺寸放大；普通窗口为 1.0）。
+/// 控制台网格用它把逻辑坐标换算回缩放前的窗口像素，避免切换全屏时列数/卡片尺寸跳变。
+pub fn set_view_zoom(value: f32) {
+    let value = if value.is_finite() {
+        value.clamp(0.1, 4.0)
+    } else {
+        1.0
+    };
+    VIEW_ZOOM.with(|c| c.set(value));
+}
+
+pub fn view_zoom() -> f32 {
+    VIEW_ZOOM.with(|c| c.get())
 }
 
 /// 设置当前界面不透明度（0.35~1.0）；根视图每帧从偏好同步一次。
@@ -607,6 +623,28 @@ pub fn ui_opacity() -> f32 {
 #[inline]
 pub fn ui_surface(color: Color, base_alpha: f32) -> Color {
     color.alpha((base_alpha * ui_opacity()).clamp(0.0, 1.0))
+}
+
+/// 整页内容区统一留白：软件库与外部插件页共用，紧凑贴边，避免页面切换时大片壁纸留白。
+pub const PAGE_PAD_TOP: f32 = 10.0;
+pub const PAGE_PAD_X: f32 = 12.0;
+pub const PAGE_PAD_BOTTOM: f32 = 10.0;
+
+/// 整页标准侧栏：软件库与插件页共用同一宽度、内边距与侧栏表面，保证页面骨架一致。
+pub const PAGE_SIDEBAR_W: f32 = 264.0;
+pub const PAGE_SIDEBAR_PAD_TOP: f32 = 16.0;
+pub const PAGE_SIDEBAR_PAD_BOTTOM: f32 = 14.0;
+pub const PAGE_SIDEBAR_PAD_X: f32 = 14.0;
+
+/// 整页面板表面：不跟随全局低不透明度大幅透出壁纸，保持接近实体的哑光深色。
+pub fn page_panel_bg() -> Color {
+    // 整页面板使用实心哑光底，避免壁纸亮暗变化透到正文与代码区域。
+    panel_bg_solid()
+}
+
+/// 整页侧栏表面：比普通面板更沉稳，避免壁纸纹理干扰导航和列表。
+pub fn page_sidebar_bg() -> Color {
+    sidebar_bg().alpha((0.92 + 0.08 * ui_opacity()).clamp(0.92, 1.0))
 }
 
 /// 切换当前线程渲染使用的调色板（根视图每帧调用一次）。

@@ -9,6 +9,7 @@ use crate::i18n::text;
 use rune::{Align, ChromeInsets, Color, Curve, Cursor, Easing, El, Icon, LoopSpec, Tx, col, el, icon, row, spacer, text_input};
 
 use crate::activity::ActivityTab;
+use appdock_core::plugins::{PluginMenu, PluginMenuItem};
 use crate::components::common::accent_ink;
 use crate::components::console::widgets::plugin_icon;
 use crate::icons;
@@ -33,6 +34,10 @@ const SEARCH_MAX_W: f32 = 420.0;
 const SEARCH_MIN_W: f32 = 200.0;
 const NAV_MENU_LEFT: f32 = TOPBAR_PAD + BRAND_W + ROW_GAP;
 const NAV_MENU_TOP: f32 = TOPBAR_HEIGHT + 4.0;
+const PLUGIN_MENU_LEFT: f32 =
+    TOPBAR_PAD + BRAND_W + ROW_GAP + PAGE_SELECTOR_W + ROW_GAP;
+const PLUGIN_MENU_TOP: f32 = TOPBAR_HEIGHT + 6.0;
+const PLUGIN_MENU_GAP: f32 = 2.0;
 
 fn brand_mark(size: f32) -> El {
     let pixels = crate::brand_pixels();
@@ -93,6 +98,7 @@ fn page_selector(s: &AppState) -> El {
             overlay(0.09)
         })
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.plugin_menu_open = None;
             s.nav_menu_open = !s.nav_menu_open;
         })
         .child(icon(current_icon, 16.0).color(accent_ink(accent)))
@@ -557,6 +563,11 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
         bar = bar.window_drag();
     }
     bar = bar.child(brand()).child(page_selector(s));
+    if let Some((plugin_id, page_id)) = s.active_external_plugin_page()
+        && let Some(menus) = page_menu_bar(s, plugin_id, page_id)
+    {
+        bar = bar.child(menus);
+    }
     if s.is_library_page() {
         // 窗口变窄时优先压缩搜索框，避免顶栏功能入口挤到窗口按钮下面。
         let fixed = TOPBAR_PAD * 2.0
@@ -588,6 +599,207 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
             .child(action_divider());
     }
     bar.child(actions(s))
+}
+
+fn menu_trigger_width(title: &str) -> f32 {
+    (18.0 + title.chars().count() as f32 * 13.0).clamp(44.0, 112.0)
+}
+
+fn plugin_menu_key(plugin_id: &str, page_id: &str, menu_id: &str) -> String {
+    format!("{plugin_id}:{page_id}:{menu_id}")
+}
+
+fn active_open_plugin_menu(s: &AppState) -> Option<(String, String, PluginMenu, f32)> {
+    let open_key = s.plugin_menu_open.as_deref()?;
+    let (plugin_id, page_id) = s.active_external_plugin_page()?;
+    let render = s.plugins.page_state(plugin_id, page_id)?;
+    let mut left = PLUGIN_MENU_LEFT;
+    for menu in &render.menus {
+        if plugin_menu_key(plugin_id, page_id, &menu.id) == open_key {
+            return Some((
+                plugin_id.to_string(),
+                page_id.to_string(),
+                menu.clone(),
+                left,
+            ));
+        }
+        left += menu_trigger_width(&menu.title) + PLUGIN_MENU_GAP;
+    }
+    None
+}
+
+fn page_menu_bar(s: &AppState, plugin_id: &str, page_id: &str) -> Option<El> {
+    let render = s.plugins.page_state(plugin_id, page_id)?;
+    if render.menus.is_empty() {
+        return None;
+    }
+    let accent = crate::theme::accent();
+    let mut bar = row()
+        .key(format!("plugin-topbar-menus-{plugin_id}-{page_id}"))
+        .no_window_drag()
+        .gap(PLUGIN_MENU_GAP)
+        .items_center();
+    for menu in &render.menus {
+        let key = plugin_menu_key(plugin_id, page_id, &menu.id);
+        let open = s.plugin_menu_open.as_deref() == Some(key.as_str());
+        let title = menu.title.clone();
+        let toggle_key = key.clone();
+        let trigger = el()
+            .key(format!(
+                "plugin-menu-trigger-{plugin_id}-{page_id}-{}",
+                menu.id
+            ))
+            .role("button")
+            .label(format!("{title} 菜单"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .h(32.0)
+            .w(menu_trigger_width(&title))
+            .radius(8.0)
+            .center()
+            .fill(if open {
+                accent.alpha(0.14)
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if open {
+                    accent.alpha(0.26)
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover_fill(overlay(0.07))
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                s.nav_menu_open = false;
+                s.plugin_select_open = None;
+                s.plugin_menu_open =
+                    if s.plugin_menu_open.as_deref() == Some(toggle_key.as_str()) {
+                        None
+                    } else {
+                        Some(toggle_key.clone())
+                    };
+            })
+            .child(
+                text(title)
+                    .font(T_BTN)
+                    .color(if open { foreground() } else { text2() }),
+            );
+        bar = bar.child(trigger);
+    }
+    Some(bar)
+}
+
+pub fn plugin_menu_backdrop(s: &AppState) -> Option<El> {
+    active_open_plugin_menu(s)?;
+    Some(
+        el().key("plugin-menu-backdrop")
+            .modal_exempt(true)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::TRANSPARENT)
+            .transition(overlay_fade())
+            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                s.plugin_menu_open = None;
+            }),
+    )
+}
+
+pub fn plugin_menu(s: &AppState) -> Option<El> {
+    let (plugin_id, page_id, menu, left) = active_open_plugin_menu(s)?;
+    let accent = crate::theme::accent();
+    let mut list = col().w_full().padding(6.0).gap(1.0);
+    for (index, item) in menu.items.iter().enumerate() {
+        match item {
+            PluginMenuItem::Separator => {
+                list = list.child(
+                    el().key(format!("plugin-menu-separator-{index}"))
+                        .w_full()
+                        .h(1.0)
+                        .fill(overlay(0.09))
+                        .mt(3.0)
+                        .mb(3.0),
+                );
+            }
+            PluginMenuItem::Action {
+                label,
+                action,
+                args,
+                disabled,
+                checked,
+            } => {
+                let mark = if *checked {
+                    icon(&icons::CHECK, 12.0).color(accent_ink(accent))
+                } else {
+                    el().size(12.0, 12.0)
+                };
+                let row_el = row()
+                    .key(format!(
+                        "plugin-menu-item-{plugin_id}-{page_id}-{}-{index}",
+                        menu.id
+                    ))
+                    .role(if *disabled { "row" } else { "button" })
+                    .label(label.clone())
+                    .focusable(!*disabled)
+                    .press_on_return()
+                    .cursor(if *disabled {
+                        Cursor::Default
+                    } else {
+                        Cursor::Pointer
+                    })
+                    .w_full()
+                    .h(32.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .items_center()
+                    .radius(7.0)
+                    .child(mark)
+                    .child(
+                        text(label.clone())
+                            .font(T_BTN)
+                            .color(if *disabled { muted() } else { foreground() })
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    );
+                let row_el = if *disabled {
+                    row_el.opacity(0.42)
+                } else {
+                    let pid = plugin_id.clone();
+                    let pg = page_id.clone();
+                    let act = action.clone();
+                    let item_args = args.clone();
+                    row_el
+                        .hover_fill(overlay(0.07))
+                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.plugin_menu_open = None;
+                            s.plugin_page_action(&pid, &pg, act.clone(), item_args.clone());
+                        })
+                };
+                list = list.child(row_el);
+            }
+        }
+    }
+    Some(
+        col()
+            .key(format!(
+                "plugin-topbar-menu-{plugin_id}-{page_id}-{}",
+                menu.id
+            ))
+            .modal_exempt(true)
+            .role("dialog")
+            .label(menu.title.clone())
+            .pin(Some(left), Some(PLUGIN_MENU_TOP), None, None)
+            .w(256.0)
+            .radius(12.0)
+            .backdrop_blur(14.0)
+            .fill(floating_bg())
+            .border(1.0, overlay(0.12))
+            .shadow(16.0, 44.0, black(if is_dark() { 0.50 } else { 0.18 }))
+            .transition(menu_transition())
+            .child(list),
+    )
 }
 
 pub fn nav_menu_backdrop() -> El {

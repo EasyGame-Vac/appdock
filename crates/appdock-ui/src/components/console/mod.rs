@@ -4,12 +4,13 @@
 //!   普通态不允许拖拽排序、合并、缩放。
 //! - 编辑态：通过顶栏「编辑桌面」或小组件菜单「编辑布局」进入；可拖动排序、合并文件夹、调整大小；
 //!   右上角「完成」、单击空白或 Esc 退出。
-//! - 底部 Dock 只显示用户手动固定的软件（最多 4 个）；没有固定项时不占位。
+//! - 底部 Dock 是 App 的存放区（数量不设硬上限，自适应缩放/横向滚动）；没有项时不占位。
 
 use crate::i18n::text;
 mod items;
 mod overlays;
 mod picker;
+mod tidy;
 pub mod widgets;
 
 use rune::tok::TextStyle;
@@ -30,11 +31,11 @@ fn accent_color() -> Color {
     crate::theme::accent()
 }
 
-/// 底部 Dock 只显示用户手动固定的软件；默认什么都不显示。
+/// 底部 Dock 是 App 的存放区；按配置顺序展示，不设数量硬上限。
 fn dock_ids(s: &AppState) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for id in &s.console.pinned_apps {
-        if ids.len() < 4 && s.dock.app(id).is_some() && !ids.iter().any(|x| x == id) {
+        if s.dock.app(id).is_some() && !ids.iter().any(|x| x == id) {
             ids.push(id.clone());
         }
     }
@@ -46,7 +47,15 @@ fn dock_bar(s: &AppState) -> El {
     if ids.is_empty() {
         return el().size(0.0, 0.0);
     }
-    let mut items_row = row().items_center().gap(10.0);
+    let hover = s.console_dock_drop_hover();
+    let dock =
+        crate::console::dock_layout((s.console.root_rect[2] - 48.0).max(120.0), ids.len());
+    let icon_side = dock.icon;
+    let mut items_row = row()
+        .items_center()
+        .gap(dock.gap)
+        .px(4.0)
+        .justify_start();
     for id in ids {
         let Some(app) = s.dock.app(&id) else {
             continue;
@@ -56,8 +65,8 @@ fn dock_bar(s: &AppState) -> El {
         let dock_accent = accent_color();
         let icon_shell = el()
             .key(format!("dock-icon-shell-{}", app.id))
-            .size(52.0, 52.0)
-            .radius(13.0)
+            .size(icon_side, icon_side)
+            .radius(icon_side * 0.25)
             .origin(0.5, 1.0)
             .border(1.0, Color::TRANSPARENT)
             .group_border(dock_accent.alpha(0.18))
@@ -68,22 +77,28 @@ fn dock_bar(s: &AppState) -> El {
             .child(
                 el().key(format!("dock-icon-glow-{}", app.id))
                     .pin(Some(-3.0), Some(-3.0), None, None)
-                    .size(58.0, 58.0)
-                    .radius(16.0)
+                    .size(icon_side + 6.0, icon_side + 6.0)
+                    .radius(icon_side * 0.30 + 3.0)
                     .fill(dock_accent.alpha(0.16))
                     .shadow(8.0, 16.0, dock_accent.alpha(0.22))
                     .inert()
                     .group_opacity(0.0, 1.0),
             )
-            .child(crate::art::app_icon_tile(s, app, 52.0, 14.5, 18.0));
+            .child(crate::art::app_icon_tile(
+                s,
+                app,
+                icon_side,
+                icon_side * 0.28,
+                icon_side * 0.345,
+            ));
         let mut btn = el().key(format!("console-dock-{}", app.id))
             .role("button")
             .label(format!("{}，点击启动，右键更多操作", app.name))
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .size(52.0, 52.0)
-            .radius(13.0)
+            .size(icon_side, icon_side)
+            .radius(icon_side * 0.25)
             .center()
             .fill(Color::TRANSPARENT)
             .hover_group()
@@ -99,7 +114,7 @@ fn dock_bar(s: &AppState) -> El {
             .child(icon_shell);
         if s.dock.is_running(&app.id) {
             btn = btn.child(
-                el().pin(Some(23.0), None, None, Some(-3.0))
+                el().pin(Some(icon_side * 0.442), None, None, Some(-3.0))
                     .size(6.0, 6.0)
                     .radius(3.0)
                     .fill(ok())
@@ -108,12 +123,38 @@ fn dock_bar(s: &AppState) -> El {
         }
         items_row = items_row.child(btn);
     }
-    row().w_full().h(84.0).items_center().justify_center().pb(6.0).child(
-        items_row
-            .key("console-dock")
-            .h(64.0)
-            .px(4.0),
-    )
+    let content_w = dock.content_w;
+    let mut viewport = row()
+        .key("console-dock-viewport")
+        .w(dock.viewport_w)
+        .h(64.0)
+        .items_center()
+        .justify_center()
+        .radius(20.0)
+        .fill(if hover {
+            accent_color().alpha(0.14)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if hover {
+                accent_color().alpha(0.65)
+            } else {
+                Color::TRANSPARENT
+            },
+        );
+    if dock.max_scroll > 0.0 {
+        viewport = viewport.scroll_x().scroll_x_wheel(true).justify_start();
+    }
+    viewport = viewport.child(items_row.w(content_w).h(64.0).justify_start());
+    row()
+        .w_full()
+        .h(crate::console::DOCK_BAR_HEIGHT)
+        .items_center()
+        .justify_center()
+        .pb(6.0)
+        .child(viewport)
 }
 
 fn edit_tool(
@@ -188,6 +229,11 @@ fn edit_bar(_s: &AppState) -> El {
 fn console_page_wheel(s: &mut AppState, e: WheelEvent, tx: &mut Tx) -> bool {
     if s.console.drag.as_ref().is_some_and(|drag| drag.active) {
         return true;
+    }
+    if s.console_dock_scrollable()
+        && e.y > s.console.root_rect[3] - crate::console::DOCK_BAR_HEIGHT + 0.5
+    {
+        return false;
     }
     if e.touch || (e.precise && !e.notch) {
         let now = s.dock.clock;
@@ -347,6 +393,11 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             }
         });
 
+    // 整理动画期间旧 key 元素要立刻让位，避免旧位置残留半透明重影叠在滑动项上。
+    let tidy_active = s
+        .layout_tidy
+        .as_ref()
+        .is_some_and(|anim| s.dock.clock >= anim.started_at && s.dock.clock <= anim.until);
     for pi in 0..pages {
         let entries = layout
             .pages
@@ -357,6 +408,11 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             .key(format!("desk-grid-{pi}"))
             .w(layout.metrics.grid_w)
             .h(layout.metrics.grid_h);
+        if tidy_active {
+            grid = grid
+                .child_exit(Transition::none())
+                .child_exit_motion(Anim::INSTANT);
+        }
         for placed in entries {
             let Some(item) = s.console.items.get(placed.item_index) else {
                 continue;
@@ -366,12 +422,26 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             let local_y = rect[1] - layout.grid_y;
             let is_resizing_item = resizing.is_some_and(|r| r.item_id == placed.item_id);
             let landing = drop_landing.filter(|landing| landing.item_id == placed.item_id);
-            let mut item_el = items::render_item(s, item, rect[2], rect[3])
+            let tidy_version = s
+                .layout_tidy_versions
+                .get(&placed.item_id)
+                .copied()
+                .unwrap_or(0);
+            let tidy_move = s
+                .layout_tidy
+                .as_ref()
+                .filter(|anim| s.dock.clock >= anim.started_at && s.dock.clock <= anim.until)
+                .and_then(|anim| anim.moves.get(&placed.item_id).map(|mv| (anim, mv)));
+            let shell_key = if tidy_version > 0 {
+                format!("desk-item-shell-{}-t{tidy_version}", placed.item_id)
+            } else {
+                format!("desk-item-shell-{}", placed.item_id)
+            };
+            let mut shell = el()
+                .key(shell_key)
                 .pin(Some(local_x), Some(local_y), None, None)
                 .size(rect[2], rect[3])
-                .transition(
-                    Transition::scale(0.94).combined(Transition::opacity()),
-                )
+                .transition(Transition::scale(0.94).combined(Transition::opacity()))
                 .transition_motion(
                     Curve::tween(0.18, Easing::EASE_OUT),
                     Curve::tween(0.13, Easing::EASE_IN),
@@ -382,13 +452,32 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 } else {
                     Anim::from(Curve::tween(0.20, Easing::EASE_OUT))
                 });
+            let inner = items::render_item(s, item, rect[2], rect[3])
+                .w_full()
+                .h_full()
+                .transition(Transition::none());
+            let mut content = col().w_full().h_full().child(inner);
+            if let Some((anim, mv)) = tidy_move {
+                // 被小坞抓起的组件：旧位置等待 → 抓取时缩小 → 搬运 → 落位回弹。
+                content = tidy::item_pick_scale(content, mv.grab_start, anim.speed);
+                let mut tidy_transition = Transition::offset(mv.dx, mv.dy);
+                tidy_transition.insertion.scale = 1.0;
+                shell = shell
+                    .transition(tidy_transition)
+                    .transition_motion(
+                        Curve::tween(mv.duration, Easing::EASE_IN_OUT),
+                        Curve::tween(0.16, Easing::EASE_IN),
+                    )
+                    .enter_delay(mv.delay);
+            }
+            shell = shell.child(content);
             let rest_scale = if editing && !is_resizing_item {
                 0.985
             } else {
                 1.0
             };
             if editing && !is_resizing_item {
-                item_el = item_el
+                shell = shell
                     .scale(rest_scale)
                     .scale_motion(Curve::tween(0.20, Easing::EASE_OUT));
             }
@@ -397,20 +486,20 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             {
                 if landing.released {
                     // 落位起始帧之后立刻回弹：只动缩放 / 透明度，位置保持 INSTANT，不干扰 ghost 消失。
-                    item_el = item_el
+                    shell = shell
                         .scale(rest_scale)
                         .scale_motion(Curve::tween(0.12, Easing::EASE_OUT))
                         .opacity(1.0)
                         .opacity_motion(Curve::tween(0.10, Easing::EASE_OUT));
                 } else {
-                    item_el = item_el
+                    shell = shell
                         .scale(rest_scale * 0.96)
                         .scale_motion(Anim::INSTANT)
                         .opacity(0.65)
                         .opacity_motion(Anim::INSTANT);
                 }
             }
-            grid = grid.child(item_el);
+            grid = grid.child(shell);
         }
         if let Some(preview) = &s.ai_layout_preview {
             let metrics = &layout.metrics;
@@ -537,6 +626,9 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 );
             }
         }
+        for pet in tidy::page_overlays(s, &layout, pi) {
+            grid = grid.child(pet);
+        }
         let is_active = pi == active_page;
         let page = col()
             .key(format!("console-page-{pi}"))
@@ -660,6 +752,69 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
         dock_bar(s)
     };
     root = root.child(pager).child(dots).child(bottom);
+    if !editing && s.console_dock_dragging_app() {
+        let dock_visible = s.console_dock_visible();
+        let dock_hover = s.console_dock_drop_hover();
+        if !dock_visible {
+            let [zx, zy, zw, zh] = s.console_dock_drop_zone();
+            let local_x = zx - s.console.root_rect[0];
+            let local_y = zy - s.console.root_rect[1];
+            root = root.child(
+                el().key("console-dock-drop-zone")
+                    .pin(Some(local_x), Some(local_y), None, None)
+                    .w(zw)
+                    .h(zh)
+                    .radius(18.0)
+                    .fill(if dock_hover {
+                        accent_color().alpha(0.18)
+                    } else {
+                        panel_bg().alpha(0.88)
+                    })
+                    .border(
+                        if dock_hover { 2.0 } else { 1.0 },
+                        if dock_hover {
+                            accent_color()
+                        } else {
+                            accent_color().alpha(0.45)
+                        },
+                    )
+                    .shadow(8.0, 22.0, black(if is_dark() { 0.32 } else { 0.12 }))
+                    .center()
+                    .inert()
+                    .child(
+                        text("拖到此处移到 Dock")
+                            .font(TextStyle::new(12.5, 600.0))
+                            .color(if dock_hover {
+                                accent_color()
+                            } else {
+                                foreground()
+                            }),
+                    ),
+            );
+        } else if dock_hover {
+            let hint_w = 132.0;
+            let hint_h = 28.0;
+            let local_x = (s.console.root_rect[2] - hint_w) * 0.5;
+            let local_y =
+                s.console.root_rect[3] - crate::console::DOCK_BAR_HEIGHT - hint_h - 2.0;
+            root = root.child(
+                el().key("console-dock-drop-hint")
+                    .pin(Some(local_x), Some(local_y), None, None)
+                    .w(hint_w)
+                    .h(hint_h)
+                    .radius(14.0)
+                    .fill(accent_color())
+                    .shadow(4.0, 12.0, accent_color().alpha(0.32))
+                    .center()
+                    .inert()
+                    .child(
+                        text("松开移到 Dock")
+                            .font(TextStyle::new(11.5, 650.0))
+                            .color(Color::WHITE),
+                    ),
+            );
+        }
+    }
     if editing {
         root = root.child(
             el().key("console-edit-done")

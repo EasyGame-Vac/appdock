@@ -145,6 +145,45 @@ pub fn debug_panel(s: &AppState, viewport: Viewport) -> El {
                 ),
         );
 
+    let test_tidy = el().key("debug-test-layout-tidy")
+        .role("button")
+        .label("测试整理桌面动画")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(52.0)
+        .px(14.0)
+        .radius(11.0)
+        .fill(accent.alpha(0.10))
+        .border(1.0, accent.alpha(0.34))
+        .hover_fill(accent.alpha(0.16))
+        .press_scale(0.985)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.debug_test_layout_tidy())
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .items_center()
+                .child(icon(&icons::SPARKLE, 17.0).color(accent_fg))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text("测试整理桌面动画")
+                                .font(TextStyle::new(13.0, 700.0))
+                                .color(foreground()),
+                        )
+                        .child(
+                            text("反转桌面项顺序并播放一次整理动画（不写入配置，可撤销）")
+                                .font(TextStyle::new(10.5, 500.0))
+                                .color(muted()),
+                        ),
+                ),
+        );
+
     let config_btn = el().key("debug-open-config")
         .role("button")
         .label("打开配置目录")
@@ -174,6 +213,7 @@ pub fn debug_panel(s: &AppState, viewport: Viewport) -> El {
         .gap(14.0)
         .child(header)
         .child(info)
+        .child(test_tidy)
         .child(restart);
     if let Some(error) = s.debug_error.as_ref() {
         body = body.child(

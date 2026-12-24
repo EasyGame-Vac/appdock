@@ -626,19 +626,16 @@ pub fn detail_page(s: &AppState, id: &str) -> El {
 
     let dock_pin_id = app_id.clone();
     let dock_pinned = s.console.is_pinned(&app_id);
-    let dock_full = !dock_pinned && s.console_dock_pinned_count() >= 4;
-    let dock_label = if dock_full {
-        "Dock 已满（最多 4 个）".to_string()
-    } else if dock_pinned {
-        "从 Dock 取消固定".to_string()
+    let dock_label = if dock_pinned {
+        "移出 Dock（放回桌面）".to_string()
     } else {
-        "固定到 Dock".to_string()
+        "移到 Dock".to_string()
     };
     let dock_btn = secondary_button(
         "detail-dock-pin",
         &icons::PIN,
         dock_label,
-        dock_pinned || !dock_full,
+        true,
         move |s| {
             let _ = s.console_toggle_dock_pin(&dock_pin_id);
         },

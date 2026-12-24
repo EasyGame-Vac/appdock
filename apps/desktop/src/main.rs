@@ -10,11 +10,25 @@ use appdock_ui::{AppState, Page, update as app_update};
 use rune::{
     App, AppHandle, AppSpec, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
 };
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static LAST_WINDOW_LEVEL_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
+static WAS_BIG_PICTURE: AtomicBool = AtomicBool::new(false);
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
     if !rune::is_headless() {
         changed |= s.sync_scan_cache();
+        // The normal AppDock window must follow the desktop z-order. Clearing a stale top-most
+        // bit periodically (and immediately after leaving full screen) prevents an external
+        // always-on-top toggle or a missed fullscreen restore from pinning it above all apps.
+        let big_picture = s.big_picture;
+        let was_big_picture = WAS_BIG_PICTURE.swap(big_picture, Ordering::Relaxed);
+        let slot = (now.max(0.0) * 4.0) as u64;
+        let due = LAST_WINDOW_LEVEL_CHECK.swap(slot, Ordering::Relaxed) != slot;
+        if !big_picture && (was_big_picture || due) {
+            let _ = appdock_icons::clear_own_topmost_windows();
+        }
     }
     changed |= s.sync_console_desktop();
     changed |= s.poll_updater(tx);
@@ -78,8 +92,17 @@ fn version_banner() -> String {
         "{} {} ({})",
         app_update::APP_SLUG,
         app_update::CURRENT_VERSION,
-        app_update::BUILD_CHANNEL
+        appdock_core::profile::channel_label()
     )
+}
+
+fn window_title() -> String {
+    let base = appdock_i18n::tr("AppDock — 软件站台");
+    if appdock_core::profile::is_dev() {
+        format!("{base} · Dev")
+    } else {
+        base
+    }
 }
 
 fn handle_version_flag() -> bool {
@@ -99,6 +122,11 @@ fn handle_version_flag() -> bool {
 fn windows_update_hooks() {
     use rune_update::windows::supervisor::SupervisorConfig;
 
+    // 开发版不接入发布版的安装器/更新助手（--apply-update / --install-windows），
+    // 避免开发构建被当成 stable 产品替换或写入发布版目录。
+    if appdock_core::profile::is_dev() {
+        return;
+    }
     rune_update::windows::run_if_asked_with(|| SupervisorConfig {
         product: Some(app_update::product_spec()),
         ..Default::default()
@@ -149,6 +177,10 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.nav_menu_open {
             s.nav_menu_open = false;
+            return true;
+        }
+        if s.plugin_menu_open.is_some() {
+            s.plugin_menu_open = None;
             return true;
         }
         if s.activity_open {
@@ -645,11 +677,16 @@ fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
             return None;
         }
     };
-    let spec = TraySpec::new(app_update::APP_ID, app_update::APP_NAME, icon)
-        .tooltip(appdock_i18n::tr(
-            "AppDock — 左键显示/隐藏窗口，右键打开菜单",
-        ))
-        .menu(tray_menu());
+    let app_name = appdock_core::profile::app_name();
+    let tooltip = appdock_i18n::tr("AppDock — 左键显示/隐藏窗口，右键打开菜单")
+        .replacen("AppDock", app_name, 1);
+    let spec = TraySpec::new(
+        appdock_core::profile::app_id(),
+        app_name,
+        icon,
+    )
+    .tooltip(tooltip)
+    .menu(tray_menu());
     match Tray::new(spec, move |event| match event {
         TrayEvent::Activate { token } => toggle_main_window(&app, token),
         TrayEvent::Menu(id) => match id.as_str() {
@@ -677,12 +714,11 @@ fn main() {
     appdock_ui::init_i18n();
 
     let headless = rune::is_headless();
-    rune::set_app_id(app_update::APP_ID);
-    let _ = rune_notify::adopt(&rune_notify::Identity::new(
-        app_update::APP_ID,
-        app_update::APP_NAME,
-    ));
-    if !headless && !rune::single_instance(app_update::APP_ID) {
+    let app_id = appdock_core::profile::app_id();
+    let app_name = appdock_core::profile::app_name();
+    rune::set_app_id(app_id);
+    let _ = rune_notify::adopt(&rune_notify::Identity::new(app_id, app_name));
+    if !headless && !rune::single_instance(app_id) {
         return;
     }
 
@@ -732,7 +768,7 @@ fn main() {
         on_key: Some(on_key),
         setup: Some(setup),
         ..AppSpec::new(
-            appdock_i18n::tr("AppDock — 软件站台"),
+            window_title(),
             (1440.0, 900.0),
             AppState::default,
             appdock_ui::view,

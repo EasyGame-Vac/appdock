@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use appdock_core::github::{self, GitHubSource, IndexEntry};
 use appdock_core::plugins::{
-    self, HostContext, PluginActionResponse, PluginManifest, PluginMcpToolDef, PluginMessage,
-    PluginPageDef, PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec,
-    PluginThemeDef, PluginUiNode, PluginWidgetDef,
+    self, HostContext, PluginActionResponse, PluginManifest, PluginMcpToolDef, PluginMenu,
+    PluginMessage, PluginPageDef, PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome,
+    PluginTaskSpec, PluginThemeDef, PluginUiNode, PluginWidgetDef,
 };
 use appdock_core::{ToastIcon, ToastKind};
 use rune::{TextEdit, Waker};
@@ -45,6 +45,10 @@ fn toggle_checkbox_node(node: &mut PluginUiNode, key: &str) -> bool {
             .iter_mut()
             .any(|child| toggle_checkbox_node(child, key)),
         PluginUiNode::Dialog(dialog) => dialog
+            .children
+            .iter_mut()
+            .any(|child| toggle_checkbox_node(child, key)),
+        PluginUiNode::Split(split) => split
             .children
             .iter_mut()
             .any(|child| toggle_checkbox_node(child, key)),
@@ -94,6 +98,8 @@ pub struct WidgetRender {
     pub ui: Option<PluginUiNode>,
     /// 顶级插件页面由 render/action 返回的顶栏工具栏（仅页面使用）。
     pub topbar: Option<PluginUiNode>,
+    /// 顶级插件页面顶栏菜单（仅页面使用，例如 文件 / 编辑 / 视图 / 仓库 / 分支 / 帮助）。
+    pub menus: Vec<PluginMenu>,
     pub loading: bool,
     pub error: Option<String>,
     pub action_error: Option<String>,
@@ -116,6 +122,7 @@ impl WidgetRender {
         Self {
             ui: None,
             topbar: None,
+            menus: Vec::new(),
             loading: true,
             error: None,
             action_error: None,
@@ -275,6 +282,11 @@ fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String, bool, 
         }
         PluginUiNode::Dialog(dialog) => {
             for child in &dialog.children {
+                collect_input_defs(child, out);
+            }
+        }
+        PluginUiNode::Split(split) => {
+            for child in &split.children {
                 collect_input_defs(child, out);
             }
         }
@@ -1823,6 +1835,7 @@ impl PluginState {
                             messages,
                             task,
                             topbar: _,
+                            menus: _,
                         }) => {
                             if let Some(entry) = self.renders.get_mut(&item_id) {
                                 entry.action_error = None;
@@ -1913,6 +1926,7 @@ impl PluginState {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
                                 entry.ui = Some(response.ui);
                                 entry.topbar = response.topbar;
+                                entry.menus = response.menus;
                                 entry.error = None;
                                 entry.optimistic_ui = None;
                             }
@@ -1954,6 +1968,7 @@ impl PluginState {
                             messages,
                             task,
                             topbar,
+                            menus,
                         }) => {
                             if let Some(entry) = self.page_renders.get_mut(&key) {
                                 entry.action_error = None;
@@ -1967,6 +1982,7 @@ impl PluginState {
                                 if let Some(entry) = self.page_renders.get_mut(&key) {
                                     entry.ui = Some(ui);
                                     entry.topbar = topbar;
+                                    entry.menus = menus;
                                     entry.error = None;
                                 }
                             } else if let Some(entry) = self.page_renders.get_mut(&key) {
@@ -2772,6 +2788,7 @@ impl PluginState {
                 self.sync_inputs_from_ui(&instance, &response.ui);
                 entry.ui = Some(response.ui);
                 entry.topbar = response.topbar;
+                entry.menus = response.menus;
                 entry.error = None;
                 self.push_context_messages(None, Some(&context), response.messages);
             }
@@ -2949,7 +2966,18 @@ mod tests {
         let edit = state.page_input("demo.plugin", "main", "text").unwrap();
         assert_eq!(edit.text, "# 标题\n**粗体**");
         assert_eq!(edit.blocks(), &[rune::Block::Heading(1), rune::Block::Paragraph]);
-        assert_eq!(edit.marks().len(), 1, "粗体应生成一条行内 mark");
+        assert_eq!(
+            edit.marks()
+                .iter()
+                .filter(|m| !matches!(m.mark, rune::Mark::Color(_)))
+                .count(),
+            1,
+            "粗体应生成一条行内 mark"
+        );
+        assert!(
+            !edit.concealed().is_empty(),
+            "标题和粗体语法标记应被隐藏"
+        );
 
         // 未声明 markdown 的多行输入不做 Markdown 结构化识别。
         let edit = state.page_input("demo.plugin", "main", "plain").unwrap();
@@ -3000,6 +3028,7 @@ mod tests {
                 }],
                 task: None,
                 topbar: None,
+                menus: Vec::new(),
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -3028,6 +3057,7 @@ mod tests {
                 messages: Vec::new(),
                 task: None,
                 topbar: None,
+                menus: Vec::new(),
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -3061,6 +3091,7 @@ mod tests {
                 messages: Vec::new(),
                 task: None,
                 topbar: None,
+                menus: Vec::new(),
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -3084,6 +3115,7 @@ mod tests {
                 ui: input_ui("commitMessage"),
                 messages: Vec::new(),
                 topbar: None,
+                menus: Vec::new(),
             }),
         });
         let (changed, toasts) = state.poll_messages();
@@ -3453,6 +3485,7 @@ mod tests {
                 messages: vec![],
                 task: None,
                 topbar: None,
+                menus: Vec::new(),
             }),
         });
         let (changed, toasts) = state.poll_messages();

@@ -793,21 +793,18 @@ pub fn app_action_menu(s: &AppState) -> El {
                 },
             ));
             let pinned = s.console.is_pinned(&app_id);
-            let dock_full = !pinned && s.console_dock_pinned_count() >= 4;
             let pin_id = app_id.clone();
             let pin_title = if pinned {
-                "从 Dock 取消固定".to_string()
-            } else if dock_full {
-                "固定到 Dock（已满）".to_string()
+                "移出 Dock（放回桌面）".to_string()
             } else {
-                "固定到 Dock".to_string()
+                "移到 Dock".to_string()
             };
             rows.push(menu_row(
                 "app-menu-pin".into(),
                 &icons::PIN,
                 accent_color(),
                 pin_title,
-                pinned || !dock_full,
+                true,
                 false,
                 move |s, _tx| {
                     s.console_close_app_menu();

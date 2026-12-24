@@ -2,13 +2,13 @@
 
 use crate::i18n::text;
 use appdock_core::plugins::{
-    PluginAlign, PluginLayout, PluginSelect, PluginSurface, PluginTextSize, PluginTone,
-    PluginUiNode,
+    PluginAlign, PluginControlVariant, PluginLayout, PluginSelect, PluginSelectOption,
+    PluginSplit, PluginSplitOrientation, PluginSurface, PluginTextSize, PluginTone, PluginUiNode,
 };
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, DragPayload, El, Icon, Key, KeyEvent, Link, LoopSpec, Pixels, ScrollSpec,
-    Span, SurfaceFit, TextEdit, Tx, Waker, col, el, icon, rich, row, spacer,
+    Align, Color, Cursor, Drag, DragPayload, El, Icon, Key, KeyEvent, Link, LoopSpec, Pixels, Phase,
+    ScrollSpec, Span, SurfaceFit, TextEdit, Tx, Waker, col, el, icon, rich, row, spacer,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -331,6 +331,8 @@ struct RenderCtx {
     target: PluginTarget,
     /// 当前实例有 action 正在执行：按钮统一置灰且不响应点击，避免点击被静默丢弃。
     pending: bool,
+    /// 正在渲染宿主顶栏里的页面工具栏：按钮尺寸 / 圆角 / 表面与软件库原生顶栏操作对齐。
+    topbar: bool,
 }
 
 impl RenderCtx {
@@ -493,6 +495,11 @@ fn tone_surface(tone: PluginTone, accent: Color) -> (Color, Color) {
     }
 }
 
+/// 段式顶栏控件高度（与 GitHub Desktop 仓库/分支/获取条一致）。
+const SEGMENT_HEIGHT: f32 = 58.0;
+const T_SEGMENT_VALUE: TextStyle = TextStyle::new(13.5, 650.0);
+const T_SEGMENT_CAPTION: TextStyle = TextStyle::new(11.0, 500.0);
+
 fn style_for_size(size: PluginTextSize) -> TextStyle {
     match size {
         PluginTextSize::Body => TextStyle::new(13.0, 500.0).lh(19.0),
@@ -526,6 +533,7 @@ pub(crate) fn plugin_icon(name: &str) -> &'static Icon {
         "clock" => &icons::CLOCK,
         "system" => &icons::SYSTEM,
         "code" => &icons::CODE,
+        "branch" => &icons::BRANCH,
         "design" => &icons::DESIGN,
         "media" => &icons::MEDIA,
         "gamepad" => &icons::GAMEPAD,
@@ -626,17 +634,24 @@ fn render_layout(
                 stick_bottom: false,
             });
     }
+    let mut default_radius: Option<f32> = None;
+    let mut clip_surface = false;
     match layout.surface {
         PluginSurface::None => {}
         PluginSurface::Card => {
             node = node
                 .fill(overlay(0.025))
                 .border(1.0, overlay(0.05));
+            default_radius = Some(10.0);
         }
         PluginSurface::Panel => {
+            // 与软件库原生列表卡片共用同一套面板材质：圆角、裁剪、边框、阴影和面板底色。
             node = node
-                .fill(crate::theme::panel_bg())
-                .border(1.0, overlay(0.11));
+                .fill(crate::theme::page_panel_bg())
+                .border(1.0, crate::theme::card_border())
+                .shadow(6.0, 20.0, crate::theme::card_shadow());
+            default_radius = Some(14.0);
+            clip_surface = true;
         }
         PluginSurface::Muted => {
             node = node
@@ -644,11 +659,32 @@ fn render_layout(
                 .border(1.0, overlay(0.08));
         }
         PluginSurface::Header => {
-            node = node.fill(crate::theme::header_bg());
+            // 标题条只做面板内的轻量叠加与分隔线，不再叠一层半透明的 header_bg，
+            // 避免和面板底色叠加后变得越来越黑、与软件库半透明列表观感不一致。
+            node = node
+                .fill(overlay(0.045))
+                .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08));
+        }
+        PluginSurface::Sidebar => {
+            // 整页侧栏默认表面；插件页根节点命中侧栏壳时由宿主提取并套用同一套贴边样式。
+            node = node
+                .fill(page_sidebar_bg())
+                .border_sides([0.0, 1.0, 0.0, 0.0], overlay(0.06));
+        }
+        PluginSurface::Bar => {
+            // 段式顶栏面板：材质与 Panel 相同，但不裁剪子节点，避免下拉菜单被面板边界裁掉。
+            node = node
+                .fill(crate::theme::page_panel_bg())
+                .border(1.0, crate::theme::card_border())
+                .shadow(6.0, 20.0, crate::theme::card_shadow());
+            default_radius = Some(14.0);
         }
     }
-    if let Some(radius) = layout.radius {
+    if let Some(radius) = layout.radius.or(default_radius) {
         node = node.radius(radius);
+        if clip_surface {
+            node = node.clip_rounded(radius);
+        }
     }
     for (index, child) in layout.children.iter().enumerate() {
         let child_path = format!("{path}-{index}");
@@ -744,6 +780,15 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
         PluginUiNode::Row(layout) => render_layout(s, ctx, true, layout, path, depth),
         PluginUiNode::Spacer => spacer().key(key),
         PluginUiNode::Divider => el().key(key).w_full().h(1.0).fill(overlay(0.07)),
+        PluginUiNode::VDivider => el()
+            .key(key)
+            .w(1.0)
+            .h_full()
+            .shrink_by(0.0)
+            .fill(overlay(0.08)),
+        PluginUiNode::Split(split) => {
+            return render_split_node(s, ctx, path, split, depth + 1);
+        }
         PluginUiNode::Text {
             text: content,
             tone,
@@ -820,7 +865,12 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             .unwrap_or(&fallback);
             let fill = *multiline && *grow;
             let field_key = format!("{key}-input-{input_key}");
-            let mut field = rune::text_input(edit, TextStyle::new(12.5, 500.0).lh(19.0))
+            let input_style = if *multiline {
+                TextStyle::new(13.0, 500.0).lh(20.5)
+            } else {
+                TextStyle::new(13.5, 600.0).lh(20.0)
+            };
+            let mut field = rune::text_input(edit, input_style)
                 .key(field_key.clone())
                 .label(if label.is_empty() {
                     input_key.clone()
@@ -829,15 +879,26 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 })
                 .color(foreground())
                 .shrink_by(0.0);
+            if *multiline && *markdown {
+                field = field.rich_style(rune::RichStyle {
+                    code_fg: None,
+                    code_bg: overlay(0.10),
+                    code_block_bg: overlay(0.06),
+                    link: plugin_accent(),
+                    quote_bar: overlay(0.22),
+                    marker: Some(plugin_accent()),
+                });
+            }
             if fill {
-                field = field.px(10.0).py(8.0);
+                field = field.px(13.0).py(11.0);
             } else {
+                let fill_alpha = if *multiline { 0.42 } else { 0.34 };
                 field = field
-                    .px(10.0)
-                    .py(if *multiline { 8.0 } else { 0.0 })
+                    .px(12.0)
+                    .py(if *multiline { 9.0 } else { 0.0 })
                     .radius(8.0)
-                    .fill(overlay(0.035))
-                    .border(1.0, overlay(0.08));
+                    .fill(panel_bg_solid().alpha(fill_alpha))
+                    .border(1.0, overlay(0.10));
             }
             if !placeholder.is_empty() {
                 field = field.placeholder(placeholder.clone(), muted());
@@ -921,7 +982,13 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                                 .plugins
                                 .page_input_edit_mut(plugin_id, page_id, &input_key),
                         };
-                        match apply_line_shortcut(edit, ev) {
+                        let handled = if markdown {
+                            crate::markdown_input::apply_editing_key(edit, ev)
+                                .or_else(|| apply_line_shortcut(edit, ev))
+                        } else {
+                            apply_line_shortcut(edit, ev)
+                        };
+                        match handled {
                             None => false,
                             Some(changed) => {
                                 if changed {
@@ -972,6 +1039,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                         }
                     });
                 let focus_key = field_key.clone();
+                let drag_focus_key = field_key.clone();
                 field = col()
                     .key(format!("{key}-input-shell-{input_key}"))
                     .w_full()
@@ -979,12 +1047,19 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                     .min_h(52.0)
                     .min_w(0.0)
                     .shrink_by(0.0)
-                    .fill(overlay(0.035))
-                    .border(1.0, overlay(0.08))
-                    .radius(8.0)
-                    .focus_within_ring(1.0, -1.0, plugin_accent())
+                    .fill(panel_bg_solid().alpha(0.62))
+                    .border(1.0, overlay(0.11))
+                    .radius(10.0)
+                    .focus_within_ring(1.0, -1.0, plugin_accent().alpha(0.50))
                     .on_press(move |_s: &mut AppState, tx: &mut Tx| {
                         tx.focus(focus_key.clone(), false);
+                    })
+                    // 空白区按下后拖动由编辑区自己处理（聚焦编辑器），避免被外层整卡的
+                    // 拖拽 claim 接管导致输入框里拖动变成拖动组件。
+                    .on_drag(move |_s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
+                        if matches!(d.phase, Phase::Down) {
+                            tx.focus(drag_focus_key.clone(), false);
+                        }
                     })
                     .child(viewport);
             }
@@ -1096,81 +1171,98 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 key: select_key,
                 value,
                 placeholder,
+                caption,
                 action,
                 args,
                 options,
                 grow,
+                grow_weight,
+                variant,
+                divider,
                 disabled,
             } = select;
             let select_id = format!("{key}::{}", select_key);
             let is_open =
                 !*disabled && !ctx.pending && s.plugin_select_is_open(&select_id);
             let selected = options.iter().find(|opt| opt.value == *value);
-            let mut trigger = el()
-                .key(format!("{key}-trigger"))
-                .role("combobox")
-                .label(format!(
-                    "{}：{}",
+            let segment = *variant == PluginControlVariant::Segment;
+            let mut trigger = if segment {
+                render_segment_select_trigger(
+                    &key,
                     placeholder,
-                    selected.map(|o| o.label.as_str()).unwrap_or(placeholder.as_str())
-                ))
-                .w_full()
-                .h(34.0)
-                .px(10.0)
-                .gap(6.0)
-                .items_center()
-                .radius(10.0)
-                .fill(if is_open { overlay(0.08) } else { overlay(0.05) })
-                .border(
-                    1.0,
-                    if is_open {
-                        accent.alpha(0.55)
-                    } else {
-                        overlay(0.10)
-                    },
+                    caption.as_deref(),
+                    selected,
+                    is_open,
+                    *divider,
                 )
-                .hover_fill(overlay(0.08));
-            if let Some(opt) = selected {
-                if let Some(ic) = &opt.icon {
-                    trigger = trigger.child(
-                        icon(plugin_icon(ic), 14.0).color(tone_color(opt.tone, accent)),
-                    );
-                }
-                trigger = trigger.child(
-                    text(opt.label.clone())
-                        .font(T_BTN)
-                        .color(foreground())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                );
-                if let Some(badge) = &opt.badge {
-                    let fg = tone_color(opt.tone, accent);
-                    let (bg, border) = tone_surface(opt.tone, accent);
-                    trigger = trigger.child(
-                        el().key(format!("{key}-selected-badge"))
-                            .h(21.0)
-                            .px(7.0)
-                            .radius(6.0)
-                            .fill(bg)
-                            .border(1.0, border)
-                            .center()
-                            .child(text(badge.clone()).font(T_BADGE).color(fg)),
-                    );
-                }
             } else {
+                let mut trigger = el()
+                    .key(format!("{key}-trigger"))
+                    .role("combobox")
+                    .label(format!(
+                        "{}：{}",
+                        placeholder,
+                        selected.map(|o| o.label.as_str()).unwrap_or(placeholder.as_str())
+                    ))
+                    .w_full()
+                    .h(34.0)
+                    .px(10.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(10.0)
+                    .fill(if is_open { overlay(0.08) } else { overlay(0.05) })
+                    .border(
+                        1.0,
+                        if is_open {
+                            accent.alpha(0.55)
+                        } else {
+                            overlay(0.10)
+                        },
+                    )
+                    .hover_fill(overlay(0.08));
+                if let Some(opt) = selected {
+                    if let Some(ic) = &opt.icon {
+                        trigger = trigger.child(
+                            icon(plugin_icon(ic), 14.0).color(tone_color(opt.tone, accent)),
+                        );
+                    }
+                    trigger = trigger.child(
+                        text(opt.label.clone())
+                            .font(T_BTN)
+                            .color(foreground())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    );
+                    if let Some(badge) = &opt.badge {
+                        let fg = tone_color(opt.tone, accent);
+                        let (bg, border) = tone_surface(opt.tone, accent);
+                        trigger = trigger.child(
+                            el().key(format!("{key}-selected-badge"))
+                                .h(21.0)
+                                .px(7.0)
+                                .radius(6.0)
+                                .fill(bg)
+                                .border(1.0, border)
+                                .center()
+                                .child(text(badge.clone()).font(T_BADGE).color(fg)),
+                        );
+                    }
+                } else {
+                    trigger = trigger.child(
+                        text(placeholder.clone())
+                            .font(T_BTN)
+                            .color(muted())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    );
+                }
                 trigger = trigger.child(
-                    text(placeholder.clone())
-                        .font(T_BTN)
-                        .color(muted())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
+                    icon(&icons::CHEVRON_DOWN, 14.0).color(muted()),
                 );
-            }
-            trigger = trigger.child(
-                icon(&icons::CHEVRON_DOWN, 14.0).color(muted()),
-            );
+                trigger
+            };
             if !*disabled && !ctx.pending {
                 let toggle_id = select_id.clone();
                 trigger = trigger
@@ -1181,7 +1273,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                         s.plugin_select_toggle(&toggle_id);
                     });
             } else {
-                trigger = trigger.opacity(0.45);
+                trigger = trigger.opacity(0.55);
             }
 
             let mut wrapper = col()
@@ -1189,16 +1281,19 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 .gap(0.0)
                 .min_w(0.0);
             if *grow {
-                wrapper = wrapper.grow(1.0).min_w(0.0);
+                wrapper = wrapper
+                    .grow(grow_weight.unwrap_or(1.0))
+                    .min_w(0.0);
             } else {
                 wrapper = wrapper.w_full();
             }
             wrapper = wrapper.child(trigger);
 
             if is_open {
+                let menu_top = if segment { SEGMENT_HEIGHT + 2.0 } else { 38.0 };
                 let mut menu = col()
                     .key(format!("{key}-menu"))
-                    .pin(Some(0.0), Some(38.0), Some(0.0), None)
+                    .pin(Some(0.0), Some(menu_top), Some(0.0), None)
                     .gap(2.0)
                     .padding(4.0)
                     .radius(10.0)
@@ -1340,23 +1435,43 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
         PluginUiNode::Button {
             key: _,
             label,
+            caption,
             icon: icon_name,
             tone,
             disabled,
             action,
             args,
             grow,
+            grow_weight,
+            variant,
+            divider,
             primary,
             align_start,
             icon_only,
+            ..
         } => {
+            if *variant == PluginControlVariant::Segment {
+                return render_segment_button(
+                    ctx,
+                    &key,
+                    label,
+                    caption.as_deref(),
+                    icon_name.as_deref(),
+                    *disabled,
+                    action,
+                    args,
+                    *grow,
+                    *grow_weight,
+                    *divider,
+                );
+            }
             let solid = match tone {
                 PluginTone::Ok => ok(),
                 PluginTone::Warn => warn(),
                 PluginTone::Danger => danger(),
                 _ => accent,
             };
-            let (fg, bg, border, hover_bg) = if *primary {
+            let (mut fg, mut bg, mut border, mut hover_bg) = if *primary {
                 (Color::WHITE, solid, solid, solid)
             } else {
                 let (bg, border) = tone_surface(*tone, accent);
@@ -1376,18 +1491,33 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 };
                 (fg, bg, border, hover)
             };
+            if ctx.topbar && !*primary && matches!(tone, PluginTone::Default) {
+                // 与软件库原生顶栏次级操作一致：中性半透明胶囊、统一 34 高 / 9 圆角。
+                fg = foreground();
+                bg = overlay(0.05);
+                border = overlay(0.09);
+                hover_bg = overlay(0.10);
+            }
+            let icon_fg = if ctx.topbar && !*primary && matches!(tone, PluginTone::Default) {
+                accent_ink(accent)
+            } else {
+                fg
+            };
             let mut btn = if *icon_only {
                 el().key(format!("{key}-btn"))
-                    .size(28.0, 28.0)
-                    .radius(8.0)
+                    .size(
+                        if ctx.topbar { 34.0 } else { 28.0 },
+                        if ctx.topbar { 34.0 } else { 28.0 },
+                    )
+                    .radius(if ctx.topbar { 9.0 } else { 8.0 })
                     .center()
                     .fill(bg)
                     .border(1.0, border)
             } else {
                 let mut btn = el().key(format!("{key}-btn"))
-                    .h(30.0)
-                    .px(11.0)
-                    .radius(8.0)
+                    .h(if ctx.topbar { 34.0 } else { 30.0 })
+                    .px(if ctx.topbar { 14.0 } else { 11.0 })
+                    .radius(if ctx.topbar { 9.0 } else { 8.0 })
                     .gap(6.0)
                     .center_y()
                     .fill(bg)
@@ -1414,7 +1544,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                     .focusable(true)
                     .press_on_return()
                     .cursor(Cursor::Pointer)
-                    .press_scale(0.98);
+                    .press_scale(if ctx.topbar { 0.97 } else { 0.98 });
                 if *primary {
                     btn = btn.hover_brightness(1.07);
                 } else {
@@ -1427,7 +1557,7 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 btn = btn.opacity(0.45);
             }
             if let Some(ic) = icon_name {
-                btn = btn.child(icon(plugin_icon(ic), 13.0).color(fg));
+                btn = btn.child(icon(plugin_icon(ic), 13.0).color(icon_fg));
             }
             if *icon_only {
                 ctx.observe_card_press(btn)
@@ -1436,6 +1566,301 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             }
         }
     }
+}
+
+#[inline(never)]
+fn render_split_node(
+    s: &AppState,
+    ctx: &RenderCtx,
+    path: &str,
+    split: &PluginSplit,
+    depth: usize,
+) -> El {
+    let split_id = match &ctx.target {
+        PluginTarget::Page { plugin_id, page_id } => {
+            format!("{plugin_id}:{page_id}:{}", split.key)
+        }
+        PluginTarget::Widget(item_id) => format!("widget-{item_id}:{}", split.key),
+    };
+    let id = if split.key.is_empty() {
+        path.to_string()
+    } else {
+        split_id
+    };
+    let value = s
+        .plugin_splits
+        .get(&id)
+        .copied()
+        .unwrap_or(split.value)
+        .clamp(split.min, split.max);
+    let active = s.plugin_split_dragging.as_deref() == Some(id.as_str());
+    let accent = plugin_accent();
+    let vertical = split.orientation == PluginSplitOrientation::Vertical;
+    let key_of = |suffix: &str| ctx.target.node_key(&format!("{path}-{suffix}"));
+    let first = render_node(s, ctx, &split.children[0], &format!("{path}-0"), depth);
+    let second = render_node(s, ctx, &split.children[1], &format!("{path}-1"), depth);
+
+    let mut handle = if vertical {
+        el().key(key_of("handle"))
+            .role("button")
+            .label("拖动调整左右区域宽度")
+            .cursor(Cursor::ResizeEw)
+            .w(7.0)
+            .h_full()
+            .center()
+    } else {
+        el().key(key_of("handle"))
+            .role("button")
+            .label("拖动调整上下区域高度")
+            .cursor(Cursor::ResizeNs)
+            .w_full()
+            .h(7.0)
+            .center()
+    };
+    handle = handle
+        .fill(if active {
+            accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(overlay(0.05))
+        .on_press(|_: &mut AppState, _: &mut Tx| {});
+    let line = if vertical {
+        el().w(1.0)
+            .h_full()
+            .fill(if active { accent.alpha(0.75) } else { overlay(0.08) })
+    } else {
+        el().h(1.0)
+            .w_full()
+            .fill(if active { accent.alpha(0.75) } else { overlay(0.08) })
+    };
+    let drag_id = id.clone();
+    let target = ctx.target.clone();
+    let action = split.action.clone();
+    let base_args = split.args.clone();
+    let start_value = value;
+    let min = split.min;
+    let max = split.max;
+    handle = handle.child(line).on_drag(move |s: &mut AppState, d: &mut Drag, _tx: &mut Tx| {
+        match d.phase {
+            Phase::Down => {
+                d.data = start_value;
+                s.plugin_split_dragging = Some(drag_id.clone());
+                s.plugin_splits.insert(drag_id.clone(), start_value);
+            }
+            Phase::Move => {
+                let raw = if vertical {
+                    d.data + d.dx
+                } else {
+                    d.data - d.dy
+                };
+                let next = raw.clamp(min, max);
+                s.plugin_splits.insert(drag_id.clone(), next);
+            }
+            Phase::Up => {
+                let final_value = s
+                    .plugin_splits
+                    .get(&drag_id)
+                    .copied()
+                    .unwrap_or(d.data)
+                    .clamp(min, max);
+                s.plugin_split_dragging = None;
+                if d.cancelled() {
+                    s.plugin_splits.insert(drag_id.clone(), d.data);
+                } else if (final_value - d.data).abs() >= 0.5
+                    && let Some(action) = action.clone()
+                {
+                    let mut merged = base_args
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    merged.insert(
+                        "value".into(),
+                        serde_json::json!(final_value.round()),
+                    );
+                    dispatch_action(s, &target, action, Value::Object(merged));
+                }
+            }
+        }
+    });
+
+    if vertical {
+        let first_wrap = col()
+            .key(key_of("first"))
+            .w(value)
+            .min_w(0.0)
+            .shrink_by(0.0)
+            .h_full()
+            .items_stretch()
+            .child(first);
+        let second_wrap = col()
+            .key(key_of("second"))
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .items_stretch()
+            .child(second);
+        row().key(key_of("split"))
+            .gap(0.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .items_stretch()
+            .child(first_wrap)
+            .child(handle)
+            .child(second_wrap)
+    } else {
+        let first_wrap = col()
+            .key(key_of("first"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .items_stretch()
+            .child(first);
+        let second_wrap = col()
+            .key(key_of("second"))
+            .w_full()
+            .h(value)
+            .min_h(0.0)
+            .shrink_by(0.0)
+            .items_stretch()
+            .child(second);
+        col().key(key_of("split"))
+            .gap(0.0)
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .items_stretch()
+            .child(first_wrap)
+            .child(handle)
+            .child(second_wrap)
+    }
+}
+
+#[inline(never)]
+fn render_segment_select_trigger(
+    key: &str,
+    placeholder: &str,
+    caption: Option<&str>,
+    selected: Option<&PluginSelectOption>,
+    is_open: bool,
+    divider: bool,
+) -> El {
+    let value_label = selected
+        .map(|opt| opt.label.as_str())
+        .unwrap_or(placeholder);
+    let mut trigger = el()
+        .key(format!("{key}-trigger"))
+        .role("combobox")
+        .label(format!("{placeholder}：{value_label}"))
+        .w_full()
+        .h(SEGMENT_HEIGHT)
+        .px(16.0)
+        .gap(10.0)
+        .items_center()
+        .radius(0.0)
+        .fill(if is_open {
+            overlay(0.08)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(overlay(0.06));
+    if divider {
+        trigger = trigger.border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.09));
+    }
+    if let Some(ic) = selected.and_then(|opt| opt.icon.as_deref()) {
+        trigger = trigger.child(icon(plugin_icon(ic), 18.0).color(text2()));
+    }
+    let mut body = col().gap(1.0).grow(1.0).min_w(0.0);
+    if let Some(caption) = caption {
+        body = body.child(
+            text(caption.to_string())
+                .font(T_SEGMENT_CAPTION)
+                .color(muted())
+                .truncate(),
+        );
+    }
+    body = body.child(
+        text(value_label.to_string())
+            .font(T_SEGMENT_VALUE)
+            .color(if selected.is_some() {
+                foreground()
+            } else {
+                muted()
+            })
+            .truncate(),
+    );
+    trigger
+        .child(body)
+        .child(icon(&icons::CHEVRON_DOWN, 14.0).color(muted()))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_segment_button(
+    ctx: &RenderCtx,
+    key: &str,
+    label: &str,
+    caption: Option<&str>,
+    icon_name: Option<&str>,
+    disabled: bool,
+    action: &str,
+    args: &Value,
+    grow: bool,
+    grow_weight: Option<f32>,
+    divider: bool,
+) -> El {
+    let mut btn = el()
+        .key(format!("{key}-btn"))
+        .role("button")
+        .label(label.to_string())
+        .h(SEGMENT_HEIGHT)
+        .px(16.0)
+        .gap(10.0)
+        .items_center()
+        .radius(0.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(overlay(0.06));
+    if divider {
+        btn = btn.border_sides([1.0, 0.0, 0.0, 0.0], overlay(0.09));
+    }
+    if grow {
+        btn = btn.grow(grow_weight.unwrap_or(1.0)).min_w(0.0);
+    }
+    if !disabled && !ctx.pending {
+        let target = ctx.target.clone();
+        let action = action.to_string();
+        let args: Value = args.clone();
+        btn = btn
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .press_scale(0.995)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                dispatch_action(s, &target, action.clone(), args.clone())
+            });
+    } else {
+        btn = btn.opacity(0.5);
+    }
+    if let Some(ic) = icon_name {
+        btn = btn.child(icon(plugin_icon(ic), 18.0).color(text2()));
+    }
+    let mut body = col().gap(1.0).grow(1.0).min_w(0.0);
+    body = body.child(
+        text(label.to_string())
+            .font(T_SEGMENT_VALUE)
+            .color(foreground())
+            .truncate(),
+    );
+    if let Some(caption) = caption {
+        body = body.child(
+            text(caption.to_string())
+                .font(T_SEGMENT_CAPTION)
+                .color(muted())
+                .truncate(),
+        );
+    }
+    ctx.observe_card_press(btn.child(body))
 }
 
 fn plugin_error_card(
@@ -1575,9 +2000,31 @@ pub(crate) fn render_tree_at(
     ui: &PluginUiNode,
     root_path: &str,
 ) -> El {
+    render_tree_in_ctx(s, target, pending, ui, root_path, false)
+}
+
+/// 渲染插件页返回的顶栏工具栏：沿用软件库原生顶栏动作的按钮尺寸、圆角与表面样式。
+pub(crate) fn render_topbar_tree(
+    s: &AppState,
+    target: &PluginTarget,
+    pending: bool,
+    ui: &PluginUiNode,
+) -> El {
+    render_tree_in_ctx(s, target, pending, ui, "topbar", true)
+}
+
+fn render_tree_in_ctx(
+    s: &AppState,
+    target: &PluginTarget,
+    pending: bool,
+    ui: &PluginUiNode,
+    root_path: &str,
+    topbar: bool,
+) -> El {
     let ctx = RenderCtx {
         target: target.clone(),
         pending,
+        topbar,
     };
     render_node(s, &ctx, ui, root_path, 0)
 }
@@ -3824,6 +4271,161 @@ mod tests {
     }
 
     #[test]
+    fn plugin_input_blank_area_drag_does_not_start_card_drag() {
+        let mut root = empty_layout(
+            vec![PluginUiNode::Input {
+                key: "text".into(),
+                value: "hello".into(),
+                placeholder: String::new(),
+                label: "笔记内容".into(),
+                multiline: true,
+                submit_action: None,
+                submit_args: json!({}),
+                change_action: None,
+                change_args: json!({}),
+                change_delay_ms: 600,
+                grow: true,
+                markdown: true,
+            }],
+            None,
+        );
+        root.grow = true;
+        let s = fake_widget_state(PluginUiNode::Col(root));
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root-0-input-shell-text"))
+            .expect("input shell exists")
+            .rect;
+        let x = rect[0] + rect[2] * 0.5;
+        let y = rect[1] + rect[3] - 8.0;
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_move(x + 40.0, y);
+        rt.frame(0.016);
+        rt.pointer_move(x + 80.0, y + 30.0);
+        rt.frame(0.016);
+        assert!(
+            rt.state.console.drag.is_none(),
+            "dragging the blank area inside a multiline input must not start console item drag"
+        );
+        rt.pointer_up(x + 80.0, y + 30.0);
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn markdown_input_recognizes_blocks_while_typing() {
+        fn markdown_ui(value: &str) -> PluginUiNode {
+            PluginUiNode::Col(empty_layout(
+                vec![PluginUiNode::Input {
+                    key: "text".into(),
+                    value: value.into(),
+                    placeholder: String::new(),
+                    label: "笔记内容".into(),
+                    multiline: true,
+                    submit_action: None,
+                    submit_args: json!({}),
+                    change_action: None,
+                    change_args: json!({}),
+                    change_delay_ms: 600,
+                    grow: true,
+                    markdown: true,
+                }],
+                None,
+            ))
+        }
+        let s = fake_widget_state(markdown_ui(""));
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.state
+            .plugins
+            .input_edit_mut(77, "text")
+            .replace_text("");
+        let (x, y) = input_center(&mut rt);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+
+        rt.key(KeyEvent {
+            key: Key::Text("## asd".into()),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.016);
+        let edit = rt.state.plugins.input(77, "text").expect("markdown input");
+        assert_eq!(edit.text, "## asd");
+        assert_eq!(edit.blocks(), &[rune::Block::Heading(2)]);
+        assert_eq!(edit.display().0, "asd");
+
+        let enter = || KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::NONE,
+        };
+        rt.key(enter());
+        rt.frame(0.016);
+        rt.key(KeyEvent {
+            key: Key::Text("- 123".into()),
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(0.016);
+        let edit = rt.state.plugins.input(77, "text").expect("markdown input");
+        assert_eq!(edit.text, "## asd\n- 123");
+        assert_eq!(
+            edit.blocks(),
+            &[rune::Block::Heading(2), rune::Block::Bullet(0)]
+        );
+        assert_eq!(edit.display().0, "asd\n123");
+
+        // 回车沿用列表格式，并继续生成隐藏的原文标记。
+        rt.key(enter());
+        rt.frame(0.016);
+        let edit = rt.state.plugins.input(77, "text").expect("markdown input");
+        assert_eq!(edit.text, "## asd\n- 123\n- ");
+        assert_eq!(
+            edit.blocks(),
+            &[
+                rune::Block::Heading(2),
+                rune::Block::Bullet(0),
+                rune::Block::Bullet(0),
+            ]
+        );
+        assert_eq!(edit.display().0, "asd\n123\n");
+        rt.key(KeyEvent {
+            key: Key::Text("456".into()),
+            mods: rune::Mods::NONE,
+        });
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.plugins.input(77, "text").unwrap().display().0,
+            "asd\n123\n456"
+        );
+
+        // 空列表项再按回车退出列表，回到普通段落。
+        rt.key(enter());
+        rt.frame(0.016);
+        rt.key(enter());
+        rt.frame(0.016);
+        let edit = rt.state.plugins.input(77, "text").expect("markdown input");
+        assert_eq!(edit.text, "## asd\n- 123\n- 456\n");
+        assert_eq!(
+            edit.blocks(),
+            &[
+                rune::Block::Heading(2),
+                rune::Block::Bullet(0),
+                rune::Block::Bullet(0),
+                rune::Block::Paragraph,
+            ]
+        );
+        assert_eq!(edit.display().0, "asd\n123\n456\n");
+    }
+
+    #[test]
     fn alt_arrow_shortcuts_edit_plugin_input_text() {
         let s = fake_widget_state(input_ui_value("a\nb\nc"));
         let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
@@ -4294,5 +4896,179 @@ mod tests {
             let end = span.end as usize;
             &html[start..end] == "class" && span.color.is_some()
         }));
+    }
+
+    thread_local! {
+        static PAGE_STYLE_TEST_TREE:
+            std::cell::RefCell<Option<(bool, PluginTarget, PluginUiNode)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn page_style_test_view(s: &AppState, _cx: &mut rune::Cx<AppState>) -> El {
+        PAGE_STYLE_TEST_TREE.with(|slot| match slot.borrow().as_ref() {
+            Some((true, target, ui)) => render_topbar_tree(s, target, false, ui),
+            Some((false, target, ui)) => render_tree(s, target, false, ui),
+            None => el(),
+        })
+    }
+
+    #[test]
+    fn plugin_page_panel_header_and_topbar_styles_stay_unified() {
+        let button = PluginUiNode::Button {
+            key: "pull".into(),
+            label: "拉取".into(),
+            icon: Some("arrow-left".into()),
+            tone: PluginTone::Default,
+            disabled: false,
+            action: "pull".into(),
+            args: json!({}),
+            grow: false,
+            primary: false,
+            align_start: false,
+            icon_only: false,
+            caption: None,
+            grow_weight: None,
+            variant: PluginControlVariant::Default,
+            divider: false,
+        };
+        let ui = PluginUiNode::Col(PluginLayout {
+            gap: 0.0,
+            align: PluginAlign::Stretch,
+            justify: PluginAlign::Start,
+            wrap: false,
+            grow: false,
+            width: None,
+            height: None,
+            pad_x: None,
+            pad_y: None,
+            radius: None,
+            scroll: false,
+            surface: PluginSurface::Panel,
+            drag: None,
+            click: None,
+            children: vec![
+                PluginUiNode::Row(PluginLayout {
+                    gap: 6.0,
+                    align: PluginAlign::Center,
+                    justify: PluginAlign::Start,
+                    wrap: false,
+                    grow: false,
+                    width: None,
+                    height: Some(54.0),
+                    pad_x: Some(14.0),
+                    pad_y: Some(10.0),
+                    radius: None,
+                    scroll: false,
+                    surface: PluginSurface::Header,
+                    drag: None,
+                    click: None,
+                    children: vec![button.clone()],
+                }),
+                PluginUiNode::Row(PluginLayout {
+                    gap: 6.0,
+                    align: PluginAlign::Center,
+                    justify: PluginAlign::Start,
+                    wrap: false,
+                    grow: false,
+                    width: None,
+                    height: Some(48.0),
+                    pad_x: Some(14.0),
+                    pad_y: Some(10.0),
+                    radius: None,
+                    scroll: false,
+                    surface: PluginSurface::None,
+                    drag: None,
+                    click: None,
+                    children: vec![button.clone()],
+                }),
+            ],
+        });
+        let target = PluginTarget::Page {
+            plugin_id: "demo.git".into(),
+            page_id: "git".into(),
+        };
+        PAGE_STYLE_TEST_TREE.with(|slot| {
+            *slot.borrow_mut() = Some((false, target.clone(), ui));
+        });
+        let mut body_rt = Runtime::new(
+            AppState::default(),
+            page_style_test_view,
+            (900.0, 600.0),
+            Env::new(true, 1.0),
+        );
+        body_rt.frame(0.0);
+        let elements = body_rt.elements();
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let panel = find("plugin-page-node-demo.git-git-root");
+        let header = find("plugin-page-node-demo.git-git-root-0");
+        let body_btn = find("plugin-page-node-demo.git-git-root-1-0-btn");
+        assert_eq!(panel.radius, 14.0, "plugin Panel adopts library card radius");
+        assert!(panel.clips, "plugin Panel clips children to rounded corners");
+        assert_eq!(
+            panel.fill.a, 1.0,
+            "plugin Panel uses an opaque matte surface so wallpaper never shows through code"
+        );
+        assert!(
+            header.fill.a > 0.01 && header.fill.a < 0.15,
+            "Header is a light overlay and must not stack panel opacity: {}",
+            header.fill.a
+        );
+        assert!(panel.fill.a > header.fill.a * 4.0);
+        assert_eq!(body_btn.rect[3], 30.0, "body buttons keep compact height");
+        assert_eq!(body_btn.radius, 8.0, "body buttons keep compact radius");
+
+        let topbar_ui = PluginUiNode::Row(PluginLayout {
+            gap: 8.0,
+            align: PluginAlign::Center,
+            justify: PluginAlign::Start,
+            wrap: false,
+            grow: false,
+            width: None,
+            height: None,
+            pad_x: None,
+            pad_y: None,
+            radius: None,
+            scroll: false,
+            surface: PluginSurface::None,
+            drag: None,
+            click: None,
+            children: vec![button],
+        });
+        PAGE_STYLE_TEST_TREE.with(|slot| {
+            *slot.borrow_mut() = Some((true, target, topbar_ui));
+        });
+        let mut topbar_rt = Runtime::new(
+            AppState::default(),
+            page_style_test_view,
+            (900.0, 100.0),
+            Env::new(true, 1.0),
+        );
+        topbar_rt.frame(0.0);
+        let topbar_btn = topbar_rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref()
+                    == Some("plugin-page-node-demo.git-git-topbar-0-btn")
+            })
+            .expect("topbar button exists");
+        assert_eq!(
+            topbar_btn.rect[3], 34.0,
+            "page topbar actions match native 34pt topbar buttons"
+        );
+        assert_eq!(
+            topbar_btn.radius, 9.0,
+            "page topbar actions match native 9pt topbar radius"
+        );
+        assert!(
+            topbar_btn.fill.a > 0.03 && topbar_btn.fill.a < 0.09,
+            "topbar secondary action uses neutral translucent pill: {}",
+            topbar_btn.fill.a
+        );
     }
 }

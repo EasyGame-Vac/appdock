@@ -60,6 +60,7 @@ pub const ALLOWED_ICONS: &[&str] = &[
     "clock",
     "system",
     "code",
+    "branch",
     "design",
     "media",
     "gamepad",
@@ -273,13 +274,9 @@ pub struct PluginCatalogEntry {
     pub error: Option<String>,
 }
 
-/// 默认插件目录：`%APPDATA%\AppDock\plugins`（与其他 AppDock 配置同目录）。
+/// 默认插件目录：`<数据目录>\plugins`（发布版 `%APPDATA%\AppDock`，开发版 `%APPDATA%\AppDockDev`）。
 pub fn default_plugins_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("AppDock").join("plugins")
+    crate::profile::roaming_data_dir().join("plugins")
 }
 
 pub const PREINSTALL_PLUGINS_FILE: &str = "preinstall-plugins.json";
@@ -363,14 +360,12 @@ pub fn preinstall_plugins() -> Result<Vec<PreinstallPlugin>, String> {
 pub const NOTES_PLUGIN_ID: &str = "notes.notes";
 pub const NOTES_WIDGET_ID: &str = "notes";
 
-/// 插件数据目录：`%APPDATA%\AppDock\plugin-data\<plugin-id>`。
+/// 插件数据目录：`<数据目录>\plugin-data\<plugin-id>`（发布版 / 开发版目录分离）。
 /// 与插件安装目录分离，插件更新/卸载后数据保留；宿主通过 `APPDOCK_PLUGIN_DATA_DIR` 传给插件进程。
 pub fn default_plugin_data_dir(plugin_id: &str) -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("AppDock").join("plugin-data").join(plugin_id)
+    crate::profile::roaming_data_dir()
+        .join("plugin-data")
+        .join(plugin_id)
 }
 
 /// 规范化本地插件来源目录路径。
@@ -1943,6 +1938,11 @@ pub enum PluginSurface {
     Muted,
     /// 标题栏表面（深色或高对比，配套 header / header-muted 文字色）。
     Header,
+    /// 整页侧栏表面：插件页根 `row` 的第一个子节点标记为此表面时，由宿主按标准
+    /// 「通高侧栏 + 主内容区」页面壳渲染（侧栏贴边、主内容区使用统一留白）。
+    Sidebar,
+    /// 段式顶栏面板：与 Panel 同材质与圆角，但不裁剪子节点，允许内部下拉浮层延伸到面板外。
+    Bar,
 }
 
 impl PluginSurface {
@@ -1953,6 +1953,8 @@ impl PluginSurface {
             Some("panel") => Ok(PluginSurface::Panel),
             Some("muted") => Ok(PluginSurface::Muted),
             Some("header") => Ok(PluginSurface::Header),
+            Some("sidebar") => Ok(PluginSurface::Sidebar),
+            Some("bar") => Ok(PluginSurface::Bar),
             Some(other) => Err(format!("未知 surface：{other}")),
         }
     }
@@ -2042,6 +2044,8 @@ pub enum PluginUiNode {
     Row(PluginLayout),
     Spacer,
     Divider,
+    /// 纵向分隔线（1px 宽，撑满所在行高度），用于贴合布局的左右分栏之间。
+    VDivider,
     Text {
         text: String,
         tone: PluginTone,
@@ -2089,12 +2093,20 @@ pub enum PluginUiNode {
     Button {
         key: String,
         label: String,
+        /// 段式控件副标题（`variant: "segment"` 时显示在标签下方）。
+        caption: Option<String>,
         icon: Option<String>,
         tone: PluginTone,
         disabled: bool,
         action: String,
         args: Value,
         grow: bool,
+        /// `grow: true` 时的弹性权重，缺省为 1。
+        grow_weight: Option<f32>,
+        /// 控件外观：`default` 为常规控件，`segment` 为顶栏段式控件。
+        variant: PluginControlVariant,
+        /// 段式控件是否在左侧绘制与相邻段之间的分隔线。
+        divider: bool,
         primary: bool,
         align_start: bool,
         /// 只显示图标（`label` 仍用作可访问名称），用于 28×28 图标按钮。
@@ -2112,6 +2124,29 @@ pub enum PluginUiNode {
     Dialog(PluginDialog),
     /// 宿主下拉选择框：收起为单行选择器，展开时在下方浮层列出选项；选择后派发 action。
     Select(PluginSelect),
+    /// 可拖拽分隔布局：两个子节点之间带分隔手柄，拖拽调整尺寸（`vertical` 分隔线左右拖，
+    /// `horizontal` 分隔线上下拖）；首次渲染使用 `value`，拖拽结束后派发持久化 action。
+    Split(PluginSplit),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginSplitOrientation {
+    /// 竖直分隔线（左右两栏），拖拽调整第一个子节点宽度。
+    Vertical,
+    /// 水平分隔线（上下两区），拖拽调整第二个子节点高度。
+    Horizontal,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginSplit {
+    pub key: String,
+    pub orientation: PluginSplitOrientation,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub action: Option<String>,
+    pub args: Value,
+    pub children: Vec<PluginUiNode>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2126,15 +2161,74 @@ pub struct PluginSelectOption {
     pub args: Option<Value>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginControlVariant {
+    Default,
+    Segment,
+}
+
+impl PluginControlVariant {
+    fn parse(value: Option<&Value>, context: &str) -> Result<Self, String> {
+        match value {
+            None | Some(Value::Null) => Ok(Self::Default),
+            Some(Value::String(s)) if s == "default" => Ok(Self::Default),
+            Some(Value::String(s)) if s == "segment" => Ok(Self::Segment),
+            Some(Value::String(other)) => Err(format!(
+                "{context} 未知 variant：{other}（支持 default / segment）"
+            )),
+            Some(_) => Err(format!("{context} variant 必须是字符串")),
+        }
+    }
+}
+
+fn parse_control_caption(node: &Value, context: &str) -> Result<Option<String>, String> {
+    let Some(raw) = node.get("caption") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let caption = raw
+        .as_str()
+        .ok_or_else(|| format!("{context} caption 必须是字符串"))?
+        .trim();
+    if caption.is_empty() {
+        return Ok(None);
+    }
+    if caption.chars().count() > 32 {
+        return Err(format!("{context} caption 过长（最多 32 字符）"));
+    }
+    Ok(Some(caption.to_string()))
+}
+
+fn parse_grow_weight(node: &Value, context: &str) -> Result<Option<f32>, String> {
+    let Some(raw) = node.get("growWeight") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let weight = raw
+        .as_f64()
+        .filter(|value| value.is_finite() && *value > 0.0 && *value <= 10.0)
+        .ok_or_else(|| format!("{context} growWeight 必须是 0~10 之间的正数"))?;
+    Ok(Some(weight as f32))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginSelect {
     pub key: String,
     pub value: String,
     pub placeholder: String,
+    /// 段式选择器的顶部说明文字（`variant: "segment"` 时显示在值上方）。
+    pub caption: Option<String>,
     pub action: String,
     pub args: Value,
     pub options: Vec<PluginSelectOption>,
     pub grow: bool,
+    pub grow_weight: Option<f32>,
+    pub variant: PluginControlVariant,
+    pub divider: bool,
     pub disabled: bool,
 }
 
@@ -2188,11 +2282,33 @@ pub struct PluginMessage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum PluginMenuItem {
+    Separator,
+    Action {
+        label: String,
+        action: String,
+        args: Value,
+        disabled: bool,
+        checked: bool,
+    },
+}
+
+/// 插件页顶栏菜单：宿主渲染到应用顶栏，只在当前插件页激活时显示。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginMenu {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<PluginMenuItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PluginRenderResponse {
     pub ui: PluginUiNode,
     pub messages: Vec<PluginMessage>,
     /// 顶级插件页面的顶部工具栏（必须是单行 `row` 节点），由宿主渲染在顶栏动态入口区；小组件忽略。
     pub topbar: Option<PluginUiNode>,
+    /// 顶级插件页面的顶栏菜单（文件 / 编辑 / 视图 等），仅当前页面激活时显示。
+    pub menus: Vec<PluginMenu>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2215,6 +2331,8 @@ pub struct PluginActionResponse {
     pub task: Option<PluginTaskSpec>,
     /// 顶级插件页面顶栏工具栏；若同时返回 `ui` 而未带 topbar，则清空旧工具栏。
     pub topbar: Option<PluginUiNode>,
+    /// 顶级插件页面顶栏菜单；若同时返回 `ui` 而未带 menus，则清空旧菜单。
+    pub menus: Vec<PluginMenu>,
 }
 
 /// 插件流式任务进程向 stdout 发出的过程事件（NDJSON，每行一个对象）。
@@ -2559,6 +2677,79 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
         "row" => Ok(PluginUiNode::Row(parse_layout(node, true, depth, count)?)),
         "spacer" => Ok(PluginUiNode::Spacer),
         "divider" => Ok(PluginUiNode::Divider),
+        "vdivider" => Ok(PluginUiNode::VDivider),
+        "split" => {
+            let key = node
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .chars()
+                .take(64)
+                .collect::<String>();
+            let orientation = match node.get("orientation").and_then(Value::as_str) {
+                None | Some("vertical") => PluginSplitOrientation::Vertical,
+                Some("horizontal") => PluginSplitOrientation::Horizontal,
+                Some(other) => {
+                    return Err(format!("split 未知 orientation：{other}（支持 vertical / horizontal）"));
+                }
+            };
+            let read_f32 = |field: &str| -> Result<Option<f32>, String> {
+                match node.get(field) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(value) => value
+                        .as_f64()
+                        .filter(|number| number.is_finite())
+                        .map(|number| Some(number as f32))
+                        .ok_or_else(|| format!("split {field} 必须是数字")),
+                }
+            };
+            let value = read_f32("value")?.unwrap_or(320.0);
+            let min = read_f32("min")?.unwrap_or(160.0);
+            let max = read_f32("max")?.unwrap_or(720.0);
+            if min < 0.0 || max <= min {
+                return Err(format!("split min/max 范围不合法：min={min}, max={max}"));
+            }
+            let action = match node.get("action") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        None
+                    } else if text.chars().count() > 128 {
+                        return Err("split action 过长".into());
+                    } else {
+                        Some(text.to_string())
+                    }
+                }
+                Some(_) => return Err("split action 必须是字符串".into()),
+            };
+            let args = node.get("args").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() && !args.is_null() {
+                return Err("split args 必须是对象".into());
+            }
+            let raw_children = node
+                .get("children")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "split 缺少 children 数组".to_string())?;
+            if raw_children.len() != 2 {
+                return Err("split 必须正好包含 2 个子节点".into());
+            }
+            let mut children = Vec::with_capacity(2);
+            for child in raw_children {
+                children.push(parse_ui_node(child, depth + 1, count)?);
+            }
+            return Ok(PluginUiNode::Split(PluginSplit {
+                key,
+                orientation,
+                value: value.clamp(min, max),
+                min,
+                max,
+                action,
+                args,
+                children,
+            }));
+        }
         "text" => {
             let text = required_text(node, "text", "text 节点")?;
             let tone = PluginTone::parse(node.get("tone").and_then(Value::as_str))?;
@@ -2745,6 +2936,7 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 .chars()
                 .take(64)
                 .collect::<String>();
+            let caption = parse_control_caption(node, "button")?;
             let icon = parse_icon_name(node, "icon", false)?;
             let tone = PluginTone::parse(node.get("tone").and_then(Value::as_str))?;
             let disabled = node.get("disabled").and_then(Value::as_bool).unwrap_or(false);
@@ -2753,6 +2945,9 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 return Err("button args 必须是对象".into());
             }
             let grow = node.get("grow").and_then(Value::as_bool).unwrap_or(false);
+            let grow_weight = parse_grow_weight(node, "button")?;
+            let variant = PluginControlVariant::parse(node.get("variant"), "button")?;
+            let divider = node.get("divider").and_then(Value::as_bool).unwrap_or(false);
             let primary = node.get("primary").and_then(Value::as_bool).unwrap_or(false);
             let align_start = match node.get("align").and_then(Value::as_str) {
                 None | Some("center") => false,
@@ -2766,12 +2961,16 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
             Ok(PluginUiNode::Button {
                 key,
                 label,
+                caption,
                 icon,
                 tone,
                 disabled,
                 action,
                 args,
                 grow,
+                grow_weight,
+                variant,
+                divider,
                 primary,
                 align_start,
                 icon_only,
@@ -2945,10 +3144,14 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 key,
                 value,
                 placeholder,
+                caption: parse_control_caption(node, "select")?,
                 action,
                 args,
                 options,
                 grow: node.get("grow").and_then(Value::as_bool).unwrap_or(true),
+                grow_weight: parse_grow_weight(node, "select")?,
+                variant: PluginControlVariant::parse(node.get("variant"), "select")?,
+                divider: node.get("divider").and_then(Value::as_bool).unwrap_or(false),
                 disabled: node.get("disabled").and_then(Value::as_bool).unwrap_or(false),
             }))
         }
@@ -3117,6 +3320,113 @@ fn parse_topbar_node(
     }
 }
 
+fn parse_menus(
+    value: &Value,
+    context: &str,
+    count: &mut usize,
+) -> Result<Vec<PluginMenu>, String> {
+    let Some(raw) = value.get("menus") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let list = raw
+        .as_array()
+        .ok_or_else(|| format!("{context} 响应 menus 必须是数组"))?;
+    if list.len() > 8 {
+        return Err(format!("{context} 响应 menus 最多 8 个菜单"));
+    }
+    let mut menus = Vec::with_capacity(list.len());
+    for (mi, menu) in list.iter().enumerate() {
+        let title = menu
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("{context} 响应 menus[{mi}] 缺少非空 title"))?;
+        if title.chars().count() > 24 {
+            return Err(format!("{context} 响应 menus[{mi}].title 过长（最多 24 字符）"));
+        }
+        let id = menu
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| title.to_string());
+        if !valid_id(&id) {
+            return Err(format!("{context} 响应 menus[{mi}].key 不合法：{id}"));
+        }
+        let entries = menu
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{context} 响应 menus[{mi}]（{title}）缺少 items 数组"))?;
+        if entries.len() > 32 {
+            return Err(format!("{context} 响应 menus[{mi}]（{title}）条目过多（最多 32 项）"));
+        }
+        let mut items = Vec::with_capacity(entries.len());
+        for (ii, item) in entries.iter().enumerate() {
+            let separator = item.get("separator").and_then(Value::as_bool) == Some(true)
+                || item.get("type").and_then(Value::as_str) == Some("separator");
+            if separator {
+                if !items.is_empty() && !matches!(items.last(), Some(PluginMenuItem::Separator)) {
+                    items.push(PluginMenuItem::Separator);
+                }
+                continue;
+            }
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{context} 响应 menu {id} 的 items[{ii}] 缺少非空 label")
+                })?;
+            if label.chars().count() > 48 {
+                return Err(format!("{context} 响应 menu {id} 的菜单项文字过长（最多 48 字符）"));
+            }
+            let action = item
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{context} 响应 menu {id} 的菜单项「{label}」缺少 action")
+                })?;
+            if action.chars().count() > 128 {
+                return Err(format!("{context} 响应 menu {id} 的 action 过长"));
+            }
+            let args = item.get("args").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() && !args.is_null() {
+                return Err(format!("{context} 响应 menu {id} 的 args 必须是对象"));
+            }
+            let disabled = item.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+            let checked = item.get("checked").and_then(Value::as_bool).unwrap_or(false);
+            *count += 1;
+            if *count > PLUGIN_UI_MAX_NODES {
+                return Err(format!("插件 UI 节点超过 {PLUGIN_UI_MAX_NODES} 个限制"));
+            }
+            items.push(PluginMenuItem::Action {
+                label: label.to_string(),
+                action: action.to_string(),
+                args,
+                disabled,
+                checked,
+            });
+        }
+        while matches!(items.last(), Some(PluginMenuItem::Separator)) {
+            items.pop();
+        }
+        menus.push(PluginMenu {
+            id,
+            title: title.to_string(),
+            items,
+        });
+    }
+    Ok(menus)
+}
+
 pub fn parse_render_response(value: &Value) -> Result<PluginRenderResponse, String> {
     check_ok(value, "render")?;
     let ui = value
@@ -3126,10 +3436,12 @@ pub fn parse_render_response(value: &Value) -> Result<PluginRenderResponse, Stri
     let ui = parse_ui_node(ui, 0, &mut count)?;
     let messages = parse_messages(value, "render")?;
     let topbar = parse_topbar_node(value, "render", &mut count)?;
+    let menus = parse_menus(value, "render", &mut count)?;
     Ok(PluginRenderResponse {
         ui,
         messages,
         topbar,
+        menus,
     })
 }
 
@@ -3172,6 +3484,7 @@ pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, Stri
     let messages = parse_messages(value, "action")?;
     let task = parse_task_spec(value, "action")?;
     let topbar = parse_topbar_node(value, "action", &mut count)?;
+    let menus = parse_menus(value, "action", &mut count)?;
     Ok(PluginActionResponse {
         toast,
         ui,
@@ -3179,6 +3492,7 @@ pub fn parse_action_response(value: &Value) -> Result<PluginActionResponse, Stri
         messages,
         task,
         topbar,
+        menus,
     })
 }
 
@@ -3354,6 +3668,92 @@ mod tests {
     }
 
     #[test]
+    fn parses_plugin_menus_and_separators() {
+        let render = json!({
+            "ok": true,
+            "ui": {"type": "text", "text": "page"},
+            "menus": [{
+                "key": "view",
+                "title": "View",
+                "items": [
+                    {"label": "变更", "action": "setTab", "args": {"tab": "changes"}, "checked": true},
+                    {"separator": true},
+                    {"label": "历史", "action": "setTab", "args": {"tab": "history"}},
+                    {"label": "刷新", "action": "refresh", "disabled": true},
+                    {"separator": true}
+                ]
+            }]
+        });
+        let response = parse_render_response(&render).unwrap();
+        assert_eq!(response.menus.len(), 1);
+        let menu = &response.menus[0];
+        assert_eq!(menu.id, "view");
+        assert_eq!(menu.title, "View");
+        assert_eq!(menu.items.len(), 4);
+        assert!(matches!(menu.items[1], PluginMenuItem::Separator));
+        match &menu.items[0] {
+            PluginMenuItem::Action {
+                label,
+                action,
+                args,
+                disabled,
+                checked,
+            } => {
+                assert_eq!(label, "变更");
+                assert_eq!(action, "setTab");
+                assert_eq!(args["tab"], "changes");
+                assert!(!disabled);
+                assert!(checked);
+            }
+            other => panic!("expected action, got {other:?}"),
+        }
+        match &menu.items[3] {
+            PluginMenuItem::Action { disabled, checked, .. } => {
+                assert!(disabled);
+                assert!(!checked);
+            }
+            other => panic!("expected action, got {other:?}"),
+        }
+
+        let missing = json!({"ok": true, "ui": {"type": "text", "text": "page"}});
+        assert!(parse_render_response(&missing).unwrap().menus.is_empty());
+
+        let action = json!({
+            "ok": true,
+            "menus": [{"title": "File", "items": [{"label": "刷新", "action": "refresh"}]}]
+        });
+        let resp = parse_action_response(&action).unwrap();
+        assert_eq!(resp.menus.len(), 1);
+        assert_eq!(resp.menus[0].id, "File");
+
+        for (bad, needle) in [
+            (
+                json!({"ok": true, "ui": {"type": "text", "text": "p"}, "menus": {}}),
+                "menus",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "text", "text": "p"}, "menus": [{"items": []}]}),
+                "title",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "text", "text": "p"}, "menus": [{"title": "File"}]}),
+                "items",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "text", "text": "p"}, "menus": [{"title": "File", "items": [{"label": "刷新"}]}]}),
+                "action",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "text", "text": "p"}, "menus": [{"title": "File", "items": [{"label": "刷新", "action": "refresh", "args": []}]}]}),
+                "args",
+            ),
+        ] {
+            let err = parse_render_response(&bad).unwrap_err();
+            assert!(err.contains(needle), "expected {needle:?} in {err:?}");
+        }
+    }
+
+    #[test]
     fn parses_dialog_node_and_validates_fields() {
         let value = json!({
             "ok": true,
@@ -3440,6 +3840,56 @@ mod tests {
     }
 
     #[test]
+    fn parses_split_node_and_validates_children() {
+        let value = json!({
+            "ok": true,
+            "ui": {
+                "type": "split",
+                "key": "sidebar-split",
+                "orientation": "vertical",
+                "value": 336,
+                "min": 240,
+                "max": 720,
+                "action": "setSplit",
+                "args": {"name": "sidebarWidth"},
+                "children": [
+                    {"type": "text", "text": "left"},
+                    {"type": "text", "text": "right"}
+                ]
+            }
+        });
+        let response = parse_render_response(&value).unwrap();
+        let PluginUiNode::Split(split) = response.ui else {
+            panic!("expected split");
+        };
+        assert_eq!(split.key, "sidebar-split");
+        assert_eq!(split.orientation, PluginSplitOrientation::Vertical);
+        assert_eq!(split.value, 336.0);
+        assert_eq!(split.min, 240.0);
+        assert_eq!(split.max, 720.0);
+        assert_eq!(split.action.as_deref(), Some("setSplit"));
+        assert_eq!(split.args["name"], "sidebarWidth");
+        assert_eq!(split.children.len(), 2);
+        for (bad, needle) in [
+            (
+                json!({"ok": true, "ui": {"type": "split", "children": [{"type": "text", "text": "a"}]}}),
+                "2 个子节点",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "split", "orientation": "diagonal", "children": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}}),
+                "orientation",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "split", "min": 300, "max": 200, "children": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}}),
+                "min/max",
+            ),
+        ] {
+            let err = parse_render_response(&bad).unwrap_err();
+            assert!(err.contains(needle), "expected {needle:?} in {err:?}");
+        }
+    }
+
+    #[test]
     fn parses_select_node_and_validates_fields() {
         let value = json!({
             "ok": true,
@@ -3451,6 +3901,10 @@ mod tests {
                 "action": "selectRepo",
                 "args": {"from": "header"},
                 "grow": true,
+                "growWeight": 1.75,
+                "variant": "segment",
+                "caption": "Current repository",
+                "divider": true,
                 "options": [
                     {"value": "D:/repo", "label": "repo", "badge": "3", "tone": "accent", "args": {"path": "D:/repo"}},
                     {"value": "D:/other", "label": "other", "icon": "folder", "disabled": true}
@@ -3466,6 +3920,10 @@ mod tests {
         assert_eq!(select.placeholder, "选择仓库");
         assert_eq!(select.action, "selectRepo");
         assert!(select.grow);
+        assert_eq!(select.grow_weight, Some(1.75));
+        assert_eq!(select.variant, PluginControlVariant::Segment);
+        assert_eq!(select.caption.as_deref(), Some("Current repository"));
+        assert!(select.divider);
         assert!(!select.disabled);
         assert_eq!(select.options.len(), 2);
         assert_eq!(select.options[0].badge.as_deref(), Some("3"));
@@ -3484,6 +3942,10 @@ mod tests {
         };
         assert_eq!(select.placeholder, "请选择");
         assert!(select.grow);
+        assert_eq!(select.variant, PluginControlVariant::Default);
+        assert!(select.caption.is_none());
+        assert!(select.grow_weight.is_none());
+        assert!(!select.divider);
         assert!(select.options.is_empty());
 
         for (bad, needle) in [
@@ -3518,6 +3980,14 @@ mod tests {
             (
                 json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": " ", "options": []}}),
                 "action",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "variant": "huge", "options": []}}),
+                "variant",
+            ),
+            (
+                json!({"ok": true, "ui": {"type": "select", "key": "pick", "action": "a", "growWeight": 0, "options": []}}),
+                "growWeight",
             ),
         ] {
             let err = parse_render_response(&bad).unwrap_err();

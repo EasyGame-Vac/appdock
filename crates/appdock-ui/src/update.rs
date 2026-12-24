@@ -52,6 +52,19 @@ const fn decode_public_key(hex: &str) -> [u8; 32] {
 
 pub const UPDATE_PUBLIC_KEY: [u8; 32] = decode_public_key(UPDATE_PUBLIC_KEY_HEX);
 
+/// 当前通道是否允许启动发布版自更新。
+///
+/// 开发版使用独立的 App 身份与数据目录，禁止拉取/安装 stable 更新包，避免覆盖
+/// 开发构建或把发布版数据写入开发目录。
+pub fn self_update_supported() -> bool {
+    self_update_supported_for(appdock_core::profile::channel())
+}
+
+/// 纯函数版本：只有 stable 通道启用自更新。
+pub fn self_update_supported_for(channel: appdock_core::profile::Channel) -> bool {
+    !channel.is_dev()
+}
+
 /// 更新器状态（UI 展示用）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppUpdateStatus {
@@ -143,7 +156,13 @@ impl AppUpdateUi {
             }
             AppUpdateStatus::Installed { version } => format!("已更新到 v{version}"),
             AppUpdateStatus::Error(message) => format!("更新检查失败：{message}"),
-            AppUpdateStatus::Disabled => "当前构建未启用自动更新".into(),
+            AppUpdateStatus::Disabled => {
+                if appdock_core::profile::is_dev() {
+                    "开发版不启用自更新，请在发布版中检查更新".into()
+                } else {
+                    "当前构建未启用自动更新".into()
+                }
+            }
         }
     }
 }
@@ -162,11 +181,7 @@ pub fn product_spec() -> rune_update::win_install::ProductSpec {
 }
 
 pub fn local_data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("APPDATA"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("AppDock")
+    appdock_core::profile::local_data_dir()
 }
 
 fn store_path() -> PathBuf {
@@ -250,6 +265,9 @@ pub struct AppUpdater {
 
 impl AppUpdater {
     pub fn start(waker: Waker) -> Option<Self> {
+        if !self_update_supported() {
+            return None;
+        }
         let exe = std::env::current_exe().ok()?;
         let config = updater_config();
         let store: Arc<dyn UpdateStore> = Arc::new(FileUpdateStore::new(store_path()));
@@ -390,6 +408,13 @@ mod tests {
     fn embedded_public_key_is_32_bytes_hex() {
         assert_eq!(UPDATE_PUBLIC_KEY_HEX.len(), 64);
         assert_ne!(UPDATE_PUBLIC_KEY, [0u8; 32]);
+    }
+
+    #[test]
+    fn only_stable_channel_uses_self_update() {
+        use appdock_core::profile::Channel;
+        assert!(self_update_supported_for(Channel::Stable));
+        assert!(!self_update_supported_for(Channel::Dev));
     }
 
     #[test]

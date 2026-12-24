@@ -32,7 +32,7 @@ pub fn library(s: &AppState) -> El {
             .w_full()
             .radius(14.0)
             .clip_rounded(14.0)
-            .fill(panel_bg())
+            .fill(page_panel_bg())
             .border(1.0, card_border())
             .shadow(6.0, 20.0, card_shadow());
         for (index, app) in visible.iter().enumerate() {
@@ -213,7 +213,7 @@ fn empty_state(s: &AppState) -> El {
         .gap(10.0)
         .items_center()
         .radius(14.0)
-        .fill(panel_bg())
+        .fill(page_panel_bg())
         .border(1.0, card_border())
         .shadow(6.0, 20.0, card_shadow())
         .transition(rise_transition())

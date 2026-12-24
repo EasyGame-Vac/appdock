@@ -356,6 +356,8 @@ pub struct AssistantState {
     pub models: Vec<String>,
     pub models_loading: bool,
     pub model_menu_open: bool,
+    /// 小坞专属设置面板（桌面整理等相关开关）。
+    pub settings_open: bool,
     /// 历史会话（ACP session/list）。
     pub sessions: Vec<AssistantSessionInfo>,
     pub sessions_loading: bool,
@@ -534,6 +536,7 @@ impl Default for AssistantState {
             models: Vec::new(),
             models_loading: false,
             model_menu_open: false,
+            settings_open: false,
             sessions: Vec::new(),
             sessions_loading: false,
             history_open: false,
@@ -1640,7 +1643,7 @@ pub fn guess_suggestions(
     if dock_pinned == 0 && desktop_apps > 0 {
         push_suggestion(&mut out, 
             "Dock 还是空的".into(),
-            "请查看我当前的软件情况与控制台布局，建议把哪些软件固定到 Dock（最多 4 个）。".into(),
+            "请查看我当前的软件情况与控制台布局，建议把哪些软件移到 Dock。".into(),
         );
     }
     if folders > 0 {

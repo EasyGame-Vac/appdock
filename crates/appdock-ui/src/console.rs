@@ -584,6 +584,59 @@ pub struct AppMenuState {
     pub anchor: [f32; 4],
 }
 
+/// Bottom Dock sizing: icons shrink to fit, then scroll horizontally when still overflowing.
+pub const DOCK_BAR_HEIGHT: f32 = 84.0;
+pub const DOCK_ICON_MAX: f32 = 52.0;
+pub const DOCK_ICON_MIN: f32 = 36.0;
+pub const DOCK_GAP_MAX: f32 = 10.0;
+pub const DOCK_GAP_MIN: f32 = 4.0;
+/// Temporary drop strip shown near the bottom while dragging an App when the Dock is empty.
+pub const DOCK_DROP_STRIP_WIDTH: f32 = 300.0;
+pub const DOCK_DROP_STRIP_HEIGHT: f32 = 56.0;
+pub const DOCK_DROP_STRIP_BOTTOM: f32 = 12.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockLayout {
+    pub icon: f32,
+    pub gap: f32,
+    /// Natural width of the row including 4px padding on both sides.
+    pub content_w: f32,
+    pub viewport_w: f32,
+    pub max_scroll: f32,
+}
+
+/// Computes a Dock row layout for `count` Apps within `avail_w` logical points.
+/// There is no fixed item cap: spacing tightens first, then icons shrink to a readable minimum,
+/// and anything beyond that scrolls horizontally.
+pub fn dock_layout(avail_w: f32, count: usize) -> DockLayout {
+    let count = count.max(1);
+    let n = count as f32;
+    let avail = avail_w.max(120.0);
+    let natural = |icon: f32, gap: f32| n * icon + (n - 1.0).max(0.0) * gap + 8.0;
+    let mut icon = DOCK_ICON_MAX;
+    let mut gap = DOCK_GAP_MAX;
+    if natural(icon, gap) > avail {
+        if n > 1.0 {
+            let need = avail - n * icon - 8.0;
+            gap = (need / (n - 1.0)).clamp(DOCK_GAP_MIN, DOCK_GAP_MAX);
+        }
+    }
+    if natural(icon, gap) > avail {
+        gap = DOCK_GAP_MIN;
+        let need = avail - (n - 1.0) * gap - 8.0;
+        icon = (need / n).clamp(DOCK_ICON_MIN, DOCK_ICON_MAX);
+    }
+    let content_w = natural(icon, gap);
+    let viewport_w = content_w.min(avail);
+    DockLayout {
+        icon,
+        gap,
+        content_w,
+        viewport_w,
+        max_scroll: (content_w - viewport_w).max(0.0),
+    }
+}
+
 /// 跨页拖拽：指针进入控制台左右边缘热区并停留该秒数后翻页。
 pub const DRAG_EDGE_ZONE: f32 = 48.0;
 pub const DRAG_PAGE_DWELL: f64 = 0.32;
@@ -610,6 +663,8 @@ pub struct DeskDrag {
     pub target_page: usize,
     /// 当前指针贴着的边缘方向：-1 左、0 无、1 右。
     pub edge_dir: i8,
+    /// True when an App item is hovering over the bottom Dock drop zone.
+    pub dock_target: bool,
     /// 本次进入边缘热区的时间；翻页后置 `None`，需离开热区再进入才重新计时。
     pub edge_since: Option<f64>,
 }
@@ -621,6 +676,7 @@ pub struct FolderDrag {
     pub app_id: String,
     pub pointer: [f32; 2],
     pub snap_slot: Option<GridSlot>,
+    pub dock_hover: bool,
 }
 
 /// 桌面项调整大小状态。
@@ -1452,12 +1508,15 @@ impl ConsoleState {
         } else {
             0.0
         };
-        let root_w = self.root_rect[2].max(360.0);
-        let root_h = self.root_rect[3].max(204.0);
-        let pager_h = (root_h - DOTS_H - dock_h).max(160.0);
+        // 全屏模式对整页做了 zoom 缩放；网格必须先按缩放前的窗口像素计算列数/格宽，
+        // 再除回逻辑像素，否则全屏与最大化窗口在相同分辨率下会得到不同列数和卡片高度。
+        let zoom = crate::theme::view_zoom().clamp(0.1, 4.0);
+        let root_w = (self.root_rect[2] * zoom).max(360.0);
+        let root_h = (self.root_rect[3] * zoom).max(204.0);
+        let pager_h = (root_h - (DOTS_H + dock_h) * zoom).max(160.0);
         let avail_w = (root_w - 56.0).max(320.0);
         // 全局网格三档：小 / 中 / 大。单元格保持正方形，行列数随可用空间自动推导。
-        let (target, gap, max_cols, max_rows) = match self.grid_size {
+        let (target, gap_raw, max_cols, max_rows) = match self.grid_size {
             GridSize::Small => (
                 80.0,
                 if avail_w < 900.0 { 10.0 } else { 12.0 },
@@ -1477,10 +1536,15 @@ impl ConsoleState {
                 10usize,
             ),
         };
-        let cols = (((avail_w + gap) / (target + gap)).floor() as usize).clamp(4, max_cols);
-        let cell = (avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32;
-        let inner_h = (pager_h - PAGE_PAD_V).max(120.0);
-        let rows = (((inner_h + gap) / (cell + gap)).floor() as usize).clamp(2, max_rows);
+        let cols =
+            (((avail_w + gap_raw) / (target + gap_raw)).floor() as usize).clamp(4, max_cols);
+        let cell_raw =
+            (avail_w - gap_raw * (cols.saturating_sub(1) as f32)) / cols as f32;
+        let inner_h = (pager_h - PAGE_PAD_V * zoom).max(120.0);
+        let rows =
+            (((inner_h + gap_raw) / (cell_raw + gap_raw)).floor() as usize).clamp(2, max_rows);
+        let cell = cell_raw / zoom;
+        let gap = gap_raw / zoom;
         let grid_w = cols as f32 * cell + (cols - 1) as f32 * gap;
         let grid_h = rows as f32 * cell + (rows - 1) as f32 * gap;
         DeskMetrics {
@@ -3130,5 +3194,54 @@ mod plugin_size_tests {
         let id3 = state.add_plugin_widget("demo.plugin", "small", 1, 1, 1, 1);
         let item3 = state.item(id3).expect("plugin item inserted");
         assert_eq!((item3.w, item3.h), PLUGIN_MIN_SIZE);
+    }
+
+    #[test]
+    fn dock_layout_adapts_and_scrolls_without_item_cap() {
+        let twenty = dock_layout(1392.0, 20);
+        assert_eq!(twenty.icon, DOCK_ICON_MAX);
+        assert_eq!(twenty.gap, DOCK_GAP_MAX);
+        assert_eq!(twenty.max_scroll, 0.0);
+        let twenty_four = dock_layout(1392.0, 24);
+        assert_eq!(twenty_four.icon, DOCK_ICON_MAX);
+        assert!(twenty_four.gap < DOCK_GAP_MAX);
+        assert_eq!(twenty_four.max_scroll, 0.0);
+        let forty = dock_layout(900.0, 40);
+        assert_eq!(forty.icon, DOCK_ICON_MIN);
+        assert_eq!(forty.gap, DOCK_GAP_MIN);
+        assert!(forty.max_scroll > 0.0);
+        assert_eq!(forty.viewport_w, 900.0);
+        let hundred = dock_layout(900.0, 100);
+        assert!(hundred.max_scroll > forty.max_scroll);
+    }
+
+    #[test]
+    fn grid_metrics_keep_physical_card_size_when_fullscreen_zoom_changes() {
+        let mut state = test_console_state();
+        state.grid_size = GridSize::Small;
+        state.pinned_apps = vec!["pin".into()];
+        // 最大化窗口：1920×1080 客户区，zoom = 1。
+        state.root_rect = [0.0, 52.0, 1920.0, 1028.0];
+        crate::theme::set_view_zoom(1.0);
+        let normal = state.metrics();
+        let normal_note_h = 4.0 * normal.cell + 3.0 * normal.gap;
+        // 全屏模式：同一 1920×1080 屏幕按 1.2 缩放为 1600×900 逻辑尺寸。
+        state.root_rect = [0.0, 52.0, 1600.0, 848.0];
+        crate::theme::set_view_zoom(1.2);
+        let zoomed = state.metrics();
+        let zoomed_note_h = (4.0 * zoomed.cell + 3.0 * zoomed.gap) * 1.2;
+        crate::theme::set_view_zoom(1.0);
+        assert_eq!(normal.cols, zoomed.cols, "column count should not change with zoom");
+        assert_eq!(normal.rows, zoomed.rows, "row count should not change with zoom");
+        assert!(
+            (normal.cell - zoomed.cell * 1.2).abs() < 0.05,
+            "cell pixel size should stay stable: {} vs {}",
+            normal.cell,
+            zoomed.cell * 1.2
+        );
+        assert!(
+            (normal_note_h - zoomed_note_h).abs() < 0.2,
+            "4-row note pixel height should stay stable: {normal_note_h} vs {zoomed_note_h}"
+        );
     }
 }

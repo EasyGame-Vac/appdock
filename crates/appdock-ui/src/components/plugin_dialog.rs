@@ -50,6 +50,18 @@ pub(crate) fn strip_dialogs(
                 .collect();
             Some(PluginUiNode::Row(next))
         }
+        PluginUiNode::Split(split) => {
+            let mut next = split.clone();
+            next.children = split
+                .children
+                .iter()
+                .filter_map(|child| strip_dialogs(child, dialogs))
+                .collect();
+            if next.children.len() < 2 {
+                next.children.resize_with(2, || PluginUiNode::Spacer);
+            }
+            Some(PluginUiNode::Split(next))
+        }
         other => Some(other.clone()),
     }
 }
@@ -60,6 +72,11 @@ pub(crate) fn collect_dialogs(node: &PluginUiNode, dialogs: &mut Vec<PluginDialo
         PluginUiNode::Dialog(dialog) => dialogs.push(dialog.clone()),
         PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => {
             for child in &layout.children {
+                collect_dialogs(child, dialogs);
+            }
+        }
+        PluginUiNode::Split(split) => {
+            for child in &split.children {
                 collect_dialogs(child, dialogs);
             }
         }

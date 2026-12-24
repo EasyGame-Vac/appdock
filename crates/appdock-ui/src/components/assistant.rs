@@ -182,8 +182,6 @@ pub fn mascot_button(s: &AppState) -> El {
     let root = el().key("xiaowu-mascot")
         .role("button")
         .label("小坞 · AppDock 助手，可拖动，点击对话")
-        .help("拖动移动 · 贴近右边缘收起成图标 · 点击对话")
-        .help_delay(0.35)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -244,6 +242,76 @@ fn permission_label(option_id: &str, name: &str) -> String {
     } else {
         name.to_string()
     }
+}
+
+fn assistant_toggle_switch(on: bool, accent: Color) -> El {
+    let mut track = el()
+        .w(40.0)
+        .h(22.0)
+        .radius(11.0)
+        .padding(2.5)
+        .items_center()
+        .fill(if on { accent } else { overlay(0.18) })
+        .border(1.0, if on { accent } else { overlay(0.10) });
+    track = if on {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    track.child(
+        el().size(17.0, 17.0)
+            .radius(8.5)
+            .fill(white(0.98))
+            .shadow(2.0, 5.0, black(0.24)),
+    )
+}
+
+fn assistant_setting_toggle(
+    key: &'static str,
+    title: &'static str,
+    description: &'static str,
+    on: bool,
+    accent: Color,
+    action: impl Fn(&mut AppState) + 'static,
+) -> El {
+    el().key(key)
+        .role("switch")
+        .label(crate::i18n::tr(title))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .px(10.0)
+        .py(9.0)
+        .radius(10.0)
+        .fill(overlay(0.025))
+        .border(1.0, overlay(0.07))
+        .hover_fill(overlay(0.06))
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| action(s))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            text(title)
+                                .font(TextStyle::new(12.5, 650.0))
+                                .color(foreground()),
+                        )
+                        .child(
+                            text(description)
+                                .font(T_MICRO)
+                                .color(muted())
+                                .wrap(),
+                        ),
+                )
+                .child(assistant_toggle_switch(on, accent)),
+        )
 }
 
 fn suggestion_card(label: String, prompt: String) -> El {
@@ -752,6 +820,28 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .child(
             row().gap(6.0).items_center()
                 .child(
+                    el().key("assistant-settings-toggle")
+                        .role("button")
+                        .label(crate::i18n::tr("小坞设置"))
+                        .help(crate::i18n::tr("小坞设置"))
+                        .help_delay(0.35)
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .size(32.0, 32.0)
+                        .radius(9.0)
+                        .fill(if a.settings_open { accent_c.alpha(0.14) } else { overlay(0.04) })
+                        .border(1.0, if a.settings_open { accent_c.alpha(0.30) } else { overlay(0.07) })
+                        .hover_fill(overlay(0.08))
+                        .center()
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.assistant_toggle_settings())
+                        .child(icon(&icons::GEAR, 15.0).color(if a.settings_open {
+                            accent_ink(accent_c)
+                        } else {
+                            text2()
+                        })),
+                )
+                .child(
                     el().key("assistant-history-toggle")
                         .role("button")
                         .label(crate::i18n::tr("查看历史会话"))
@@ -1012,6 +1102,105 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         );
     }
 
+    let mut settings_menu: Option<El> = None;
+    if a.settings_open {
+        settings_menu = Some(
+            col().key("assistant-settings")
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(12.0)
+                .fill(assistant_menu_bg())
+                .border(1.0, assistant_glass_border())
+                .shadow(10.0, 24.0, black(0.24))
+                .child(
+                    row().w_full().items_center().gap(8.0)
+                        .child(icon(&icons::GEAR, 14.0).color(accent_ink(accent_c)))
+                        .child(
+                            text("小坞设置")
+                                .font(TextStyle::new(13.0, 700.0))
+                                .color(foreground()),
+                        ),
+                )
+                .child(
+                    col().w_full().gap(5.0)
+                        .child(
+                            text("桌面整理")
+                                .font(TextStyle::new(11.0, 700.0).tracking(1.2))
+                                .color(muted())
+                                .px(2.0),
+                        )
+                        .child(assistant_setting_toggle(
+                            "assistant-pref-layout-tidy-animation",
+                            "整理桌面动画（逐个缩放拖拽）",
+                            "整理排序时，小坞头像会逐个把移动的组件缩小搬到目标位置（减少动效时不播放）。",
+                            s.prefs.layout_tidy_animation,
+                            accent_c,
+                            |s| s.set_layout_tidy_animation(!s.prefs.layout_tidy_animation),
+                        ))
+                        .child(
+                            col().w_full().gap(5.0).px(10.0).py(8.0)
+                                .radius(10.0)
+                                .fill(overlay(0.025))
+                                .border(1.0, overlay(0.07))
+                                .child(
+                                    row().w_full().items_center().justify_between()
+                                        .child(
+                                            text("整理动画速度")
+                                                .font(TextStyle::new(12.0, 650.0))
+                                                .color(foreground()),
+                                        )
+                                        .child(
+                                            text(format!("{:.2}×", s.prefs.layout_tidy_speed))
+                                                .font(T_MICRO)
+                                                .color(accent_ink(accent_c)),
+                                        ),
+                                )
+                                .child({
+                                    let mut seg = row()
+                                        .w_full()
+                                        .gap(3.0)
+                                        .padding(3.0)
+                                        .radius(9.0)
+                                        .fill(overlay(0.05))
+                                        .border(1.0, overlay(0.06));
+                                    for (label, value) in [
+                                        ("慢速", 0.6f32),
+                                        ("标准", 0.85f32),
+                                        ("快速", 1.2f32),
+                                    ] {
+                                        let selected = (s.prefs.layout_tidy_speed - value).abs() < 0.01;
+                                        seg = seg.child(
+                                            el().key(format!("assistant-pref-layout-tidy-speed-{value}"))
+                                                .role("button")
+                                                .label(crate::i18n::tr(label))
+                                                .focusable(true)
+                                                .press_on_return()
+                                                .cursor(Cursor::Pointer)
+                                                .grow(1.0)
+                                                .h(28.0)
+                                                .radius(7.0)
+                                                .center()
+                                                .fill(if selected { accent_c.alpha(0.16) } else { Color::TRANSPARENT })
+                                                .border(1.0, if selected { accent_c.alpha(0.32) } else { Color::TRANSPARENT })
+                                                .hover_fill(overlay(0.06))
+                                                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                                                    s.set_layout_tidy_speed(value)
+                                                })
+                                                .child(
+                                                    text(label)
+                                                        .font(T_MICRO)
+                                                        .color(if selected { accent_ink(accent_c) } else { text2() }),
+                                                ),
+                                        );
+                                    }
+                                    seg
+                                }),
+                        ),
+                ),
+        );
+    }
+
     let mut body = col().key("assistant-messages").w_full().grow(1.0).min_h(0.0).gap(10.0)
         .scroll(ScrollSpec { stick_bottom: true });
     if a.loading_history {
@@ -1235,6 +1424,7 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .child(header)
         .child({
             let mut c = col().w_full().gap(8.0);
+            if let Some(menu) = settings_menu { c = c.child(menu); }
             if let Some(menu) = history_menu { c = c.child(menu); }
             if let Some(menu) = model_menu { c = c.child(menu); }
             c

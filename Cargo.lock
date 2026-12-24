@@ -21,6 +21,7 @@ version = "0.2.0"
 dependencies = [
  "appdock-core",
  "appdock-i18n",
+ "appdock-icons",
  "appdock-ui",
  "rune",
  "rune-notify",

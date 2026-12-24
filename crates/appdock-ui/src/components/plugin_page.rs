@@ -4,12 +4,14 @@
 //! 支持输入框、按钮动作、加载/错误占位与重试。
 
 use crate::i18n::text;
-use appdock_core::plugins::PluginUiNode;
+use appdock_core::plugins::{PluginSurface, PluginUiNode};
 use rune::{Align, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
 
 use crate::AppState;
 use crate::components::common::accent_ink;
-use crate::components::console::widgets::{PluginTarget, render_tree, render_tree_at};
+use crate::components::console::widgets::{
+    PluginTarget, render_topbar_tree, render_tree, render_tree_at,
+};
 use crate::components::plugin_dialog::{build_dialog_overlays, strip_dialogs};
 use crate::icons;
 use crate::theme::*;
@@ -20,6 +22,41 @@ fn plugin_accent() -> rune::Color {
 
 fn page_prefix(plugin_id: &str, page_id: &str) -> String {
     format!("plugin-page-{plugin_id}-{page_id}")
+}
+
+fn node_surface(node: &PluginUiNode) -> PluginSurface {
+    match node {
+        PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => layout.surface,
+        _ => PluginSurface::None,
+    }
+}
+
+fn strip_sidebar_surface(node: PluginUiNode) -> PluginUiNode {
+    match node {
+        PluginUiNode::Col(mut layout) => {
+            layout.surface = PluginSurface::None;
+            PluginUiNode::Col(layout)
+        }
+        PluginUiNode::Row(mut layout) => {
+            layout.surface = PluginSurface::None;
+            PluginUiNode::Row(layout)
+        }
+        other => other,
+    }
+}
+
+/// 识别插件页的标准页面壳：根 `row` 包含两个子节点，且第一个子节点标记 `surface: "sidebar"`。
+/// 命中后由宿主拆分并渲染为与软件库一致的「通高侧栏 + 主内容区」布局。
+fn split_sidebar_shell(node: &PluginUiNode) -> Option<(PluginUiNode, PluginUiNode)> {
+    let PluginUiNode::Row(root) = node else {
+        return None;
+    };
+    if root.children.len() != 2 || node_surface(&root.children[0]) != PluginSurface::Sidebar {
+        return None;
+    }
+    let sidebar = strip_sidebar_surface(root.children[0].clone());
+    let main = root.children[1].clone();
+    Some((sidebar, main))
 }
 
 fn loading_card(prefix: &str, label: &str) -> El {
@@ -155,7 +192,7 @@ pub fn page_topbar(s: &AppState, plugin_id: &str, page_id: &str) -> Option<El> {
         plugin_id: plugin_id.to_string(),
         page_id: page_id.to_string(),
     };
-    let content = render_tree_at(s, &target, pending_visible, topbar, "topbar");
+    let content = render_topbar_tree(s, &target, pending_visible, topbar);
     Some(
         row()
             .key(format!("plugin-page-topbar-{plugin_id}-{page_id}"))
@@ -213,31 +250,36 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
             .is_none_or(|since| s.dock.clock - since >= 0.35);
     let mut dialogs = Vec::new();
     let body_ui = strip_dialogs(ui, &mut dialogs).unwrap_or(PluginUiNode::Spacer);
-    let ui_el = render_tree(s, &target, pending_visible, &body_ui);
+    let (sidebar_ui, main_ui) = match split_sidebar_shell(&body_ui) {
+        Some((sidebar, main)) => (Some(sidebar), main),
+        None => (None, body_ui),
+    };
+    let ui_el = render_tree(s, &target, pending_visible, &main_ui);
     let accent = plugin_accent();
 
     // 状态提示（操作进行中 / 失败 / 刷新失败）全部作为悬浮层渲染，不参与页面排版，
     // 避免每次操作时把整页内容上下顶动、造成“整页刷新并重排”的错觉。
+    // 与软件库内容区共用同一套页面留白，插件页和内置页切换时标题、面板边缘保持对齐。
     let body = col()
         .key(format!("{prefix}-body"))
         .w_full()
-        .pt(14.0)
-        .px(24.0)
-        .pb(if fill { 16.0 } else { 26.0 })
+        .pt(PAGE_PAD_TOP)
+        .px(PAGE_PAD_X)
+        .pb(PAGE_PAD_BOTTOM)
         .gap(10.0)
         .child(ui_el);
 
-    let mut root = col()
-        .key(format!("{prefix}-root"))
+    let mut main_region = col()
+        .key(format!("{prefix}-main"))
         .w_full()
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
-        .gap(0.0)
-        .transition(rise_transition());
+        .gap(0.0);
     if fill {
-        root = root.child(body.grow(1.0).min_h(0.0));
+        main_region = main_region.child(body.grow(1.0).min_h(0.0));
     } else {
-        root = root.child(
+        main_region = main_region.child(
             col()
                 .key(format!("{prefix}-scroll"))
                 .w_full()
@@ -250,6 +292,48 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
                 .child(body),
         );
     }
+
+    let shell = if let Some(sidebar_ui) = &sidebar_ui {
+        row()
+            .key(format!("{prefix}-shell"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(0.0)
+            .child(
+                col()
+                    .key(format!("{prefix}-sidebar"))
+                    .w(PAGE_SIDEBAR_W)
+                    .h_full()
+                    .min_h(0.0)
+                    .pt(PAGE_SIDEBAR_PAD_TOP)
+                    .pb(PAGE_SIDEBAR_PAD_BOTTOM)
+                    .pl(PAGE_SIDEBAR_PAD_X)
+                    .pr(PAGE_SIDEBAR_PAD_X)
+                    .gap(0.0)
+                    .fill(page_sidebar_bg())
+                    .border_sides([0.0, 1.0, 0.0, 0.0], overlay(0.06))
+                    .child(render_tree_at(
+                        s,
+                        &target,
+                        pending_visible,
+                        sidebar_ui,
+                        "sidebar",
+                    )),
+            )
+            .child(main_region)
+    } else {
+        main_region
+    };
+
+    let mut root = col()
+        .key(format!("{prefix}-root"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(0.0)
+        .transition(rise_transition())
+        .child(shell);
 
     // 下拉选择器展开时，用透明点击层承接外部点击：关闭菜单并吞掉这次点击；菜单本身已 raise 到最上层。
     if s.plugin_select_open.is_some() {

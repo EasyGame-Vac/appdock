@@ -46,9 +46,9 @@ fn library_page(s: &AppState) -> El {
                         .key("content")
                         .w_full()
                         .shrink_by(0.0)
-                        .pt(18.0)
-                        .px(26.0)
-                        .pb(24.0)
+                        .pt(theme::PAGE_PAD_TOP)
+                        .px(theme::PAGE_PAD_X)
+                        .pb(theme::PAGE_PAD_BOTTOM)
                         .child(library::library(s)),
                 ),
         )
@@ -113,6 +113,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         1.0
     };
     s.applied_ui_zoom.set(zoom);
+    theme::set_view_zoom(zoom);
     cx.zoom(zoom);
     let window_width = raw_width / zoom;
     let window_height = raw_height / zoom;
@@ -311,6 +312,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.nav_menu_open {
         root = root.child(topbar::nav_menu_backdrop());
         root = root.child(topbar::nav_menu(s));
+    }
+    if let Some(menu) = topbar::plugin_menu(s) {
+        if let Some(backdrop) = topbar::plugin_menu_backdrop(s) {
+            root = root.child(backdrop);
+        }
+        root = root.child(menu);
     }
     root = root.child(topbar::topbar(s, insets, window_width));
     // 始终挂载 Toast 栈，让最后一条 Toast 关闭/过期时也能播放退场动效。

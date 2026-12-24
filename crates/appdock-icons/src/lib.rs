@@ -25,6 +25,23 @@ pub fn extract_shell_app_icon(app_id: &str, size: u32) -> Option<RgbaIcon> {
     win::extract_shell_app_icon(app_id, size)
 }
 
+/// Clears `WS_EX_TOPMOST` from this process's Rune main windows.
+///
+/// Returns the number of windows that were explicitly demoted to the normal z-order band.
+/// AppDock's main window should follow the normal foreground z-order; only full-screen mode is
+/// allowed to cover the desktop temporarily. A stale top-most bit can survive an external
+/// always-on-top toggle or a window-manager state change, so callers can use this as a cheap
+/// safeguard when leaving full screen or while showing the normal window.
+#[cfg(windows)]
+pub fn clear_own_topmost_windows() -> usize {
+    win::clear_own_topmost_windows()
+}
+
+#[cfg(not(windows))]
+pub fn clear_own_topmost_windows() -> usize {
+    0
+}
+
 #[cfg(not(windows))]
 pub fn extract_file_icon(_path: &str, _index: i32, _size: u32) -> Option<RgbaIcon> {
     None
@@ -53,10 +70,66 @@ mod win {
         SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGetFileInfoW,
         SHGetImageList, SHParseDisplayName,
     };
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
+        DestroyIcon, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetIconInfo, GetWindowLongW,
+        GetWindowThreadProcessId, HICON, HWND_NOTOPMOST, ICONINFO, PrivateExtractIconsW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
     };
     use windows_sys::core::GUID;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CLEARED_TOP_MOST: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn clear_topmost_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let own_pid = lparam as u32;
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` is provided by EnumWindows; `pid` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != own_pid {
+            return 1;
+        }
+        let mut class_buf = [0u16; 64];
+        // SAFETY: writes at most class_buf.len() UTF-16 units into the stack buffer.
+        let len = unsafe { GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32) };
+        if len <= 0 {
+            return 1;
+        }
+        let class = String::from_utf16_lossy(&class_buf[..len as usize]);
+        if class != "RuneWindow" {
+            return 1;
+        }
+        // SAFETY: read-only query on a live top-level window.
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if ex_style & WS_EX_TOPMOST == 0 {
+            return 1;
+        }
+        // SAFETY: demote only z-order; never move, resize, show, hide, or activate the window.
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        };
+        if ok != 0 {
+            CLEARED_TOP_MOST.fetch_add(1, Ordering::Relaxed);
+        }
+        1
+    }
+
+    pub fn clear_own_topmost_windows() -> usize {
+        CLEARED_TOP_MOST.store(0, Ordering::Relaxed);
+        let own_pid = std::process::id() as LPARAM;
+        // SAFETY: enumerates top-level windows on this desktop; callback only queries and
+        // demotes z-order for windows owned by the current process.
+        unsafe { EnumWindows(Some(clear_topmost_proc), own_pid) };
+        CLEARED_TOP_MOST.load(Ordering::Relaxed)
+    }
 
     const SHIL_JUMBO: i32 = 4;
     const ILD_TRANSPARENT: u32 = 1;
