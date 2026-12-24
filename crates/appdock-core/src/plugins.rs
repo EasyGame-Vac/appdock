@@ -110,6 +110,19 @@ pub struct PluginPageDef {
 
 /// 单个插件可声明的最多语言包数量。
 pub const PLUGIN_LOCALES_MAX: usize = 16;
+/// 单个插件最多可声明多少个 MCP 工具。
+pub const PLUGIN_MCP_TOOLS_MAX: usize = 16;
+
+/// 插件向 AppDock 本地 MCP Server 暴露的工具声明。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginMcpToolDef {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub read_only: bool,
+    pub destructive: bool,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginManifest {
@@ -126,6 +139,8 @@ pub struct PluginManifest {
     /// 纯数据语言包声明：语言标签列表，对应插件目录下 `locales/<locale>.json`。
     /// 仅声明 `locales` 的插件不需要 `entry`，也不会启动外部进程。
     pub locales: Vec<String>,
+    /// 可选：插件通过宿主 MCP Server 暴露的操作（`method: "mcp"` 协议）。
+    pub mcp_tools: Vec<PluginMcpToolDef>,
     pub dir: PathBuf,
 }
 
@@ -168,6 +183,7 @@ impl PluginManifest {
             && self.pages == other.pages
             && self.themes == other.themes
             && self.locales == other.locales
+            && self.mcp_tools == other.mcp_tools
     }
 }
 
@@ -721,6 +737,91 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         locales.push(tag.to_string());
     }
 
+    let mcp_arr = match obj.get("mcpTools") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return Err("plugin.json 的 mcpTools 必须是数组".into()),
+    };
+    if mcp_arr.len() > PLUGIN_MCP_TOOLS_MAX {
+        return Err(format!(
+            "plugin.json 的 mcpTools 最多声明 {PLUGIN_MCP_TOOLS_MAX} 个工具"
+        ));
+    }
+    let mut mcp_tools: Vec<PluginMcpToolDef> = Vec::with_capacity(mcp_arr.len());
+    for item in mcp_arr {
+        let tool_obj = item
+            .as_object()
+            .ok_or_else(|| "mcpTools 条目必须是对象".to_string())?;
+        let tname = tool_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 48
+                    && s.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            })
+            .ok_or_else(|| {
+                "mcpTools 条目缺少合法 name（1..=48 位小写字母、数字或下划线）".to_string()
+            })?
+            .to_string();
+        if mcp_tools.iter().any(|t| t.name == tname) {
+            return Err(format!("mcpTools 工具名重复：{tname}"));
+        }
+        let ttitle = tool_obj
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&tname)
+            .to_string();
+        if ttitle.chars().count() > 80 {
+            return Err(format!("mcpTools 工具 {tname} 的 title 过长（最多 80 字符）"));
+        }
+        let tdesc = tool_obj
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if tdesc.chars().count() > 500 {
+            return Err(format!(
+                "mcpTools 工具 {tname} 的 description 过长（最多 500 字符）"
+            ));
+        }
+        let schema = tool_obj
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        if !schema.is_object() {
+            return Err(format!("mcpTools 工具 {tname} 的 inputSchema 必须是对象"));
+        }
+        let bool_field = |key: &str| -> Result<bool, String> {
+            match tool_obj.get(key) {
+                None | Some(Value::Null) => Ok(false),
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    format!("mcpTools 工具 {tname} 的 {key} 必须是布尔值")
+                }),
+            }
+        };
+        let read_only = bool_field("readOnly")?;
+        let destructive = bool_field("destructive")?;
+        if read_only && destructive {
+            return Err(format!(
+                "mcpTools 工具 {tname} 不能同时声明 readOnly 与 destructive"
+            ));
+        }
+        mcp_tools.push(PluginMcpToolDef {
+            name: tname,
+            title: ttitle,
+            description: tdesc,
+            input_schema: schema,
+            read_only,
+            destructive,
+        });
+    }
+
     let mut entry: Vec<String> = Vec::new();
     match obj.get("entry") {
         None | Some(Value::Null) => {}
@@ -743,15 +844,17 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
                 .into(),
         );
     }
-    let has_ui = !widgets.is_empty() || !pages.is_empty();
+    let has_ui = !widgets.is_empty() || !pages.is_empty() || !mcp_tools.is_empty();
     if has_ui && entry.is_empty() {
         return Err(
-            "声明了 widgets / pages 的插件必须提供非空 entry（例如 [\"node\", \"main.js\"]）"
+            "声明了 widgets / pages / mcpTools 的插件必须提供非空 entry（例如 [\"node\", \"main.js\"]）"
                 .into(),
         );
     }
     if !has_ui && themes.is_empty() && locales.is_empty() {
-        return Err("plugin.json 至少需要声明一个 widgets、pages、themes 或 locales 条目".into());
+        return Err(
+            "plugin.json 至少需要声明一个 widgets、pages、mcpTools、themes 或 locales 条目".into(),
+        );
     }
 
     Ok(PluginManifest {
@@ -766,6 +869,7 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         pages,
         themes,
         locales,
+        mcp_tools,
         dir: dir.to_path_buf(),
     })
 }
@@ -1478,6 +1582,44 @@ pub fn run_page_action(
     parse_action_response(&value)
 }
 
+/* ---------------- 插件 MCP 工具协议（method: "mcp"） ---------------- */
+
+fn mcp_request(
+    manifest: &PluginManifest,
+    tool: &str,
+    args: &Value,
+    context: &HostContext,
+) -> Value {
+    let mut request = json!({
+        "method": "mcp",
+        "pluginId": manifest.id,
+        "tool": tool,
+        "args": args
+    });
+    attach_host_context(&mut request, context);
+    request
+}
+
+/// 调用插件声明的 MCP 工具：插件以 `method: "mcp"` 接收请求，返回 `{ok: true, result}` 或标准结构化错误。
+pub fn run_mcp(
+    manifest: &PluginManifest,
+    tool: &str,
+    args: &Value,
+    context: &HostContext,
+    timeout: Duration,
+) -> Result<Value, String> {
+    if !manifest.mcp_tools.iter().any(|t| t.name == tool) {
+        return Err(format!("插件 {} 未声明 MCP 工具：{tool}", manifest.id));
+    }
+    let request = mcp_request(manifest, tool, args, context);
+    let value = run_plugin_json(manifest, &request, timeout)?;
+    match value.get("ok").and_then(Value::as_bool) {
+        Some(true) => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+        Some(false) => unreachable!("run_plugin_json 已将 ok=false 转为 Err"),
+        None => Err("插件 MCP 响应缺少 ok 字段".into()),
+    }
+}
+
 /* ---------------- 插件流式任务协议（NDJSON） ---------------- */
 
 fn task_request(
@@ -1793,6 +1935,8 @@ impl PluginTone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginSurface {
     None,
+    /// 卡片 / 列表行表面（低对比填充与细边框，可配合 `radius` 使用）。
+    Card,
     /// 面板 / 卡片表面（带细边框）。
     Panel,
     /// 次级面板 / 侧栏表面。
@@ -1805,6 +1949,7 @@ impl PluginSurface {
     fn parse(s: Option<&str>) -> Result<Self, String> {
         match s {
             None => Ok(PluginSurface::None),
+            Some("card") => Ok(PluginSurface::Card),
             Some("panel") => Ok(PluginSurface::Panel),
             Some("muted") => Ok(PluginSurface::Muted),
             Some("header") => Ok(PluginSurface::Header),
@@ -1883,6 +2028,7 @@ pub struct PluginLayout {
     pub height: Option<f32>,
     pub pad_x: Option<f32>,
     pub pad_y: Option<f32>,
+    pub radius: Option<f32>,
     pub scroll: bool,
     pub surface: PluginSurface,
     pub drag: Option<PluginDrag>,
@@ -1922,6 +2068,9 @@ pub enum PluginUiNode {
         change_args: Value,
         change_delay_ms: u32,
         grow: bool,
+        /// `multiline: true` 时启用 Markdown 结构化识别（标题、列表、代码块等 blocks 与行内 marks），
+        /// 只影响编辑器的显示，不改变文本内容。
+        markdown: bool,
     },
     Badge {
         text: String,
@@ -1948,6 +2097,8 @@ pub enum PluginUiNode {
         grow: bool,
         primary: bool,
         align_start: bool,
+        /// 只显示图标（`label` 仍用作可访问名称），用于 28×28 图标按钮。
+        icon_only: bool,
     },
     Checkbox {
         key: String,
@@ -2255,10 +2406,22 @@ fn parse_layout(obj: &Value, is_row: bool, depth: usize, count: &mut usize) -> R
             }
         }
     };
+    let parse_opt_radius = |key: &str| -> Result<Option<f32>, String> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(x) => {
+                let n = x
+                    .as_f64()
+                    .ok_or_else(|| format!("字段 {key} 必须是数字"))?;
+                Ok(Some(n.clamp(0.0, 64.0) as f32))
+            }
+        }
+    };
     let width = parse_opt_size("width")?;
     let height = parse_opt_size("height")?;
     let pad_x = parse_opt_pad("padX")?;
     let pad_y = parse_opt_pad("padY")?;
+    let radius = parse_opt_radius("radius")?;
     let scroll = obj.get("scroll").and_then(Value::as_bool).unwrap_or(false);
     let surface = PluginSurface::parse(obj.get("surface").and_then(Value::as_str))?;
     let drag = parse_layout_drag(obj)?;
@@ -2274,6 +2437,7 @@ fn parse_layout(obj: &Value, is_row: bool, depth: usize, count: &mut usize) -> R
         height,
         pad_x,
         pad_y,
+        radius,
         scroll,
         surface,
         drag,
@@ -2516,6 +2680,11 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 }
             };
             let grow = node.get("grow").and_then(Value::as_bool).unwrap_or(false);
+            let markdown = match node.get("markdown") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(value)) => *value,
+                Some(_) => return Err("input markdown 必须是布尔值".into()),
+            };
             Ok(PluginUiNode::Input {
                 key,
                 value,
@@ -2528,6 +2697,7 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 change_args,
                 change_delay_ms,
                 grow,
+                markdown,
             })
         }
         "badge" => Ok(PluginUiNode::Badge {
@@ -2589,6 +2759,10 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 Some("start") => true,
                 Some(other) => return Err(format!("button 未知 align：{other}")),
             };
+            let icon_only = node.get("iconOnly").and_then(Value::as_bool).unwrap_or(false);
+            if icon_only && icon.is_none() {
+                return Err("button iconOnly 需要同时提供 icon".into());
+            }
             Ok(PluginUiNode::Button {
                 key,
                 label,
@@ -2600,6 +2774,7 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 grow,
                 primary,
                 align_start,
+                icon_only,
             })
         }
         "checkbox" => {
@@ -3849,11 +4024,15 @@ mod tests {
                 "padX": 8,
                 "grow": true,
                 "scroll": true,
+                "surface": "card",
+                "radius": 10,
                 "children": [
                     {"type": "col", "padY": 4, "children": []},
                     {
                         "type": "button",
                         "label": "提交",
+                        "icon": "refresh",
+                        "iconOnly": true,
                         "action": "commit",
                         "primary": true,
                         "align": "start",
@@ -3868,6 +4047,8 @@ mod tests {
         };
         assert_eq!(layout.width, Some(250.0));
         assert_eq!(layout.pad_x, Some(8.0));
+        assert_eq!(layout.radius, Some(10.0));
+        assert!(matches!(layout.surface, PluginSurface::Card));
         assert!(layout.grow);
         assert!(layout.scroll);
         assert!(matches!(&layout.children[0], PluginUiNode::Col(c) if c.pad_y == Some(4.0)));
@@ -3876,11 +4057,13 @@ mod tests {
                 primary,
                 align_start,
                 grow,
+                icon_only,
                 ..
             } => {
                 assert!(*primary);
                 assert!(*align_start);
                 assert!(*grow);
+                assert!(*icon_only);
             }
             other => panic!("expected button, got {other:?}"),
         }
@@ -3889,6 +4072,11 @@ mod tests {
             "ui": {"type": "button", "label": "x", "action": "a", "align": "end"}
         });
         assert!(parse_render_response(&bad).unwrap_err().contains("align"));
+        let bad = json!({
+            "ok": true,
+            "ui": {"type": "button", "label": "x", "iconOnly": true, "action": "a"}
+        });
+        assert!(parse_render_response(&bad).unwrap_err().contains("iconOnly"));
 
         let checkbox = json!({
             "ok": true,
@@ -4083,7 +4271,8 @@ mod tests {
                         "changeAction": "saveDraft",
                         "changeArgs": {"silent": true},
                         "changeDelayMs": 800,
-                        "grow": true
+                        "grow": true,
+                        "markdown": true
                     }
                 ]
             }
@@ -4106,6 +4295,7 @@ mod tests {
                 change_args,
                 change_delay_ms,
                 grow,
+                markdown,
                 ..
             } => {
                 assert_eq!(key, "commitMessage");
@@ -4116,6 +4306,7 @@ mod tests {
                 assert_eq!(change_args, &json!({"silent": true}));
                 assert_eq!(*change_delay_ms, 800);
                 assert!(*grow);
+                assert!(*markdown);
             }
             other => panic!("expected input, got {other:?}"),
         }
@@ -4130,6 +4321,8 @@ mod tests {
         assert!(parse_render_response(&bad).unwrap_err().contains("changeArgs"));
         let bad = json!({"ok": true, "ui": {"type": "input", "key": "x", "changeDelayMs": "fast"}});
         assert!(parse_render_response(&bad).unwrap_err().contains("changeDelayMs"));
+        let bad = json!({"ok": true, "ui": {"type": "input", "key": "x", "markdown": "yes"}});
+        assert!(parse_render_response(&bad).unwrap_err().contains("markdown"));
         let default_delay = json!({
             "ok": true,
             "ui": {"type": "input", "key": "x", "changeAction": "save", "changeDelayMs": 1}

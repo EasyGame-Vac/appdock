@@ -459,6 +459,85 @@ pub struct DeskLayout {
     pub pages: Vec<Vec<PlacedItem>>,
 }
 
+/// AI 桌面排序预览的目标落位（不修改当前真实布局）。
+#[derive(Clone, Debug)]
+pub struct AiPreviewPlacement {
+    pub item_id: u64,
+    pub page: usize,
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// AI 新增桌面组件的目标（内置 / 外部插件统一为 core.* 或插件 ID + widget ID）。
+#[derive(Clone, Debug)]
+pub enum AiWidgetTarget {
+    System,
+    Plugin {
+        plugin_id: String,
+        widget_id: String,
+        title: String,
+        default_w: u8,
+        default_h: u8,
+        min_w: u8,
+        min_h: u8,
+    },
+}
+
+impl AiWidgetTarget {
+    pub fn title(&self) -> String {
+        match self {
+            AiWidgetTarget::System => "系统功能".into(),
+            AiWidgetTarget::Plugin { title, .. } => title.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AiLayoutPreview {
+    pub label: String,
+    pub order: Vec<u64>,
+    pub page: Option<usize>,
+    pub allow_cross_page: Option<bool>,
+    pub lock_items: Vec<u64>,
+    pub placements: Vec<AiPreviewPlacement>,
+    pub diff: Option<crate::ai::AiInlineDiff>,
+    pub add_widget: Option<AiWidgetTarget>,
+    pub added_item_ids: Vec<u64>,
+}
+
+impl AiLayoutPreview {
+    pub fn from_layout(label: String, layout: &DeskLayout) -> Self {
+        let placements = layout
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, items)| {
+                items.iter().map(move |p| AiPreviewPlacement {
+                    item_id: p.item_id,
+                    page,
+                    x: p.x,
+                    y: p.y,
+                    w: p.w,
+                    h: p.h,
+                })
+            })
+            .collect();
+        Self {
+            label,
+            order: Vec::new(),
+            page: None,
+            allow_cross_page: None,
+            lock_items: Vec::new(),
+            placements,
+            diff: None,
+            add_widget: None,
+            added_item_ids: Vec::new(),
+        }
+    }
+}
+
 impl DeskLayout {
     pub fn item_rect(&self, p: &PlacedItem) -> [f32; 4] {
         let pitch = self.metrics.cell + self.metrics.gap;
@@ -1782,7 +1861,7 @@ impl ConsoleState {
 
     /* ---------------- 桌面项管理 ---------------- */
 
-    fn alloc_id(&mut self) -> u64 {
+    pub(crate) fn alloc_id(&mut self) -> u64 {
         let id = self.next_item_id.max(1);
         self.next_item_id = id.saturating_add(1);
         id

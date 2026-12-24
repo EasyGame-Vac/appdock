@@ -7,6 +7,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -716,6 +717,54 @@ pub fn fetch_text(url: &str, timeout: Duration) -> Result<String, String> {
 pub fn fetch_index_raw() -> Result<String, String> {
     let url = index_url();
     fetch_text(&url, Duration::from_secs(20))
+}
+
+/// 读取二进制资源（http/https 用 curl，也支持本地文件路径 / `file://`），用于 Markdown 图片等。
+pub fn fetch_url_bytes(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+    let trimmed = url.trim();
+    if let Some(path) = trimmed.strip_prefix("file://") {
+        return std::fs::read(path).map_err(|e| format!("无法读取 {path}：{e}"));
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return std::fs::read(trimmed).map_err(|e| format!("无法读取 {trimmed}：{e}"));
+    }
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+    let tmp = std::env::temp_dir().join(format!(
+        "appdock-fetch-{}-{}.bin",
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp_arg = tmp.to_string_lossy().into_owned();
+    let mut cmd = Command::new(curl_program());
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        &timeout.as_secs().to_string(),
+        "-A",
+        "AppDock-PluginFetcher/0.1",
+        "-o",
+        &tmp_arg,
+        trimmed,
+    ]);
+    apply_curl_proxy(&mut cmd);
+    let result = match run_capture(cmd, timeout + Duration::from_secs(5)) {
+        Ok((status, _, _)) if status.success() => {
+            std::fs::read(&tmp).map_err(|e| format!("读取下载内容失败：{e}"))
+        }
+        Ok((status, _, stderr)) => {
+            let err = stderr.trim();
+            Err(if err.is_empty() {
+                format!("请求 {trimmed} 失败（退出码 {}）", status.code().unwrap_or(-1))
+            } else {
+                format!("请求 {trimmed} 失败：{err}")
+            })
+        }
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 /// 从 GitHub 仓库读取并校验 plugin.json。

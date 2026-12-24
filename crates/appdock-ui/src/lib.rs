@@ -35,8 +35,8 @@ use activity::{
 use appdock_core::plugins::{PluginManifest, PluginThemeDef, PluginThemeRef};
 use appdock_core::{AppItem, Dock, ToastIcon, ToastKind, UninstallOutcome};
 use console::{
-    AppMenuState, ConsoleState, ConsoleUndo, DeskDrag, DeskItemKind, DeskResize, PickerTab,
-    WallpaperBrightness, WallpaperSource, WidgetKind,
+    AiLayoutPreview, AiWidgetTarget, AppMenuState, ConsoleState, ConsoleUndo, DeskDrag, DeskItem, DeskItemKind,
+    DeskLayout, DeskResize, GridSlot, PickerTab, WallpaperBrightness, WallpaperSource, WidgetKind,
 };
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
@@ -690,6 +690,11 @@ pub struct AppState {
     /// 当前在 AppDock 原生确认弹窗中等待用户确认的 plan_id。
     pub ai_confirm: Option<String>,
     ai_plan_seq: u64,
+    /// AI 排序的落位预览（显示在主界面，可由用户应用或取消）。
+    pub ai_layout_preview: Option<AiLayoutPreview>,
+    /// 本轮助手提问开始时的桌面快照，用于把一轮内的多次 AI 修改合并为一条撤销记录。
+    pub(crate) ai_turn_snapshot: Option<(Vec<DeskItem>, HashMap<u64, GridSlot>)>,
+    pub(crate) ai_turn_undo_registered: bool,
     /// 内置 AI 助手（OpenCode ACP）。
     pub assistant: assistant::AssistantState,
     /// 已经落盘的软件扫描时间戳，避免每帧重复写扫描缓存。
@@ -779,6 +784,9 @@ impl Default for AppState {
             ai_plans: Vec::new(),
             ai_confirm: None,
             ai_plan_seq: 0,
+            ai_layout_preview: None,
+            ai_turn_snapshot: None,
+            ai_turn_undo_registered: false,
             assistant: assistant_state,
             scan_cache_saved_at: None,
             theme_error: None,
@@ -894,6 +902,7 @@ impl AppState {
         self.plugins.set_waker(waker.clone());
         self.market.set_waker(waker.clone());
         self.assistant.set_waker(waker.clone());
+        crate::components::console::widgets::set_markdown_image_waker(waker.clone());
         self.ai.set_waker(waker);
         if !rune::is_headless() {
             self.ai.start(&config_dir());
@@ -3991,6 +4000,7 @@ impl AppState {
     pub fn poll_plugins(&mut self, now: f64) -> bool {
         let mut changed = self.sync_plugin_theme();
         changed |= self.sync_activity_storage_error();
+        changed |= crate::components::console::widgets::poll_markdown_images();
         let visible = self.plugins_visible();
         let (polled_changed, toasts) = self.plugins.poll_messages();
         if polled_changed && self.clamp_console_plugin_sizes() {
@@ -4683,16 +4693,17 @@ impl AppState {
 
     pub fn assistant_panel_drag_start(&mut self, pointer: [f32; 2]) {
         let viewport = self.assistant_panel_viewport();
-        let size = assistant::panel_size(viewport);
-        let pos = self
-            .assistant
-            .panel_pos
+        let size = assistant::panel_size(viewport, self.assistant.panel_size);
+        let original_pos = self.assistant.panel_pos;
+        let pos = original_pos
             .map(|p| assistant::clamp_panel_pos(viewport, size, p))
             .unwrap_or_else(|| assistant::panel_center_pos(viewport, size));
-        self.assistant.panel_pos = Some(pos);
+        self.assistant.panel_live_offset.set([0.0, 0.0]);
         self.assistant.panel_drag = Some(assistant::PanelDrag {
             start_pointer: pointer,
             start_pos: pos,
+            current_pos: pos,
+            original_pos,
         });
     }
 
@@ -4701,24 +4712,98 @@ impl AppState {
             return;
         };
         let viewport = self.assistant_panel_viewport();
-        let size = assistant::panel_size(viewport);
+        let size = assistant::panel_size(viewport, self.assistant.panel_size);
         let dx = pointer[0] - drag.start_pointer[0];
         let dy = pointer[1] - drag.start_pointer[1];
-        self.assistant.panel_pos = Some(assistant::clamp_panel_pos(
+        let pos = assistant::clamp_panel_pos(
             viewport,
             size,
             [drag.start_pos[0] + dx, drag.start_pos[1] + dy],
-        ));
+        );
+        if let Some(drag) = self.assistant.panel_drag.as_mut() {
+            drag.current_pos = pos;
+        }
+        self.assistant.panel_live_offset.set([
+            pos[0] - drag.start_pos[0],
+            pos[1] - drag.start_pos[1],
+        ]);
     }
 
     pub fn assistant_panel_drag_end(&mut self, cancelled: bool) {
         let Some(drag) = self.assistant.panel_drag.take() else {
             return;
         };
+        self.assistant.panel_live_offset.set([0.0, 0.0]);
         if cancelled {
-            self.assistant.panel_pos = Some(drag.start_pos);
-        } else if let Some(pos) = self.assistant.panel_pos {
-            assistant::save_panel_pos(pos);
+            self.assistant.panel_pos = drag.original_pos;
+        } else {
+            self.assistant.panel_pos = Some(drag.current_pos);
+            let viewport = self.assistant_panel_viewport();
+            let size = assistant::panel_size(viewport, self.assistant.panel_size);
+            assistant::save_panel_layout(drag.current_pos, size);
+        }
+    }
+
+    pub fn assistant_panel_resize_start(&mut self, pointer: [f32; 2]) {
+        let viewport = self.assistant_panel_viewport();
+        let size = assistant::panel_size(viewport, self.assistant.panel_size);
+        let original_pos = self.assistant.panel_pos;
+        let original_size = self.assistant.panel_size;
+        let pos = original_pos
+            .map(|p| assistant::clamp_panel_pos(viewport, size, p))
+            .unwrap_or_else(|| assistant::panel_center_pos(viewport, size));
+        // 固定当前左上角：拖动右下角缩放时面板不应因居中基准变化而移动。
+        self.assistant.panel_pos = Some(pos);
+        self.assistant.panel_live_w.set(size[0]);
+        self.assistant.panel_live_h.set(size[1]);
+        self.assistant.panel_resize = Some(assistant::PanelResize {
+            start_pointer: pointer,
+            start_size: size,
+            current_size: size,
+            pos,
+            original_size,
+            original_pos,
+        });
+    }
+
+    pub fn assistant_panel_resize_move(&mut self, pointer: [f32; 2]) {
+        let Some(resize) = self.assistant.panel_resize.clone() else {
+            return;
+        };
+        let viewport = self.assistant_panel_viewport();
+        let dx = pointer[0] - resize.start_pointer[0];
+        let dy = pointer[1] - resize.start_pointer[1];
+        let size = assistant::clamp_panel_size_at(
+            viewport,
+            resize.pos,
+            [resize.start_size[0] + dx, resize.start_size[1] + dy],
+        );
+        if let Some(resize) = self.assistant.panel_resize.as_mut() {
+            resize.current_size = size;
+        }
+        self.assistant.panel_live_w.set(size[0]);
+        self.assistant.panel_live_h.set(size[1]);
+    }
+
+    pub fn assistant_panel_resize_end(&mut self, cancelled: bool) {
+        let Some(resize) = self.assistant.panel_resize.take() else {
+            return;
+        };
+        let viewport = self.assistant_panel_viewport();
+        if cancelled {
+            self.assistant.panel_size = resize.original_size;
+            self.assistant.panel_pos = resize.original_pos;
+            let size = assistant::panel_size(viewport, resize.original_size);
+            self.assistant.panel_live_w.set(size[0]);
+            self.assistant.panel_live_h.set(size[1]);
+        } else {
+            let size = assistant::clamp_panel_size_at(viewport, resize.pos, resize.current_size);
+            let pos = assistant::clamp_panel_pos(viewport, size, resize.pos);
+            self.assistant.panel_size = Some(size);
+            self.assistant.panel_pos = Some(pos);
+            self.assistant.panel_live_w.set(size[0]);
+            self.assistant.panel_live_h.set(size[1]);
+            assistant::save_panel_layout(pos, size);
         }
     }
 
@@ -4811,15 +4896,24 @@ impl AppState {
     }
 
     pub fn assistant_submit(&mut self) {
+        if !self.assistant.busy && !self.assistant.input.text.trim().is_empty() {
+            self.ai_turn_snapshot =
+                Some((self.console.items.clone(), self.console.slots.clone()));
+            self.ai_turn_undo_registered = false;
+        }
         self.assistant.submit();
     }
 
     pub fn assistant_stop(&mut self) {
         self.assistant.stop();
+        self.ai_turn_snapshot = None;
+        self.ai_turn_undo_registered = false;
     }
 
     pub fn assistant_new_session(&mut self) {
         self.assistant.new_session();
+        self.ai_turn_snapshot = None;
+        self.ai_turn_undo_registered = false;
     }
 
     pub fn assistant_toggle_model_menu(&mut self) {
@@ -4924,6 +5018,8 @@ impl AppState {
                 AssistantEvent::Finished => {
                     self.assistant.busy = false;
                     self.assistant.permission = None;
+                    self.ai_turn_snapshot = None;
+                    self.ai_turn_undo_registered = false;
                     if let Ok(mut slot) = self.assistant.child.lock()
                         && let Some(mut child) = slot.take()
                     {
@@ -4937,6 +5033,8 @@ impl AppState {
                     self.assistant.sessions_loading = false;
                     self.assistant.models_loading = false;
                     self.assistant.error = Some(err);
+                    self.ai_turn_snapshot = None;
+                    self.ai_turn_undo_registered = false;
                     finished_error = true;
                     if let Some(perm) = self.assistant.permission.take()
                         && let Some(reply) = perm.reply
@@ -5015,7 +5113,23 @@ impl AppState {
             return changed;
         }
         for req in requests {
+            let before_items = self.console.items.clone();
+            let before_slots = self.console.slots.clone();
             let result = self.ai_execute_tool(&req.name, &req.arguments);
+            // 同一轮 AI 提问内的多次桌面修改合并为一条撤销记录，一次撤回到该轮开始前。
+            if let Some(undo) = &self.console.undo
+                && (undo.items != before_items || undo.slots != before_slots)
+                && let Some((items, slots)) = self.ai_turn_snapshot.clone()
+                && !self.ai_turn_undo_registered
+            {
+                self.ai_turn_undo_registered = true;
+                self.console.undo = Some(ConsoleUndo {
+                    label: "撤销本轮 AI 操作".into(),
+                    items,
+                    slots,
+                    expires_at: self.dock.clock + 20.0,
+                });
+            }
             let _ = req.reply.send(result);
         }
         true
@@ -5025,6 +5139,16 @@ impl AppState {
     pub fn ai_pending_plan(&self) -> Option<&ai::AiPlan> {
         let id = self.ai_confirm.as_ref()?;
         self.ai_plans.iter().find(|p| &p.id == id)
+    }
+
+    /// 是否显示无遮罩的内联确认条（排序预览或可撤销的桌面计划）。
+    pub fn ai_inline_confirm_bar_visible(&self) -> bool {
+        self.ai_pending_plan().is_some_and(|p| p.diff.is_some())
+            || (self.ai_confirm.is_none()
+                && self
+                    .ai_layout_preview
+                    .as_ref()
+                    .is_some_and(|p| p.diff.is_some()))
     }
 
     /// 用户在原生确认框点击「确认执行」。
@@ -5164,6 +5288,65 @@ impl AppState {
             ai::AiPlanKind::UninstallPlugin { plugin_id } => {
                 self.plugin_uninstall(plugin_id);
             }
+            ai::AiPlanKind::ConsoleOrder {
+                order,
+                page,
+                allow_cross_page,
+                lock_items,
+            } => {
+                match self.ai_apply_console_order(
+                    &order,
+                    *page,
+                    *allow_cross_page,
+                    &lock_items,
+                ) {
+                    Ok((changed, _)) => {
+                        self.ai_record_activity(
+                            "confirm-console-order",
+                            "已确认桌面排序",
+                            if changed {
+                                "可在 AppDock 撤销条按本轮撤销"
+                            } else {
+                                "当前布局与计划一致，无需更改"
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        self.ai_record_activity("confirm-console-order-error", "应用桌面排序失败", err);
+                    }
+                }
+                self.ai_layout_preview = None;
+            }
+            ai::AiPlanKind::MergeAppsToFolder { app_ids, name } => {
+                match self.ai_apply_merge_apps(&app_ids, name.as_deref()) {
+                    Ok(folder_id) => {
+                        self.ai_record_activity(
+                            "confirm-merge-apps",
+                            "已确认合并桌面应用",
+                            format!("新文件夹 item_id={folder_id}，可撤销"),
+                        );
+                    }
+                    Err(err) => {
+                        self.ai_record_activity("confirm-merge-apps-error", "合并桌面应用失败", err);
+                    }
+                }
+                self.ai_layout_preview = None;
+            }
+            ai::AiPlanKind::AddWidget { target } => {
+                match self.ai_apply_add_widget(target) {
+                    Ok(item_id) => {
+                        self.ai_record_activity(
+                            "confirm-add-widget",
+                            "已确认添加桌面组件",
+                            format!("{}（item_id={item_id}），可撤销", target.title()),
+                        );
+                    }
+                    Err(err) => {
+                        self.ai_record_activity("confirm-add-widget-error", "添加桌面组件失败", err);
+                    }
+                }
+                self.ai_layout_preview = None;
+            }
         }
     }
 
@@ -5172,12 +5355,11 @@ impl AppState {
         let Some(id) = self.ai_confirm.take() else {
             return;
         };
-        let title = self
-            .ai_plans
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.title.clone())
-            .unwrap_or_else(|| id.clone());
+        let plan = self.ai_plans.iter().find(|p| p.id == id);
+        let title = plan.map(|p| p.title.clone()).unwrap_or_else(|| id.clone());
+        if plan.is_some_and(|p| p.diff.is_some()) {
+            self.ai_layout_preview = None;
+        }
         self.ai_plans.retain(|p| p.id != id);
         self.ai_record_activity(
             "reject-plan",
@@ -5205,8 +5387,17 @@ impl AppState {
             summary: summary.clone(),
             lines: lines.clone(),
             risks: risks.clone(),
+            diff: None,
             created_at: now,
             expires_at,
+        });
+        let inline = self.ai_plans.last().is_some_and(|p| {
+            matches!(
+                p.kind,
+                ai::AiPlanKind::ConsoleOrder { .. }
+                    | ai::AiPlanKind::MergeAppsToFolder { .. }
+                    | ai::AiPlanKind::AddWidget { .. }
+            )
         });
         json!({
             "plan_id": id,
@@ -5216,7 +5407,11 @@ impl AppState {
             "actions": lines,
             "risks": risks,
             "expires_in_seconds": 600,
-            "next_step": "调用 confirm_plan 提交本计划；届时会在 AppDock 弹出原生确认框，由用户确认或取消后才执行。"
+            "next_step": if inline {
+                "调用 confirm_plan 提交本计划；届时会在 AppDock 桌面顶部显示内联确认条，由用户点「应用」或「取消」后才执行。"
+            } else {
+                "调用 confirm_plan 提交本计划；届时会在 AppDock 弹出原生确认框，由用户确认或取消后才执行。"
+            }
         })
     }
 
@@ -5229,6 +5424,701 @@ impl AppState {
         )
         .key(format!("ai-opencode-{key}"));
         let _ = self.activity.post_message(draft);
+    }
+
+    fn ai_u64_array_arg(args: &Value, key: &str) -> Result<Option<Vec<u64>>, String> {
+        let Some(arr) = args.get(key) else {
+            return Ok(None);
+        };
+        let arr = arr
+            .as_array()
+            .ok_or_else(|| format!("{key} 必须是整数数组"))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for v in arr {
+            out.push(
+                v.as_u64()
+                    .ok_or_else(|| format!("{key} 只能包含非负整数桌面项 ID"))?,
+            );
+        }
+        Ok(Some(out))
+    }
+
+    fn ai_layout_metrics(&self, layout: &DeskLayout) -> Value {
+        let capacity = layout.metrics.cols * layout.metrics.rows;
+        let mut pages = Vec::new();
+        let mut total_empty = 0usize;
+        for (page, entries) in layout.pages.iter().enumerate() {
+            let occupied: usize = entries.iter().map(|p| p.w * p.h).sum();
+            let empty = capacity.saturating_sub(occupied);
+            total_empty += empty;
+            let compactness = if capacity == 0 {
+                0.0
+            } else {
+                (occupied as f64 / capacity as f64 * 100.0).round() / 100.0
+            };
+            pages.push(json!({
+                "page": page,
+                "items": entries.len(),
+                "occupied_cells": occupied,
+                "capacity": capacity,
+                "empty_cells": empty,
+                "compactness": compactness,
+            }));
+        }
+        json!({
+            "page_count": layout.pages.len(),
+            "total_empty_cells": total_empty,
+            "pages": pages,
+        })
+    }
+
+    fn ai_item_label(&self, id: u64) -> String {
+        let Some(item) = self.console.item(id) else {
+            return format!("项 #{id}");
+        };
+        match &item.kind {
+            DeskItemKind::App { app_id } => self
+                .dock
+                .app(app_id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| app_id.clone()),
+            _ => item.title(),
+        }
+    }
+
+    /// 把排序前后差异整理成内联确认条要展示的紧凑 diff。
+    fn ai_layout_diff(
+        &self,
+        before: &DeskLayout,
+        after: &DeskLayout,
+        order: &[u64],
+        page: Option<usize>,
+        allow_cross_page: Option<bool>,
+        lock_items: &[u64],
+    ) -> ai::AiInlineDiff {
+        let pos = |layout: &DeskLayout, id: u64| -> String {
+            layout
+                .placed(id)
+                .map(|p| format!("第{}页({},{})", p.page + 1, p.x, p.y))
+                .unwrap_or_else(|| "未放置".into())
+        };
+        let stat = |layout: &DeskLayout| -> (usize, usize, usize) {
+            let occupied: usize = layout
+                .pages
+                .iter()
+                .map(|p| p.iter().map(|i| i.w * i.h).sum::<usize>())
+                .sum();
+            let capacity = layout.pages.len() * layout.metrics.cols * layout.metrics.rows;
+            (layout.pages.len(), occupied, capacity)
+        };
+        let (bp, bo, bc) = stat(before);
+        let (ap, ao, ac) = stat(after);
+        let mut summary = format!(
+            "桌面项 {} 个 · 页数 {} → {} · 空槽 {} → {}",
+            order.len(),
+            bp,
+            ap,
+            bc.saturating_sub(bo),
+            ac.saturating_sub(ao)
+        );
+        if !lock_items.is_empty() {
+            summary.push_str(&format!(" · 锁定 {} 项", lock_items.len()));
+        }
+        let mut lines = Vec::new();
+        for &id in order {
+            let from = pos(before, id);
+            let to = pos(after, id);
+            if from == to {
+                continue;
+            }
+            let cross = before.placed(id).map(|p| p.page) != after.placed(id).map(|p| p.page);
+            lines.push(format!(
+                "{}：{} {} → {}",
+                if cross { "跨页" } else { "移动" },
+                self.ai_item_label(id),
+                from,
+                to
+            ));
+        }
+        if lines.len() > 5 {
+            let rest = lines.len() - 5;
+            lines.truncate(5);
+            lines.push(format!("…另有 {rest} 项变更"));
+        }
+        if lines.is_empty() {
+            lines.push("所有项落位保持不变".into());
+        }
+        let title = match page {
+            Some(p) => format!("仅整理第 {} 页", p + 1),
+            None if allow_cross_page == Some(false) => "保持每项当前所在页".into(),
+            None => "应用桌面排序".into(),
+        };
+        ai::AiInlineDiff {
+            title,
+            summary,
+            lines,
+            note: "确认前不更改桌面；确认后可按本轮 AI 操作一次撤销".into(),
+            apply_label: "应用排序".into(),
+            quick_page: if page.is_none()
+                && allow_cross_page != Some(false)
+                && self.console.page < before.pages.len()
+            {
+                Some(self.console.page)
+            } else {
+                None
+            },
+        }
+    }
+
+    /// 在给定约束下解析最终全局顺序；锁定项保持原位，其余位置按请求的相对顺序填充。
+    fn ai_resolve_order(
+        &self,
+        requested: &[u64],
+        page: Option<usize>,
+        allow_cross_page: Option<bool>,
+        lock_items: &[u64],
+    ) -> Result<Vec<u64>, String> {
+        let current: Vec<u64> = self.console.items.iter().map(|i| i.id).collect();
+        let layout = self.console.layout();
+        for id in lock_items {
+            if !current.contains(id) {
+                return Err(format!("lock_items 包含未知桌面项 ID：{id}"));
+            }
+        }
+        let resolve_group = |cur: &[u64], req: &[u64]| -> Result<Vec<u64>, String> {
+            let mut sorted_cur = cur.to_vec();
+            sorted_cur.sort_unstable();
+            let mut sorted_req = req.to_vec();
+            sorted_req.sort_unstable();
+            if sorted_cur != sorted_req {
+                return Err(format!(
+                    "order 必须是当前桌面项 ID 的完整排列（期望 {:?}，收到 {:?}）",
+                    cur, req
+                ));
+            }
+            let mut pending: Vec<u64> = req
+                .iter()
+                .copied()
+                .filter(|id| !lock_items.contains(id))
+                .collect();
+            let mut it = pending.drain(..);
+            let mut out = Vec::with_capacity(cur.len());
+            for &id in cur {
+                out.push(if lock_items.contains(&id) {
+                    id
+                } else {
+                    it.next().ok_or("排序约束冲突：锁定项过多")?
+                });
+            }
+            Ok(out)
+        };
+        let mut out = current.clone();
+        if let Some(p) = page {
+            let placed = layout
+                .pages
+                .get(p)
+                .ok_or_else(|| format!("页码 {p} 超出范围（当前 {} 页）", layout.pages.len()))?;
+            let indices: Vec<usize> = placed.iter().map(|pl| pl.item_index).collect();
+            let group_cur: Vec<u64> = indices.iter().map(|&i| current[i]).collect();
+            let mut sorted_cur = group_cur.clone();
+            sorted_cur.sort_unstable();
+            let mut sorted_req = requested.to_vec();
+            sorted_req.sort_unstable();
+            let group_req: Vec<u64> = if requested.len() == group_cur.len()
+                && sorted_req == sorted_cur
+            {
+                requested.to_vec()
+            } else if requested.len() == current.len() {
+                let mut sorted_all = current.clone();
+                sorted_all.sort_unstable();
+                if sorted_req != sorted_all {
+                    return Err("order 必须是全部桌面项或指定页 item_id 的完整排列".into());
+                }
+                requested
+                    .iter()
+                    .copied()
+                    .filter(|id| group_cur.contains(id))
+                    .collect()
+            } else {
+                return Err(format!(
+                    "指定第 {} 页时，order 必须包含该页全部桌面项：{:?}",
+                    p + 1,
+                    group_cur
+                ));
+            };
+            let group_out = resolve_group(&group_cur, &group_req)?;
+            for (i, &gidx) in indices.iter().enumerate() {
+                out[gidx] = group_out[i];
+            }
+        } else if allow_cross_page == Some(false) {
+            let mut sorted_req = requested.to_vec();
+            sorted_req.sort_unstable();
+            let mut sorted_cur = current.clone();
+            sorted_cur.sort_unstable();
+            if requested.len() != current.len() || sorted_req != sorted_cur {
+                return Err("order 必须是当前全部桌面项 item_id 的完整排列".into());
+            }
+            for placed_page in &layout.pages {
+                let indices: Vec<usize> = placed_page.iter().map(|pl| pl.item_index).collect();
+                let group_cur: Vec<u64> = indices.iter().map(|&i| current[i]).collect();
+                let group_req: Vec<u64> = requested
+                    .iter()
+                    .copied()
+                    .filter(|id| group_cur.contains(id))
+                    .collect();
+                let group_out = resolve_group(&group_cur, &group_req)?;
+                for (i, &gidx) in indices.iter().enumerate() {
+                    out[gidx] = group_out[i];
+                }
+            }
+        } else {
+            out = resolve_group(&current, requested)?;
+        }
+        Ok(out)
+    }
+
+    fn ai_order_preview_layout(&self, order: &[u64]) -> DeskLayout {
+        let mut items = Vec::with_capacity(order.len());
+        for id in order {
+            if let Some(item) = self.console.item(*id).cloned() {
+                items.push(item);
+            }
+        }
+        self.console.layout_for_items(&items)
+    }
+
+    fn ai_apply_console_order(
+        &mut self,
+        order: &[u64],
+        page: Option<usize>,
+        allow_cross_page: Option<bool>,
+        lock_items: &[u64],
+    ) -> Result<(bool, Value), String> {
+        let final_order = self.ai_resolve_order(order, page, allow_cross_page, lock_items)?;
+        let snapshot_items = self.console.items.clone();
+        let snapshot_slots = self.console.slots.clone();
+        let current: Vec<u64> = snapshot_items.iter().map(|i| i.id).collect();
+        let changed = current != final_order;
+        if changed {
+            let mut next_items = Vec::with_capacity(final_order.len());
+            for id in &final_order {
+                if let Some(item) = snapshot_items.iter().find(|i| &i.id == id).cloned() {
+                    next_items.push(item);
+                }
+            }
+            self.console.items = next_items;
+            self.console.clear_slots();
+            self.console.clamp_page();
+            self.persist_console();
+            self.set_console_undo(
+                "OpenCode 调整了控制台顺序",
+                snapshot_items,
+                snapshot_slots,
+            );
+            self.ai_record_activity(
+                "console-order",
+                "OpenCode 调整了控制台顺序",
+                "可在 AppDock 撤销条撤销",
+            );
+        }
+        let metrics = self.ai_layout_metrics(&self.console.layout());
+        Ok((changed, metrics))
+    }
+
+    /// 用户在主界面预览条点击「应用」：按预览约束直接落位。
+    pub fn ai_preview_apply(&mut self) {
+        let Some(preview) = self.ai_layout_preview.take() else {
+            return;
+        };
+        // 用户已直接应用预览，清理对应的待确认计划，避免之后重复确认。
+        let is_add_widget = preview.add_widget.is_some();
+        if is_add_widget {
+            self.ai_plans
+                .retain(|p| !matches!(p.kind, ai::AiPlanKind::AddWidget { .. }));
+        } else {
+            self.ai_plans
+                .retain(|p| !matches!(p.kind, ai::AiPlanKind::ConsoleOrder { .. }));
+        }
+        if self.ai_pending_plan().is_none() {
+            self.ai_confirm = None;
+        }
+        if let Some(target) = preview.add_widget {
+            match self.ai_apply_add_widget(&target) {
+                Ok(item_id) => {
+                    if let Some((items, slots)) = self.ai_turn_snapshot.clone()
+                        && !self.ai_turn_undo_registered
+                    {
+                        self.ai_turn_undo_registered = true;
+                        self.console.undo = Some(ConsoleUndo {
+                            label: "撤销本轮 AI 操作".into(),
+                            items,
+                            slots,
+                            expires_at: self.dock.clock + 20.0,
+                        });
+                    }
+                    self.ai_record_activity(
+                        "console-preview-add-widget",
+                        "已应用小坞新增组件预览",
+                        format!("{}（item_id={item_id}），可撤销", target.title()),
+                    );
+                }
+                Err(err) => {
+                    self.ai_record_activity("console-preview-error", "添加桌面组件失败", err);
+                }
+            }
+            return;
+        }
+        match self.ai_apply_console_order(
+            &preview.order,
+            preview.page,
+            preview.allow_cross_page,
+            &preview.lock_items,
+        ) {
+            Ok((changed, _)) => {
+                if changed
+                    && let Some((items, slots)) = self.ai_turn_snapshot.clone()
+                    && !self.ai_turn_undo_registered
+                {
+                    self.ai_turn_undo_registered = true;
+                    self.console.undo = Some(ConsoleUndo {
+                        label: "撤销本轮 AI 操作".into(),
+                        items,
+                        slots,
+                        expires_at: self.dock.clock + 20.0,
+                    });
+                }
+                self.ai_record_activity(
+                    "console-preview-apply",
+                    "已应用小坞桌面排序预览",
+                    if changed {
+                        "可在 AppDock 撤销条撤销"
+                    } else {
+                        "当前布局与预览一致，无需更改"
+                    },
+                );
+            }
+            Err(err) => {
+                self.ai_record_activity("console-preview-error", "应用桌面排序预览失败", err);
+            }
+        }
+    }
+
+    pub fn ai_preview_cancel(&mut self) {
+        if self.ai_layout_preview.take().is_some() {
+            self.ai_record_activity("console-preview-cancel", "已取消小坞桌面排序预览", "未更改桌面");
+        }
+        if self.ai_pending_plan().is_some_and(|p| p.diff.is_some()) {
+            self.ai_cancel_confirm();
+        }
+    }
+
+    /// 内联确认条上的「仅整理第 N 页」快捷按钮：把全局预览收窄为页级且不跨页。
+    pub fn ai_preview_scope_page(&mut self, page: usize) {
+        let Some(old) = self.ai_layout_preview.take() else {
+            return;
+        };
+        if self.ai_pending_plan().is_some_and(|p| p.diff.is_some()) {
+            self.ai_cancel_confirm();
+        }
+        let resolved = self.ai_resolve_order(
+            &old.order,
+            Some(page),
+            Some(false),
+            &old.lock_items,
+        );
+        let Ok(order) = resolved else {
+            self.ai_record_activity("console-preview-scope-error", "收窄排序范围失败", resolved.err().unwrap_or_default());
+            return;
+        };
+        let before = self.console.layout();
+        let preview_layout = self.ai_order_preview_layout(&order);
+        let diff = self.ai_layout_diff(
+            &before,
+            &preview_layout,
+            &order,
+            Some(page),
+            Some(false),
+            &old.lock_items,
+        );
+        let mut preview = AiLayoutPreview::from_layout(
+            format!("小坞排序预览 · 第 {} 页", page + 1),
+            &preview_layout,
+        );
+        preview.order = order;
+        preview.page = Some(page);
+        preview.allow_cross_page = Some(false);
+        preview.lock_items = old.lock_items;
+        preview.diff = Some(diff);
+        self.ai_layout_preview = Some(preview);
+    }
+
+    fn ai_apply_merge_apps(
+        &mut self,
+        app_ids: &[u64],
+        name: Option<&str>,
+    ) -> Result<u64, String> {
+        if app_ids.len() < 2 {
+            return Err("合并文件夹至少需要 2 个 App 桌面项".into());
+        }
+        let snapshot_items = self.console.items.clone();
+        let snapshot_slots = self.console.slots.clone();
+        let first = app_ids[0];
+        let second = app_ids[1];
+        let Some(folder_id) = self.console.merge_apps_to_folder(first, second) else {
+            return Err("所选桌面项必须是至少 2 个不同的 App（不能是文件夹或小组件）".into());
+        };
+        for &id in &app_ids[2..] {
+            if !self.console.add_app_to_folder(folder_id, id) {
+                return Err(format!("无法把桌面项 {id} 加入新文件夹"));
+            }
+        }
+        if let Some(name) = name
+            && !name.trim().is_empty()
+        {
+            self.console.rename_folder(folder_id, name.trim());
+        }
+        self.console.clamp_page();
+        self.persist_console();
+        self.set_console_undo("OpenCode 合并了桌面应用", snapshot_items, snapshot_slots);
+        self.ai_record_activity(
+            "console-merge-apps",
+            "OpenCode 合并了桌面应用",
+            "可在 AppDock 撤销条撤销",
+        );
+        Ok(folder_id)
+    }
+
+    fn ai_widget_insert_index(&self) -> usize {
+        self.console
+            .items
+            .iter()
+            .position(|i| matches!(i.kind, DeskItemKind::App { .. } | DeskItemKind::Folder { .. }))
+            .unwrap_or(self.console.items.len())
+    }
+
+    fn ai_widget_catalog(&self) -> Vec<Value> {
+        let count_plugin = |plugin_id: &str, widget_id: &str| -> usize {
+            self.console
+                .items
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        &i.kind,
+                        DeskItemKind::Plugin { plugin_id: p, widget_id: w }
+                            if p == plugin_id && w == widget_id
+                    )
+                })
+                .count()
+        };
+        let mut out: Vec<Value> = WidgetKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let p = kind.plugin();
+                json!({
+                    "widget": format!("{}:{}", p.plugin_id, p.widget_id),
+                    "title": p.title,
+                    "description": p.description,
+                    "icon": p.icon,
+                    "source": "builtin",
+                    "default_size": [p.default_w, p.default_h],
+                    "min_size": [p.min_w, p.min_h],
+                    "on_desktop": count_plugin(p.plugin_id, p.widget_id),
+                })
+            })
+            .collect();
+        out.push(json!({
+            "widget": "system",
+            "title": "系统功能",
+            "description": "扫描软件、主题、配置目录与项目仓库入口（最多 1 个）",
+            "icon": "monitor",
+            "source": "system",
+            "default_size": [console::SYSTEM_DEFAULT_SIZE.0, console::SYSTEM_DEFAULT_SIZE.1],
+            "min_size": [console::SYSTEM_MIN_SIZE.0, console::SYSTEM_MIN_SIZE.1],
+            "on_desktop": self.console.items.iter().filter(|i| i.is_system()).count(),
+        }));
+        for (manifest, widget) in self.plugins.enabled_widgets() {
+            if WidgetKind::from_plugin(&manifest.id, &widget.id).is_some() {
+                continue;
+            }
+            out.push(json!({
+                "widget": format!("{}:{}", manifest.id, widget.id),
+                "title": widget.title,
+                "description": widget.description,
+                "icon": widget.icon,
+                "source": "external",
+                "default_size": [widget.default_w, widget.default_h],
+                "min_size": [widget.min_w, widget.min_h],
+                "on_desktop": count_plugin(&manifest.id, &widget.id),
+            }));
+        }
+        out
+    }
+
+    fn ai_resolve_widget_target(&self, key: &str) -> Result<AiWidgetTarget, String> {
+        let key = key.trim();
+        if key.eq_ignore_ascii_case("system") {
+            return Ok(AiWidgetTarget::System);
+        }
+        let Some((plugin_id, widget_id)) = key.split_once(':') else {
+            return Err(format!("未知组件 key「{key}」；请先调用 list_widgets 获取 widget key"));
+        };
+        let (title, default_w, default_h, min_w, min_h) =
+            if let Some(kind) = WidgetKind::from_plugin(plugin_id, widget_id) {
+                let p = kind.plugin();
+                (p.title.to_string(), p.default_w, p.default_h, p.min_w, p.min_h)
+            } else if let Some(def) = self.plugins.enabled_widget_def(plugin_id, widget_id) {
+                (
+                    def.title.clone(),
+                    def.default_w,
+                    def.default_h,
+                    def.min_w,
+                    def.min_h,
+                )
+            } else {
+                return Err(format!(
+                    "组件「{plugin_id}:{widget_id}」不可用或插件已禁用；请先调用 list_widgets"
+                ));
+            };
+        let min_w = min_w.max(console::PLUGIN_MIN_SIZE.0);
+        let min_h = min_h.max(console::PLUGIN_MIN_SIZE.1);
+        Ok(AiWidgetTarget::Plugin {
+            plugin_id: plugin_id.to_string(),
+            widget_id: widget_id.to_string(),
+            title,
+            default_w: default_w.clamp(min_w, 12),
+            default_h: default_h.clamp(min_h, 12),
+            min_w,
+            min_h,
+        })
+    }
+
+    fn ai_preview_add_widget(&mut self, target: AiWidgetTarget) -> Result<ai::AiInlineDiff, String> {
+        if matches!(target, AiWidgetTarget::System) && self.console.has_system() {
+            return Err("桌面上已经有「系统功能」卡片（最多 1 个）".into());
+        }
+        let preview_id = self.console.next_item_id.max(1);
+        let new_item = match &target {
+            AiWidgetTarget::System => DeskItem {
+                id: preview_id,
+                kind: DeskItemKind::System,
+                w: console::SYSTEM_DEFAULT_SIZE.0,
+                h: console::SYSTEM_DEFAULT_SIZE.1,
+            },
+            AiWidgetTarget::Plugin {
+                plugin_id,
+                widget_id,
+                default_w,
+                default_h,
+                ..
+            } => DeskItem {
+                id: preview_id,
+                kind: DeskItemKind::Plugin {
+                    plugin_id: plugin_id.clone(),
+                    widget_id: widget_id.clone(),
+                },
+                w: *default_w,
+                h: *default_h,
+            },
+        };
+        let mut items = self.console.items.clone();
+        items.insert(self.ai_widget_insert_index(), new_item.clone());
+        let before = self.console.layout();
+        let after = self.console.layout_for_items(&items);
+        let placed = after.placed(preview_id);
+        let target_pos = placed
+            .map(|p| format!("第{}页({},{}) {}×{}", p.page + 1, p.x, p.y, p.w, p.h))
+            .unwrap_or_else(|| "自动分配槽位".into());
+        let before_empty = before.pages.len() * before.metrics.cols * before.metrics.rows
+            - before
+                .pages
+                .iter()
+                .map(|p| p.iter().map(|i| i.w * i.h).sum::<usize>())
+                .sum::<usize>();
+        let after_empty = after.pages.len() * after.metrics.cols * after.metrics.rows
+            - after
+                .pages
+                .iter()
+                .map(|p| p.iter().map(|i| i.w * i.h).sum::<usize>())
+                .sum::<usize>();
+        let diff = ai::AiInlineDiff {
+            title: "添加桌面组件".into(),
+            summary: format!(
+                "桌面项 {} → {} · 页数 {} → {} · 空槽 {} → {}",
+                before.pages.iter().map(|p| p.len()).sum::<usize>(),
+                after.pages.iter().map(|p| p.len()).sum::<usize>(),
+                before.pages.len(),
+                after.pages.len(),
+                before_empty,
+                after_empty
+            ),
+            lines: vec![format!("新增：{} {target_pos}", target.title())],
+            note: "确认前不更改桌面；确认后可按本轮 AI 操作一次撤销".into(),
+            apply_label: "添加组件".into(),
+            quick_page: None,
+        };
+        let mut preview = AiLayoutPreview::from_layout("小坞新增组件预览".into(), &after);
+        preview.order = items.iter().map(|i| i.id).collect();
+        preview.add_widget = Some(target);
+        preview.added_item_ids = vec![preview_id];
+        preview.diff = Some(diff.clone());
+        self.ai_layout_preview = Some(preview);
+        Ok(diff)
+    }
+
+    fn ai_apply_add_widget(&mut self, target: &AiWidgetTarget) -> Result<u64, String> {
+        if matches!(target, AiWidgetTarget::System) && self.console.has_system() {
+            return Err("桌面上已经有「系统功能」卡片（最多 1 个）".into());
+        }
+        let snapshot_items = self.console.items.clone();
+        let snapshot_slots = self.console.slots.clone();
+        let item_id = match target {
+            AiWidgetTarget::System => {
+                self.console.freeze_slots();
+                let id = self.console.alloc_id();
+                let item = DeskItem {
+                    id,
+                    kind: DeskItemKind::System,
+                    w: console::SYSTEM_DEFAULT_SIZE.0,
+                    h: console::SYSTEM_DEFAULT_SIZE.1,
+                };
+                let idx = self.ai_widget_insert_index();
+                self.console.items.insert(idx, item);
+                id
+            }
+            AiWidgetTarget::Plugin {
+                plugin_id,
+                widget_id,
+                default_w,
+                default_h,
+                min_w,
+                min_h,
+                ..
+            } => self.console.add_plugin_widget(
+                plugin_id,
+                widget_id,
+                *default_w,
+                *default_h,
+                *min_w,
+                *min_h,
+            ),
+        };
+        self.console.clamp_page();
+        self.persist_console();
+        self.set_console_undo("OpenCode 添加了桌面组件", snapshot_items, snapshot_slots);
+        self.ai_record_activity(
+            "console-add-widget",
+            "OpenCode 添加了桌面组件",
+            format!("{} · 可撤销", target.title()),
+        );
+        if let AiWidgetTarget::Plugin {
+            plugin_id, widget_id, ..
+        } = target
+            && WidgetKind::from_plugin(plugin_id, widget_id).is_none()
+        {
+            self.plugins
+                .force_render(item_id, plugin_id, widget_id, self.dock.clock);
+        }
+        Ok(item_id)
     }
 
     fn ai_app_json(&self, app: &AppItem) -> Value {
@@ -5353,6 +6243,45 @@ impl AppState {
     }
 
     fn ai_execute_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        // 插件声明的 MCP 工具优先路由到所属插件；成功后刷新其桌面组件实例。
+        if let Some((plugin_id, tool_name)) = self.plugins.mcp_tool_target(name) {
+            let read_only = self.plugins.enabled_mcp_tools().iter().any(|(m, t)| {
+                m.id == plugin_id && t.name == tool_name && t.read_only
+            });
+            let result = self.plugins.call_mcp_tool(&plugin_id, &tool_name, args)?;
+            if !read_only {
+                let now = self.dock.clock;
+                let instances: Vec<(u64, String, String)> = self
+                    .console
+                    .items
+                    .iter()
+                    .filter_map(|item| match &item.kind {
+                        DeskItemKind::Plugin {
+                            plugin_id: pid,
+                            widget_id,
+                        } if pid == &plugin_id
+                            && WidgetKind::from_plugin(pid, widget_id).is_none() =>
+                        {
+                            Some((item.id, pid.clone(), widget_id.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (item_id, pid, widget_id) in instances {
+                    self.plugins.force_render(item_id, &pid, &widget_id, now);
+                }
+            }
+            self.ai_record_activity(
+                &format!("plugin-mcp-{plugin_id}-{tool_name}"),
+                format!("OpenCode 调用插件工具：{tool_name}"),
+                if read_only {
+                    format!("插件 {plugin_id} 已完成只读查询")
+                } else {
+                    format!("插件 {plugin_id} 已执行，相关组件已刷新")
+                },
+            );
+            return Ok(result);
+        }
         let str_arg = |key: &str| -> Option<String> {
             args.get(key)
                 .and_then(|v| v.as_str())
@@ -5854,6 +6783,26 @@ impl AppState {
                 );
                 Ok(json!({"ok": true, "changed": true, "app_id": app_id, "pinned": pinned}))
             }
+            "list_widgets" => Ok(json!({ "widgets": self.ai_widget_catalog() })),
+            "plan_add_widget" => {
+                let Some(key) = str_arg("widget") else {
+                    return Err("缺少 widget 参数（来自 list_widgets 的 widget key）".into());
+                };
+                let target = self.ai_resolve_widget_target(&key)?;
+                let diff = self.ai_preview_add_widget(target.clone())?;
+                let title = format!("添加桌面组件「{}」", target.title());
+                let result = self.ai_new_plan(
+                    ai::AiPlanKind::AddWidget { target },
+                    title.clone(),
+                    "OpenCode 请求向控制台桌面新增一个组件，需由你在桌面内联确认条点「添加组件」或「取消预览」。".into(),
+                    diff.lines.clone(),
+                    vec!["确认前不会更改桌面；确认后可按本轮 AI 操作一次撤销".into()],
+                );
+                if let Some(plan) = self.ai_plans.last_mut() {
+                    plan.diff = Some(diff);
+                }
+                Ok(result)
+            }
             "add_app_to_desktop" => {
                 let Some(app_id) = str_arg("app_id") else {
                     return Err("缺少 app_id".into());
@@ -6063,28 +7012,36 @@ impl AppState {
                 }))
             }
             "apply_console_order" => {
-                let Some(order_arr) = args.get("order").and_then(|v| v.as_array()) else {
-                    return Err("缺少整数数组参数 order（全部桌面项 item_id 的目标顺序）".into());
+                let Some(order) = Self::ai_u64_array_arg(args, "order")? else {
+                    return Err("缺少整数数组参数 order".into());
                 };
-                let mut order: Vec<u64> = Vec::new();
-                for v in order_arr {
-                    let Some(id) = v.as_u64() else {
-                        return Err("order 只能包含整数桌面项 item_id".into());
-                    };
-                    order.push(id);
-                }
                 let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+                let page = match args.get("page") {
+                    Some(v) => Some(
+                        v.as_u64()
+                            .ok_or("page 必须是非负整数（从 0 开始）")? as usize
+                    ),
+                    None => None,
+                };
+                let allow_cross_page = args
+                    .get("allow_cross_page")
+                    .and_then(|v| v.as_bool());
+                let lock_items = Self::ai_u64_array_arg(args, "lock_items")?.unwrap_or_default();
+                let final_order =
+                    self.ai_resolve_order(&order, page, allow_cross_page, &lock_items)?;
                 let current: Vec<u64> = self.console.items.iter().map(|i| i.id).collect();
-                let mut sorted_order = order.clone();
-                sorted_order.sort_unstable();
-                let mut sorted_current = current.clone();
-                sorted_current.sort_unstable();
-                if order.len() != current.len() || sorted_order != sorted_current {
-                    return Err(format!(
-                        "order 必须是当前全部桌面项 item_id 的一个完整排列（当前 {:?}）",
-                        current
-                    ));
-                }
+                let changed = current != final_order;
+                let before_layout = self.console.layout();
+                let preview_layout = self.ai_order_preview_layout(&final_order);
+                let metrics = self.ai_layout_metrics(&preview_layout);
+                let diff = self.ai_layout_diff(
+                    &before_layout,
+                    &preview_layout,
+                    &final_order,
+                    page,
+                    allow_cross_page,
+                    &lock_items,
+                );
                 let brief = |s: &AppState, id: u64| -> Value {
                     let Some(item) = s.console.item(id) else {
                         return json!({"item_id": id});
@@ -6108,46 +7065,147 @@ impl AppState {
                         }
                     })
                 };
-                let current_brief: Vec<Value> =
-                    current.iter().map(|id| brief(self, *id)).collect();
                 let proposed_brief: Vec<Value> =
-                    order.iter().map(|id| brief(self, *id)).collect();
+                    final_order.iter().map(|id| brief(self, *id)).collect();
                 if dry_run {
+                    let label = format!(
+                        "小坞排序预览{}",
+                        page.map(|p| format!(" · 第 {} 页", p + 1)).unwrap_or_default()
+                    );
+                    let mut preview = AiLayoutPreview::from_layout(label.clone(), &preview_layout);
+                    preview.order = final_order.clone();
+                    preview.page = page;
+                    preview.allow_cross_page = allow_cross_page;
+                    preview.lock_items = lock_items.clone();
+                    preview.diff = Some(diff);
+                    self.ai_layout_preview = Some(preview);
                     return Ok(json!({
                         "dry_run": true,
-                        "changed": current != order,
-                        "current_order": current_brief,
+                        "changed": changed,
+                        "order": final_order,
                         "proposed_order": proposed_brief,
-                        "note": "确认无误后以 dry_run=false 应用；应用后可在 AppDock 撤销条撤销。",
+                        "metrics": metrics,
+                        "note": "已在 AppDock 主界面显示落位虚线框和内联确认条，用户可点「应用」或「取消」；也可调用 dry_run=false + confirm_plan 让用户在该确认条中确认。",
                     }));
                 }
-                let snapshot = self.console.items.clone();
-                let slots = self.console.slots.clone();
-                if current != order {
-                    let mut next_items = Vec::with_capacity(self.console.items.len());
-                    for id in &order {
-                        if let Some(item) = self.console.item(*id).cloned() {
-                            next_items.push(item);
-                        }
-                    }
-                    self.console.items = next_items;
-                    self.console.clear_slots();
-                    self.console.clamp_page();
-                    self.persist_console();
-                    self.set_console_undo("OpenCode 调整了控制台顺序", snapshot, slots);
-                    self.ai_record_activity(
-                        "console-order",
-                        "OpenCode 调整了控制台顺序",
-                        "可在 AppDock 撤销条撤销",
-                    );
+                if !changed {
+                    self.ai_layout_preview = None;
+                    return Ok(json!({
+                        "dry_run": false,
+                        "changed": false,
+                        "applied": true,
+                        "undoable": false,
+                        "metrics": metrics,
+                    }));
                 }
-                Ok(json!({
-                    "dry_run": false,
-                    "changed": current != order,
-                    "applied": true,
-                    "undoable": current != order,
-                    "order": order,
-                }))
+                let scope = match page {
+                    Some(p) => format!("仅第 {} 页", p + 1),
+                    None if allow_cross_page == Some(false) => "保持每项当前所在页".into(),
+                    None => "全局范围（可能合并 / 新增页面）".into(),
+                };
+                let mut lines = vec![
+                    format!("桌面项 {} 个，范围：{}", final_order.len(), scope),
+                    format!(
+                        "预计 {} 页，空槽位 {} 个",
+                        metrics["page_count"], metrics["total_empty_cells"]
+                    ),
+                ];
+                if !lock_items.is_empty() {
+                    lines.push(format!("锁定 {} 个桌面项位置不动", lock_items.len()));
+                }
+                let mut risks = Vec::new();
+                if page.is_none() && allow_cross_page != Some(false) {
+                    risks.push("全局排序可能跨页移动桌面项；如只想整理某一页，请指定 page 或 allow_cross_page=false".into());
+                }
+                risks.push("确认前不会更改桌面；确认后可按本轮 AI 操作一次撤销".into());
+                // 让虚线落位预览保持可见，并和内联确认条共用同一份 diff。
+                let label = format!(
+                    "小坞排序预览{}",
+                    page.map(|p| format!(" · 第 {} 页", p + 1)).unwrap_or_default()
+                );
+                let mut preview = AiLayoutPreview::from_layout(label, &preview_layout);
+                preview.order = final_order.clone();
+                preview.page = page;
+                preview.allow_cross_page = allow_cross_page;
+                preview.lock_items = lock_items.clone();
+                preview.diff = Some(diff.clone());
+                self.ai_layout_preview = Some(preview);
+                let result = self.ai_new_plan(
+                    ai::AiPlanKind::ConsoleOrder {
+                        order: final_order,
+                        page,
+                        allow_cross_page,
+                        lock_items,
+                    },
+                    "应用桌面排序".into(),
+                    "OpenCode 请求调整控制台桌面顺序，需由你在桌面内联确认条中确认后执行。".into(),
+                    lines,
+                    risks,
+                );
+                if let Some(plan) = self.ai_plans.last_mut() {
+                    plan.diff = Some(diff);
+                }
+                Ok(result)
+            }
+            "plan_merge_apps_to_folder" => {
+                let Some(app_ids) = Self::ai_u64_array_arg(args, "app_ids")? else {
+                    return Err("缺少整数数组参数 app_ids".into());
+                };
+                if app_ids.len() < 2 {
+                    return Err("合并文件夹至少需要 2 个 App 桌面项 item_id".into());
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut names = Vec::new();
+                for &id in &app_ids {
+                    if !seen.insert(id) {
+                        return Err(format!("app_ids 包含重复桌面项 ID：{id}"));
+                    }
+                    let Some(item) = self.console.item(id) else {
+                        return Err(format!("找不到桌面项 ID：{id}"));
+                    };
+                    let DeskItemKind::App { app_id } = &item.kind else {
+                        return Err(format!("桌面项 {id} 不是 App，无法合并进文件夹"));
+                    };
+                    let name = self
+                        .dock
+                        .app(app_id)
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| app_id.clone());
+                    names.push(name);
+                }
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string);
+                let title = name
+                    .clone()
+                    .unwrap_or_else(|| format!("合并 {} 个应用", names.len()));
+                let diff = ai::AiInlineDiff {
+                    title: format!("合并应用为文件夹「{title}」"),
+                    summary: format!(
+                        "{} 个 App → 1 个文件夹 · 桌面项 {} → {}",
+                        app_ids.len(),
+                        self.console.items.len(),
+                        self.console.items.len() - (app_ids.len() - 1)
+                    ),
+                    lines: vec![format!("归组：{}", names.join("、"))],
+                    note: "确认前不更改桌面；确认后可按本轮 AI 操作一次撤销".into(),
+                    apply_label: "合并文件夹".into(),
+                    quick_page: None,
+                };
+                let result = self.ai_new_plan(
+                    ai::AiPlanKind::MergeAppsToFolder { app_ids, name },
+                    format!("合并应用为文件夹「{title}」"),
+                    "OpenCode 请求把多个桌面 App 合并为一个文件夹，需由你在桌面内联确认条中确认后执行。".into(),
+                    vec![format!("包含：{}", names.join("、"))],
+                    vec!["确认前不会更改桌面；确认后可按本轮 AI 操作一次撤销".into()],
+                );
+                if let Some(plan) = self.ai_plans.last_mut() {
+                    plan.diff = Some(diff);
+                }
+                Ok(result)
             }
             "plan_install_plugin" => {
                 if self.market.installing {
@@ -7799,5 +8857,129 @@ mod preference_tests {
         assert!(!rt.state.settings_open);
         assert!(!rt.state.nav_menu_open);
         assert!(rt.state.is_library_page());
+    }
+}
+#[cfg(test)]
+mod ai_desktop_order_tests {
+    use super::*;
+
+    fn sample_state(count: u64) -> AppState {
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
+        s.console.pinned_apps.clear();
+        s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Medium;
+        s.console.items = (1..=count)
+            .map(|id| console::DeskItem {
+                id,
+                kind: console::DeskItemKind::System,
+                w: 3,
+                h: 2,
+            })
+            .collect();
+        s
+    }
+
+    #[test]
+    fn resolve_order_keeps_locked_items_in_place() {
+        let s = sample_state(5);
+        let out = s
+            .ai_resolve_order(&[5, 4, 3, 2, 1], None, None, &[1, 3])
+            .expect("锁定项应保持原位");
+        assert_eq!(out, vec![1, 5, 3, 4, 2]);
+    }
+
+    #[test]
+    fn resolve_order_page_scope_never_moves_other_pages() {
+        let s = sample_state(40);
+        let layout = s.console.layout();
+        assert!(layout.pages.len() > 1);
+        let page0: Vec<u64> = layout.pages[0].iter().map(|p| p.item_id).collect();
+        let mut reversed = page0.clone();
+        reversed.reverse();
+        let out = s
+            .ai_resolve_order(&reversed, Some(0), None, &[])
+            .expect("页级排序应成功");
+        let current: Vec<u64> = s.console.items.iter().map(|i| i.id).collect();
+        for (idx, id) in current.iter().enumerate() {
+            if !page0.contains(id) {
+                assert_eq!(out[idx], *id, "非目标页项不应移动");
+            }
+        }
+        assert_eq!(&out[..page0.len()], reversed.as_slice());
+    }
+
+    #[test]
+    fn resolve_order_forbids_cross_page_when_requested() {
+        let s = sample_state(40);
+        let layout = s.console.layout();
+        let page0: Vec<u64> = layout.pages[0].iter().map(|p| p.item_id).collect();
+        let page0_set: std::collections::HashSet<u64> = page0.iter().copied().collect();
+        let mut requested: Vec<u64> = Vec::new();
+        for page in layout.pages.iter().skip(1).chain(layout.pages.iter().take(1)) {
+            requested.extend(page.iter().map(|p| p.item_id));
+        }
+        let out = s
+            .ai_resolve_order(&requested, None, Some(false), &[])
+            .expect("禁止跨页应成功");
+        let out_page0: Vec<u64> = (0..page0.len()).map(|i| out[i]).collect();
+        assert!(
+            out_page0.iter().all(|id| page0_set.contains(id)),
+            "第 0 页应仍只包含原来的项"
+        );
+        assert_eq!(out.len(), s.console.items.len());
+    }
+
+    #[test]
+    fn ai_layout_diff_describes_moves_and_page_metrics() {
+        let s = sample_state(6);
+        let before = s.console.layout();
+        let mut order: Vec<u64> = s.console.items.iter().map(|i| i.id).collect();
+        order.reverse();
+        let after = s.ai_order_preview_layout(&order);
+        let diff = s.ai_layout_diff(&before, &after, &order, None, None, &[]);
+        assert!(diff.summary.contains("桌面项 6 个"));
+        assert!(diff.lines.iter().any(|line| line.contains("移动：")));
+        assert_eq!(diff.quick_page, Some(0));
+    }
+
+    #[test]
+    fn widget_catalog_and_add_widget_preview_work() {
+        let mut s = sample_state(1);
+        let catalog = s.ai_widget_catalog();
+        assert!(catalog.iter().any(|w| w["widget"] == "system"));
+        assert!(catalog.iter().any(|w| w["widget"] == "core.dev-projects:projects"));
+        let target = s
+            .ai_resolve_widget_target("core.dev-projects:projects")
+            .expect("dev-projects widget");
+        let diff = s.ai_preview_add_widget(target).expect("preview add");
+        assert!(diff.apply_label == "添加组件");
+        assert!(diff.lines[0].starts_with("新增：本地项目"));
+        let preview = s.ai_layout_preview.as_ref().expect("preview set");
+        assert_eq!(preview.added_item_ids.len(), 1);
+        assert!(preview.add_widget.is_some());
+        assert!(s.ai_resolve_widget_target("unknown:widget").is_err());
+    }
+
+    #[test]
+    fn tool_step_label_summarizes_console_actions() {
+        assert_eq!(
+            assistant::tool_step_label("appdock_get_console_layout", &json!({})),
+            "读取桌面布局"
+        );
+        assert_eq!(
+            assistant::tool_step_label(
+                "appdock_apply_console_order",
+                &json!({"dry_run": true, "order": [1, 2, 3]})
+            ),
+            "预览桌面排序（3 项）"
+        );
+        assert_eq!(
+            assistant::tool_step_label(
+                "appdock_apply_console_order",
+                &json!({"dry_run": false, "page": 0, "order": [1, 2, 3]})
+            ),
+            "应用桌面排序 · 第 1 页（3 项）"
+        );
     }
 }

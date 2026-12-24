@@ -151,7 +151,8 @@ instanceId = "w-<item_id>"
   "multiline": true,
   "changeAction": "save",
   "changeDelayMs": 600,
-  "grow": true
+  "grow": true,
+  "markdown": true
 }
 ```
 
@@ -190,6 +191,8 @@ instanceId = "w-<item_id>"
 - action 失败会在组件内显示错误条；刷新失败也会显示错误条并保留上次界面，错误原因可见。
 - `refreshSecs = 0` 时不自动轮询；动作完成后仍会按返回的 `ui` 或自动 render 刷新。
 - 多行 `input` 且 `grow: true` 时会占用剩余高度（适合笔记类组件）；组件内容区本身可滚动。
+- 多行 `input` 且 `markdown: true` 时启用编辑态 Markdown 结构识别（标题、代码块 blocks 与行内 marks），未声明时保持普通纯文本输入。
+- `text.markdown` 预览支持独立图片（远程图片异步加载，本地图片相对于插件数据目录解析）、脚注引用/脚注区与常见 HTML 子集；`script`、`style` 与 HTML 注释不会渲染。
 - 复选框点击会先**乐观翻转**视觉状态，插件返回权威 UI 后覆盖；失败回滚并显示错误。
 - 组件不能使用页面 `topbar` 字段（会被忽略）；`dialog` 在组件中不提供宿主页面级浮层，会降级为普通面板渲染，建议组件内用普通布局表达。
 

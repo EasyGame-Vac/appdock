@@ -13,6 +13,27 @@ use crate::components::common::{accent_ink, dot};
 use crate::icons;
 use crate::theme::*;
 
+/// 小坞浮窗固定使用磨砂玻璃底，不跟随全局「界面不透明度」，避免低透明度时背景文字直接穿透。
+const ASSISTANT_GLASS_ALPHA: f32 = 0.90;
+const ASSISTANT_MENU_ALPHA: f32 = 0.96;
+const ASSISTANT_GLASS_BLUR: f32 = 14.0;
+
+fn assistant_glass_bg() -> Color {
+    modal_bg_solid().alpha(ASSISTANT_GLASS_ALPHA)
+}
+
+fn assistant_menu_bg() -> Color {
+    modal_bg_solid().alpha(ASSISTANT_MENU_ALPHA)
+}
+
+fn assistant_glass_border() -> Color {
+    if is_dark() {
+        Color::WHITE.alpha(0.12)
+    } else {
+        Color::BLACK.alpha(0.10)
+    }
+}
+
 fn mascot_collapsed_icon(s: &AppState) -> El {
     let a = &s.assistant;
     el().key("xiaowu-mascot-icon")
@@ -479,16 +500,12 @@ fn tool_group_view(tools: &[String], expanded: bool) -> El {
     let count = tools.len();
     let titles: Vec<String> = tools
         .iter()
-        .map(|t| {
-            t.strip_prefix("调用工具：")
-                .unwrap_or(t.as_str())
-                .to_string()
-        })
+        .map(|t| t.strip_prefix("调用工具：").unwrap_or(t.as_str()).to_string())
         .collect();
     let summary = if count == 1 {
-        format!("工具调用 · {}", titles[0])
+        format!("执行过程 · {}", titles[0])
     } else {
-        format!("工具调用 · {} 次", count)
+        format!("执行过程 · {} 步", count)
     };
     let header = el().key("assistant-tools-toggle")
         .role("button")
@@ -526,10 +543,15 @@ fn tool_group_view(tools: &[String], expanded: bool) -> El {
         });
     let mut group = col().w_full().gap(4.0).child(header);
     if expanded {
-        for title in &titles {
+        for (idx, title) in titles.iter().enumerate() {
             group = group.child(
                 row().w_full().items_start().gap(7.0).px(10.0).pb(2.0)
-                    .child(el().size(4.0, 4.0).radius(2.0).fill(muted()).mt(6.0))
+                    .child(
+                        text(format!("{}.", idx + 1))
+                            .font(T_MICRO)
+                            .color(muted())
+                            .min_w(16.0),
+                    )
                     .child(
                         text(title.clone())
                             .font(T_MICRO)
@@ -590,10 +612,59 @@ fn message_view(role: AssistantRole, raw: &str, busy: bool) -> El {
         )
 }
 
+fn panel_resize_handle() -> El {
+    let dot = || el().size(2.5, 2.5).radius(1.25).fill(overlay(0.24));
+    let grip = col().gap(2.0).items_end()
+        .child(row().gap(2.0).child(dot()).child(dot()))
+        .child(row().gap(2.0).child(dot()));
+    el().key("assistant-resize")
+        .role("button")
+        .label(crate::i18n::tr("拖动右下角调整小坞大小"))
+        .help(crate::i18n::tr("拖动右下角调整小坞大小"))
+        .help_delay(0.35)
+        .focusable(true)
+        .cursor(Cursor::ResizeNwse)
+        .pin(None, None, Some(4.0), Some(4.0))
+        .size(
+            crate::assistant::PANEL_RESIZE_HANDLE,
+            crate::assistant::PANEL_RESIZE_HANDLE,
+        )
+        .radius(8.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(overlay(0.08))
+        .center()
+        .on_press(|_: &mut AppState, _: &mut Tx| {})
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
+            Phase::Down => s.assistant_panel_resize_start(d.window_point()),
+            Phase::Move => {
+                s.assistant_panel_resize_move(d.window_point());
+                tx.live_only();
+            }
+            Phase::Up => {
+                s.assistant_panel_resize_end(d.cancelled());
+                tx.instant();
+            }
+        })
+        .child(grip)
+}
+
 #[allow(unused_mut)]
 pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
-    let size = panel_size(viewport);
+    // 缩放过程中若有其他原因重跑 view（如 Live 尺寸触发的布局脏标记、轮询唤醒），
+    // 必须沿用当前缩放尺寸，不能回退到松手前持久化的尺寸，否则会一帧大、一帧小地闪烁。
+    let size = s
+        .assistant
+        .panel_resize
+        .as_ref()
+        .map(|r| r.current_size)
+        .unwrap_or_else(|| panel_size(viewport, s.assistant.panel_size));
     let (w, h) = (size[0], size[1]);
+    if s.assistant.panel_live_w.get() != w {
+        s.assistant.panel_live_w.set(w);
+    }
+    if s.assistant.panel_live_h.get() != h {
+        s.assistant.panel_live_h.set(h);
+    }
     s.assistant.panel_viewport.set([viewport.width, viewport.height]);
     let pos = clamp_panel_pos(
         viewport,
@@ -614,13 +685,20 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .cursor(Cursor::Grab)
         .help(crate::i18n::tr("按住拖动小坞"))
         .help_delay(0.35)
-        .on_drag(|s: &mut AppState, d: &mut Drag, _tx: &mut Tx| match d.phase {
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
             Phase::Down => s.assistant_panel_drag_start(d.window_point()),
-            Phase::Move => s.assistant_panel_drag_move(d.window_point()),
-            Phase::Up => s.assistant_panel_drag_end(d.cancelled()),
+            Phase::Move => {
+                s.assistant_panel_drag_move(d.window_point());
+                tx.live_only();
+            }
+            Phase::Up => {
+                s.assistant_panel_drag_end(d.cancelled());
+                // 松手时把布局 pin 切换为新位置必须瞬时完成，否则会重播一次从旧位到新位的过渡动画。
+                tx.instant();
+            }
         })
         .child(
-            row().gap(10.0).items_center()
+            row().gap(8.0).items_center().grow(1.0).min_w(0.0)
                 .child(
                     el().size(36.0, 36.0).radius(10.0)
                         .fill(accent_c.alpha(0.14))
@@ -629,15 +707,45 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
                         .child(icon(&icons::SPARKLE, 18.0).color(accent_ink(accent_c))),
                 )
                 .child(
-                    col().gap(1.0)
-                        .child(text("小坞").font(TextStyle::new(17.0, 750.0)).color(foreground()))
+                    text("小坞").font(TextStyle::new(17.0, 750.0)).color(foreground()),
+                )
+                .child(
+                    el().key("assistant-model-toggle")
+                        .role("button")
+                        .label(format!("{}，当前：{model_label}", crate::i18n::tr("切换模型")))
+                        .help(format!("{} · {}：{model_label}", crate::i18n::tr("切换模型"), crate::i18n::tr("当前模型")))
+                        .help_delay(0.35)
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .h(30.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .px(8.0)
+                        .gap(5.0)
+                        .radius(8.0)
+                        .fill(if a.model_menu_open { accent_c.alpha(0.14) } else { overlay(0.05) })
+                        .border(1.0, if a.model_menu_open { accent_c.alpha(0.32) } else { overlay(0.10) })
+                        .hover_fill(overlay(0.10))
+                        .center_y()
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.assistant_toggle_model_menu())
+                        .child(icon(&icons::SPARKLE, 11.0).color(accent_ink(accent_c)))
                         .child(
-                            text(format!(
-                                "OpenCode ACP · 模型：{model_label} · 工作区 AppDock\\ai-workspace"
-                            ))
-                            .font(T_MICRO)
-                            .color(muted())
-                            .truncate(),
+                            text(model_label.clone())
+                                .font(T_MICRO)
+                                .color(foreground())
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            icon(&icons::CHEVRON_DOWN, 11.0)
+                                .color(muted())
+                                .rotate(if a.model_menu_open {
+                                    std::f32::consts::PI
+                                } else {
+                                    0.0
+                                }),
                         ),
                 ),
         )
@@ -646,60 +754,49 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
                 .child(
                     el().key("assistant-history-toggle")
                         .role("button")
-                        .label("查看历史会话")
+                        .label(crate::i18n::tr("查看历史会话"))
+                        .help(crate::i18n::tr("历史会话"))
+                        .help_delay(0.35)
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(32.0)
-                        .px(10.0)
-                        .radius(8.0)
+                        .size(32.0, 32.0)
+                        .radius(9.0)
                         .fill(if a.history_open { accent_c.alpha(0.14) } else { overlay(0.04) })
                         .border(1.0, if a.history_open { accent_c.alpha(0.30) } else { overlay(0.07) })
                         .hover_fill(overlay(0.08))
-                        .center_y()
+                        .center()
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.assistant_toggle_history())
-                        .child(text("历史会话").font(T_MICRO).color(text2())),
-                )
-                .child(
-                    el().key("assistant-model-toggle")
-                        .role("button")
-                        .label(format!("选择模型，当前：{model_label}"))
-                        .focusable(true)
-                        .press_on_return()
-                        .cursor(Cursor::Pointer)
-                        .h(32.0)
-                        .px(10.0)
-                        .gap(6.0)
-                        .radius(8.0)
-                        .fill(if a.model_menu_open { accent_c.alpha(0.14) } else { overlay(0.04) })
-                        .border(1.0, if a.model_menu_open { accent_c.alpha(0.30) } else { overlay(0.07) })
-                        .hover_fill(overlay(0.08))
-                        .center_y()
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.assistant_toggle_model_menu())
-                        .child(icon(&icons::SPARKLE, 12.0).color(accent_ink(accent_c)))
-                        .child(text("切换模型").font(T_MICRO).color(text2())),
+                        .child(icon(&icons::CLOCK, 15.0).color(if a.history_open {
+                            accent_ink(accent_c)
+                        } else {
+                            text2()
+                        })),
                 )
                 .child(
                     el().key("assistant-new-session")
                         .role("button")
-                        .label("新会话")
+                        .label(crate::i18n::tr("新会话"))
+                        .help(crate::i18n::tr("新会话"))
+                        .help_delay(0.35)
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
-                        .h(32.0)
-                        .px(10.0)
-                        .radius(8.0)
+                        .size(32.0, 32.0)
+                        .radius(9.0)
                         .fill(overlay(0.04))
                         .border(1.0, overlay(0.07))
                         .hover_fill(overlay(0.08))
                         .center()
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.assistant_new_session())
-                        .child(text("新会话").font(T_MICRO).color(text2())),
+                        .child(icon(&icons::PLUS, 15.0).color(text2())),
                 )
                 .child(
                     el().key("assistant-close")
                         .role("button")
-                        .label("关闭小坞")
+                        .label(crate::i18n::tr("关闭小坞"))
+                        .help(crate::i18n::tr("关闭小坞"))
+                        .help_delay(0.35)
                         .focusable(true)
                         .press_on_return()
                         .cursor(Cursor::Pointer)
@@ -805,9 +902,9 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         }
         history_menu = Some(
             col().w_full().padding(10.0).gap(4.0).radius(12.0)
-                .backdrop_blur(10.0)
-                .fill(floating_bg())
-                .border(1.0, overlay(0.10))
+                .fill(assistant_menu_bg())
+                .border(1.0, assistant_glass_border())
+                .shadow(10.0, 24.0, black(0.24))
                 .child(list),
         );
     }
@@ -908,9 +1005,9 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
 
         model_menu = Some(
             col().w_full().padding(10.0).gap(4.0).radius(12.0)
-                .backdrop_blur(10.0)
-                .fill(floating_bg())
-                .border(1.0, overlay(0.10))
+                .fill(assistant_menu_bg())
+                .border(1.0, assistant_glass_border())
+                .shadow(10.0, 24.0, black(0.24))
                 .child(list),
         );
     }
@@ -1115,17 +1212,25 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .role("dialog")
         .label("小坞")
         .pin(Some(pos[0]), Some(pos[1]), None, None)
+        .live_offset(&s.assistant.panel_live_offset)
         .w(w)
         .h(h)
+        .live_width(&s.assistant.panel_live_w)
+        .live_height(&s.assistant.panel_live_h)
         .min_h(0.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(20.0)
-        .fill(modal_bg())
-        .border(1.0, overlay(0.14))
-        .shadow(22.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
+        .padding(16.0)
+        .gap(10.0)
+        .radius(18.0)
+        .backdrop_blur(ASSISTANT_GLASS_BLUR)
+        .fill(assistant_glass_bg())
+        .border(1.0, assistant_glass_border())
+        .shadow(22.0, 60.0, black(if is_dark() { 0.62 } else { 0.26 }))
         .transition(modal_transition())
         .modal_exempt(true)
+        // 浮窗自身必须成为面板区域的命中目标：空白/内边距/文字区域不能穿透点到后面的桌面项；
+        // 子控件（输入框、按钮、滚动区、标题拖动、右下角缩放）仍是各自更靠前的命中目标。
+        .on_background_press(|_: &mut AppState, _: &mut Tx| {})
+        .on_secondary_press(|_: &mut AppState, _: rune::PointerPress, _: &mut Tx| {})
         .on_escape(|s: &mut AppState, _tx: &mut Tx| s.assistant_close())
         .child(header)
         .child({
@@ -1137,4 +1242,5 @@ pub fn assistant_panel(s: &AppState, viewport: Viewport) -> El {
         .child(body)
         .child(input_row)
         .child(text(status_line).font(T_MICRO).color(muted()).truncate())
+        .child(panel_resize_handle())
 }

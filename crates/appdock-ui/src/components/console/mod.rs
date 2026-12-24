@@ -412,6 +412,28 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             }
             grid = grid.child(item_el);
         }
+        if let Some(preview) = &s.ai_layout_preview {
+            let metrics = &layout.metrics;
+            let pitch = metrics.cell + metrics.gap;
+            for target in preview.placements.iter().filter(|p| p.page == pi) {
+                let is_new = preview.added_item_ids.contains(&target.item_id);
+                let w = target.w as f32 * metrics.cell
+                    + target.w.saturating_sub(1) as f32 * metrics.gap;
+                let h = target.h as f32 * metrics.cell
+                    + target.h.saturating_sub(1) as f32 * metrics.gap;
+                let mut ghost = el().key(format!("ai-preview-target-{pi}-{}", target.item_id))
+                    .pin(Some(target.x as f32 * pitch), Some(target.y as f32 * pitch), None, None)
+                    .size(w, h)
+                    .radius(16.0)
+                    .fill(accent_color().alpha(if is_new { 0.12 } else { 0.06 }))
+                    .border(2.0, accent_color().alpha(if is_new { 0.95 } else { 0.82 }))
+                    .inert();
+                if !is_new {
+                    ghost = ghost.border_dash(6.0, 4.0);
+                }
+                grid = grid.child(ghost);
+            }
+        }
         if (editing || drag_active.is_some()) && pi == active_page {
             // 手机桌面式网格：编辑 / 拖拽时显示所有可用格位，项只能吸附到这些整数格。
             let metrics = &layout.metrics;

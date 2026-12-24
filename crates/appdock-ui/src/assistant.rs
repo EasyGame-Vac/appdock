@@ -8,13 +8,13 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use rune::{TextEdit, Waker};
+use rune::{Live, TextEdit, Waker};
 use serde_json::{Value, json};
 
 use crate::theme::Viewport;
@@ -77,20 +77,64 @@ pub struct MascotDrag {
 #[derive(Clone, Debug)]
 pub struct PanelDrag {
     pub start_pointer: [f32; 2],
+    /// 按下时面板左上角的实际显示位置（滑块基准）。
     pub start_pos: [f32; 2],
+    pub current_pos: [f32; 2],
+    /// 拖动前持久化的位置，取消时恢复。
+    pub original_pos: Option<[f32; 2]>,
 }
 
-/// 小坞面板首选尺寸（按窗口可用空间夹取）。
-pub fn panel_size(viewport: Viewport) -> [f32; 2] {
-    [
-        viewport.fit_width(760.0),
-        viewport.fit_height(780.0),
-    ]
+#[derive(Clone, Debug)]
+pub struct PanelResize {
+    pub start_pointer: [f32; 2],
+    pub start_size: [f32; 2],
+    pub current_size: [f32; 2],
+    pub pos: [f32; 2],
+    pub original_size: Option<[f32; 2]>,
+    pub original_pos: Option<[f32; 2]>,
+}
+
+pub const PANEL_DEFAULT_W: f32 = 460.0;
+pub const PANEL_DEFAULT_H: f32 = 560.0;
+pub const PANEL_MIN_W: f32 = 340.0;
+pub const PANEL_MIN_H: f32 = 360.0;
+pub const PANEL_RESIZE_HANDLE: f32 = 24.0;
+
+fn panel_content_height(viewport: Viewport) -> f32 {
+    (viewport.height - crate::components::topbar::TOPBAR_HEIGHT).max(0.0)
+}
+
+/// 小坞面板最终尺寸：未保存时用默认尺寸，已保存则沿用并夹取到窗口内容区及最小可用尺寸内。
+pub fn panel_size(viewport: Viewport, saved: Option<[f32; 2]>) -> [f32; 2] {
+    let fallback = [PANEL_DEFAULT_W, PANEL_DEFAULT_H];
+    let desired = match saved {
+        Some(s) => [
+            if s[0].is_finite() { s[0] } else { fallback[0] },
+            if s[1].is_finite() { s[1] } else { fallback[1] },
+        ],
+        None => fallback,
+    };
+    let max_w = viewport.width.max(1.0);
+    let max_h = panel_content_height(viewport).max(1.0);
+    let min_w = PANEL_MIN_W.min(max_w);
+    let min_h = PANEL_MIN_H.min(max_h);
+    [desired[0].clamp(min_w, max_w), desired[1].clamp(min_h, max_h)]
+}
+
+/// 固定左上角缩放时，右下角不能超出内容区。
+pub fn clamp_panel_size_at(viewport: Viewport, pos: [f32; 2], size: [f32; 2]) -> [f32; 2] {
+    let max_w = (viewport.width - pos[0]).max(1.0);
+    let max_h = (panel_content_height(viewport) - pos[1]).max(1.0);
+    let min_w = PANEL_MIN_W.min(max_w);
+    let min_h = PANEL_MIN_H.min(max_h);
+    let w = if size[0].is_finite() { size[0] } else { min_w };
+    let h = if size[1].is_finite() { size[1] } else { min_h };
+    [w.clamp(min_w, max_w), h.clamp(min_h, max_h)]
 }
 
 /// 面板默认位置：在顶栏下方的内容区居中。
 pub fn panel_center_pos(viewport: Viewport, size: [f32; 2]) -> [f32; 2] {
-    let content_h = (viewport.height - crate::components::topbar::TOPBAR_HEIGHT).max(0.0);
+    let content_h = panel_content_height(viewport);
     [
         ((viewport.width - size[0]) * 0.5).max(0.0),
         ((content_h - size[1]) * 0.5).max(0.0),
@@ -99,9 +143,8 @@ pub fn panel_center_pos(viewport: Viewport, size: [f32; 2]) -> [f32; 2] {
 
 /// 自由拖动时把面板左上角限制在内容区可见范围内，避免拖出窗口丢失。
 pub fn clamp_panel_pos(viewport: Viewport, size: [f32; 2], pos: [f32; 2]) -> [f32; 2] {
-    let content_h = (viewport.height - crate::components::topbar::TOPBAR_HEIGHT).max(0.0);
     let max_x = (viewport.width - size[0]).max(0.0);
-    let max_y = (content_h - size[1]).max(0.0);
+    let max_y = (panel_content_height(viewport) - size[1]).max(0.0);
     let x = if pos[0].is_finite() { pos[0] } else { 0.0 };
     let y = if pos[1].is_finite() { pos[1] } else { 0.0 };
     [x.clamp(0.0, max_x), y.clamp(0.0, max_y)]
@@ -119,21 +162,32 @@ mod panel_tests {
     #[test]
     fn panel_center_pos_is_inside_content_area() {
         let viewport = vp(1440.0, 900.0);
-        let size = [760.0, 780.0];
+        let size = panel_size(viewport, None);
+        assert_eq!(size, [PANEL_DEFAULT_W, PANEL_DEFAULT_H]);
         let pos = panel_center_pos(viewport, size);
-        assert_eq!(pos, [340.0, 34.0]);
+        assert_eq!(pos, [490.0, 144.0]);
         assert_eq!(TOPBAR_HEIGHT, 52.0);
         assert!(pos[1] + size[1] <= viewport.height - TOPBAR_HEIGHT);
     }
 
     #[test]
+    fn panel_size_respects_saved_size_and_small_viewport() {
+        let viewport = vp(1440.0, 900.0);
+        assert_eq!(panel_size(viewport, Some([720.0, 680.0])), [720.0, 680.0]);
+        assert_eq!(panel_size(viewport, Some([100.0, 100.0])), [PANEL_MIN_W, PANEL_MIN_H]);
+        let small = vp(600.0, 400.0);
+        assert_eq!(panel_size(small, None), [PANEL_DEFAULT_W, 348.0]);
+        assert_eq!(panel_size(viewport, Some([9999.0, 9999.0])), [1440.0, 848.0]);
+    }
+
+    #[test]
     fn clamp_panel_pos_keeps_panel_inside_content_area() {
         let viewport = vp(1440.0, 900.0);
-        let size = [760.0, 780.0];
+        let size = panel_size(viewport, None);
         assert_eq!(clamp_panel_pos(viewport, size, [-50.0, -80.0]), [0.0, 0.0]);
         assert_eq!(
             clamp_panel_pos(viewport, size, [9999.0, 9999.0]),
-            [680.0, 68.0]
+            [980.0, 288.0]
         );
         assert_eq!(
             clamp_panel_pos(viewport, size, [f32::NAN, f32::INFINITY]),
@@ -144,30 +198,123 @@ mod panel_tests {
     #[test]
     fn clamp_panel_pos_allows_tall_panel_to_touch_content_top() {
         let viewport = vp(600.0, 400.0);
-        let size = panel_size(viewport);
-        let pos = clamp_panel_pos(viewport, size, [80.0, 80.0]);
-        assert_eq!(pos, [24.0, 0.0]);
-        assert_eq!(pos[0] + size[0], viewport.width);
+        let size = panel_size(viewport, None);
+        assert_eq!(size, [PANEL_DEFAULT_W, 348.0]);
+        assert_eq!(clamp_panel_pos(viewport, size, [80.0, 80.0]), [80.0, 0.0]);
+        assert_eq!(
+            clamp_panel_pos(viewport, size, [9999.0, 9999.0]),
+            [140.0, 0.0]
+        );
     }
 
     #[test]
-    fn drag_callbacks_move_and_clamp_panel_position() {
+    fn clamp_panel_size_at_keeps_bottom_right_in_content_area() {
+        let viewport = vp(1440.0, 900.0);
+        assert_eq!(
+            clamp_panel_size_at(viewport, [200.0, 100.0], [900.0, 900.0]),
+            [900.0, 748.0]
+        );
+        assert_eq!(
+            clamp_panel_size_at(viewport, [200.0, 100.0], [2000.0, 2000.0]),
+            [1240.0, 748.0]
+        );
+        assert_eq!(
+            clamp_panel_size_at(viewport, [200.0, 100.0], [100.0, 100.0]),
+            [PANEL_MIN_W, PANEL_MIN_H]
+        );
+        assert_eq!(
+            clamp_panel_size_at(viewport, [1400.0, 800.0], [460.0, 560.0]),
+            [40.0, 48.0]
+        );
+    }
+
+    #[test]
+    fn drag_callbacks_move_with_live_offset_and_commit_or_cancel() {
         let mut s = crate::AppState::default();
         s.assistant.panel_viewport.set([1440.0, 900.0]);
         s.assistant.panel_pos = Some([120.0, 20.0]);
+        s.assistant.panel_size = Some([460.0, 560.0]);
         s.assistant_panel_drag_start([300.0, 100.0]);
         s.assistant_panel_drag_move([340.0, 130.0]);
-        assert_eq!(s.assistant.panel_pos, Some([160.0, 50.0]));
+        assert_eq!(s.assistant.panel_live_offset.get(), [40.0, 30.0]);
+        assert_eq!(s.assistant.panel_pos, Some([120.0, 20.0]));
         s.assistant_panel_drag_move([9999.0, 9999.0]);
-        let viewport = Viewport::new(1440.0, 900.0);
-        let size = panel_size(viewport);
-        assert_eq!(
-            s.assistant.panel_pos,
-            Some(clamp_panel_pos(viewport, size, [9999.0, 9999.0]))
-        );
+        assert_eq!(s.assistant.panel_live_offset.get(), [860.0, 268.0]);
         s.assistant_panel_drag_end(true);
         assert_eq!(s.assistant.panel_pos, Some([120.0, 20.0]));
+        assert_eq!(s.assistant.panel_live_offset.get(), [0.0, 0.0]);
         assert!(s.assistant.panel_drag.is_none());
+
+        // 松手提交：位置写入状态并归零 Live 偏移，下一帧由布局 pin 接住。
+        s.assistant_panel_drag_start([300.0, 100.0]);
+        s.assistant_panel_drag_move([340.0, 130.0]);
+        s.assistant_panel_drag_end(true);
+        assert_eq!(s.assistant.panel_pos, Some([120.0, 20.0]));
+        assert_eq!(s.assistant.panel_live_offset.get(), [0.0, 0.0]);
+        assert!(s.assistant.panel_drag.is_none());
+    }
+
+    #[test]
+    fn resize_callbacks_update_live_size_and_clamp_or_cancel() {
+        let mut s = crate::AppState::default();
+        s.assistant.panel_viewport.set([1440.0, 900.0]);
+        s.assistant.panel_pos = Some([100.0, 50.0]);
+        s.assistant.panel_size = Some([460.0, 560.0]);
+        s.assistant.panel_live_w.set(460.0);
+        s.assistant.panel_live_h.set(560.0);
+        s.assistant_panel_resize_start([500.0, 500.0]);
+        s.assistant_panel_resize_move([600.0, 560.0]);
+        assert_eq!(s.assistant.panel_live_w.get(), 560.0);
+        assert_eq!(s.assistant.panel_live_h.get(), 620.0);
+        assert_eq!(s.assistant.panel_size, Some([460.0, 560.0]));
+        s.assistant_panel_resize_move([9999.0, 9999.0]);
+        assert_eq!(s.assistant.panel_live_w.get(), 1340.0);
+        assert_eq!(s.assistant.panel_live_h.get(), 798.0);
+        s.assistant_panel_resize_end(true);
+        assert_eq!(s.assistant.panel_size, Some([460.0, 560.0]));
+        assert_eq!(s.assistant.panel_pos, Some([100.0, 50.0]));
+        assert_eq!(s.assistant.panel_live_w.get(), 460.0);
+        assert_eq!(s.assistant.panel_live_h.get(), 560.0);
+        assert!(s.assistant.panel_resize.is_none());
+    }
+
+    #[test]
+    fn parses_exported_session_messages_and_model() {
+        use serde_json::json;
+        let value = json!({
+            "info": {
+                "model": { "id": "deepseek-v4.1-flash", "providerID": "opencode-go", "variant": "default" }
+            },
+            "messages": [
+                { "type": "model-switched", "model": {} },
+                { "type": "user", "text": "你好" },
+                {
+                    "type": "assistant",
+                    "content": [
+                        { "type": "reasoning", "text": "内部推理" },
+                        { "type": "tool", "name": "appdock_overview", "state": { "status": "completed" } },
+                        { "type": "tool", "name": "appdock_remove", "state": { "status": "failed" } },
+                        { "type": "text", "text": "第一段" },
+                        { "type": "text", "text": "第二段" }
+                    ]
+                },
+                { "type": "idle" }
+            ]
+        });
+        let messages = parse_exported_messages(&value).expect("解析导出消息");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0].role, AssistantRole::User);
+        assert_eq!(messages[0].text, "你好");
+        assert_eq!(messages[1].role, AssistantRole::Tool);
+        assert_eq!(messages[1].text, "调用工具：appdock_overview");
+        assert_eq!(messages[2].role, AssistantRole::Tool);
+        assert_eq!(messages[2].text, "工具失败：appdock_remove");
+        assert_eq!(messages[3].role, AssistantRole::Assistant);
+        assert_eq!(messages[3].text, "第一段第二段");
+        assert_eq!(
+            export_session_model(&value).as_deref(),
+            Some("opencode-go/deepseek-v4.1-flash")
+        );
     }
 }
 
@@ -187,8 +334,16 @@ pub struct AssistantState {
     pub mascot_drag: Option<MascotDrag>,
     /// 小坞面板左上角相对内容区（顶栏下方）的坐标；None 表示尚未拖动过，按窗口居中显示。
     pub panel_pos: Option<[f32; 2]>,
+    /// 用户缩放后的面板尺寸；None 表示使用默认尺寸。
+    pub panel_size: Option<[f32; 2]>,
     pub panel_drag: Option<PanelDrag>,
-    /// 最近一帧渲染时的窗口逻辑尺寸，供拖动边界夹取使用。
+    pub panel_resize: Option<PanelResize>,
+    /// 拖动中的实时位移（仅触发布局后的绘制偏移，不重建界面）。
+    pub panel_live_offset: Live<[f32; 2]>,
+    /// 缩放中的实时宽高（仅绑定布局尺寸，不重建界面）。
+    pub panel_live_w: Live<f32>,
+    pub panel_live_h: Live<f32>,
+    /// 最近一帧渲染时的窗口逻辑尺寸，供拖动/缩放边界夹取使用。
     pub panel_viewport: Cell<[f32; 2]>,
     pub open: bool,
     pub input: TextEdit,
@@ -262,28 +417,53 @@ fn panel_layout_path() -> PathBuf {
     crate::config_dir().join("assistant-panel.ini")
 }
 
-fn load_panel_pos() -> Option<[f32; 2]> {
-    let text = std::fs::read_to_string(panel_layout_path()).ok()?;
-    let mut x = None;
-    let mut y = None;
-    for line in text.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            match k.trim() {
-                "x" => x = v.trim().parse::<f32>().ok().filter(|v| v.is_finite()),
-                "y" => y = v.trim().parse::<f32>().ok().filter(|v| v.is_finite()),
-                _ => {}
-            }
-        }
-    }
-    Some([x?.max(0.0), y?.max(0.0)])
+struct PanelLayout {
+    pos: Option<[f32; 2]>,
+    size: Option<[f32; 2]>,
 }
 
-pub fn save_panel_pos(pos: [f32; 2]) {
+fn load_panel_layout() -> PanelLayout {
+    let mut pos = None;
+    let mut size = None;
+    if let Ok(text) = std::fs::read_to_string(panel_layout_path()) {
+        let mut x = None;
+        let mut y = None;
+        let mut w = None;
+        let mut h = None;
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let val = v.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+                match k.trim() {
+                    "x" => x = val,
+                    "y" => y = val,
+                    "w" => w = val,
+                    "h" => h = val,
+                    _ => {}
+                }
+            }
+        }
+        if let (Some(x), Some(y)) = (x, y) {
+            pos = Some([x.max(0.0), y.max(0.0)]);
+        }
+        if let (Some(w), Some(h)) = (w, h) {
+            size = Some([w, h]);
+        }
+    }
+    PanelLayout { pos, size }
+}
+
+pub fn save_panel_layout(pos: [f32; 2], size: [f32; 2]) {
     let path = panel_layout_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let text = format!("x={:.1}\ny={:.1}\n", pos[0].max(0.0), pos[1].max(0.0));
+    let text = format!(
+        "x={:.1}\ny={:.1}\nw={:.1}\nh={:.1}\n",
+        pos[0].max(0.0),
+        pos[1].max(0.0),
+        size[0].max(0.0),
+        size[1].max(0.0)
+    );
     let _ = std::fs::write(path, text);
 }
 
@@ -323,7 +503,10 @@ impl Default for AssistantState {
         let (tx, rx) = channel();
         let session_id = load_last_session();
         let (mascot_right, mascot_bottom, mascot_docked) = load_mascot_layout();
-        let panel_pos = load_panel_pos();
+        let layout = load_panel_layout();
+        let init_size = layout
+            .size
+            .unwrap_or([PANEL_DEFAULT_W, PANEL_DEFAULT_H]);
         Self {
             mascot_right,
             mascot_bottom,
@@ -334,8 +517,13 @@ impl Default for AssistantState {
             mascot_hovering: false,
             mascot_tilt: 0.0,
             mascot_drag: None,
-            panel_pos,
+            panel_pos: layout.pos,
+            panel_size: layout.size,
             panel_drag: None,
+            panel_resize: None,
+            panel_live_offset: Live::new([0.0, 0.0]),
+            panel_live_w: Live::new(init_size[0]),
+            panel_live_h: Live::new(init_size[1]),
             panel_viewport: Cell::new([1440.0, 900.0]),
             open: false,
             input: TextEdit::default(),
@@ -564,9 +752,8 @@ impl AssistantState {
         let cwd = Self::workspace_dir();
         let tx = self.tx.clone();
         let wake = self.waker.clone();
-        let child_slot = self.child.clone();
         thread::spawn(move || {
-            list_sessions_job(bin, cwd, tx, wake, child_slot);
+            list_sessions_job(bin, cwd, tx, wake);
         });
     }
 
@@ -587,9 +774,8 @@ impl AssistantState {
         let cwd = Self::workspace_dir();
         let tx = self.tx.clone();
         let wake = self.waker.clone();
-        let child_slot = self.child.clone();
         thread::spawn(move || {
-            load_session_job(bin, cwd, session_id, tx, wake, child_slot);
+            load_session_job(bin, cwd, session_id, tx, wake);
         });
     }
 
@@ -876,16 +1062,23 @@ fn run_protocol(
                         }
                     }
                     "tool_call" => {
-                        if let Some(title) = update.get("title").and_then(|v| v.as_str()) {
-                            emit(AssistantEvent::ToolCall(format!("调用工具：{title}")));
-                        }
+                        let name = update
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| update.get("title").and_then(|v| v.as_str()))
+                            .unwrap_or("tool");
+                        let args = update.get("rawInput").cloned().unwrap_or(Value::Null);
+                        emit(AssistantEvent::ToolCall(tool_step_label(name, &args)));
                     }
                     "tool_call_update" => {
                         let status = update.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                        if status == "failed"
-                            && let Some(title) = update.get("title").and_then(|v| v.as_str())
-                        {
-                            emit(AssistantEvent::ToolCall(format!("工具失败：{title}")));
+                        if status == "failed" {
+                            let name = update
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| update.get("title").and_then(|v| v.as_str()))
+                                .unwrap_or("工具");
+                            emit(AssistantEvent::ToolCall(format!("工具失败 · {name}")));
                         }
                     }
                     _ => {}
@@ -1054,29 +1247,11 @@ fn run_protocol(
     }
 }
 
-struct AcpConn {
-    stdin: std::process::ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
-}
-
-fn finish_child(slot: &Arc<Mutex<Option<Child>>>) {
-    if let Ok(mut slot) = slot.lock()
-        && let Some(mut child) = slot.take()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-fn start_acp(
-    bin: &PathBuf,
-    cwd: &PathBuf,
-    child_slot: &Arc<Mutex<Option<Child>>>,
-) -> Result<AcpConn, String> {
+fn run_opencode_json(bin: &Path, cwd: &Path, args: &[&str]) -> Result<Value, String> {
     let mut cmd = Command::new(bin);
-    cmd.arg("acp")
+    cmd.args(args)
         .current_dir(cwd)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -1084,65 +1259,37 @@ fn start_acp(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("无法启动 OpenCode ACP：{e}"))?;
-    let mut stdin = child.stdin.take().ok_or("无法打开 OpenCode ACP 输入流")?;
-    let stdout = child.stdout.take().ok_or("无法读取 OpenCode ACP 输出流")?;
-    if let Some(stderr) = child.stderr.take() {
-        thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for _ in reader.lines() {}
-        });
+    let out = cmd
+        .output()
+        .map_err(|e| format!("无法运行 OpenCode CLI（{}）：{e}", bin.display()))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .unwrap_or("无错误输出");
+        return Err(format!(
+            "OpenCode CLI 执行失败（{}）：{detail}",
+            out.status
+        ));
     }
-    if let Ok(mut slot) = child_slot.lock() {
-        *slot = Some(child);
-    }
-    let mut reader = BufReader::new(stdout);
-    write_json(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": 1,
-                "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-                "clientInfo": { "name": "AppDock", "version": env!("CARGO_PKG_VERSION") }
-            }
-        }),
-    )?;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("OpenCode ACP 进程提前退出；请确认 OpenCode 已登录并可用".into());
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        if msg.get("method").is_some() {
-            if let Some(id) = msg.get("id") {
-                let _ = write_json(
-                    &mut stdin,
-                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"unsupported during initialize"}}),
-                );
-            }
-            continue;
-        }
-        if msg.get("id").and_then(|v| v.as_u64()) == Some(1) {
-            if let Some(err) = msg.get("error") {
-                return Err(format!(
-                    "OpenCode ACP 初始化失败：{}",
-                    err.get("message").and_then(|v| v.as_str()).unwrap_or("未知错误")
-                ));
-            }
-            return Ok(AcpConn { stdin, reader });
-        }
-    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("解析 OpenCode 输出失败：{e}"))
 }
 
 fn session_time(item: &Value) -> Option<String> {
-    for key in ["updatedAt", "updated_at", "time", "createdAt", "created_at"] {
+    for key in [
+        "updatedAt",
+        "updated_at",
+        "updated",
+        "time",
+        "createdAt",
+        "created_at",
+        "created",
+    ] {
         match item.get(key) {
             Some(Value::String(s)) if !s.trim().is_empty() => return Some(s.clone()),
             Some(Value::Number(n)) => return Some(n.to_string()),
@@ -1152,90 +1299,102 @@ fn session_time(item: &Value) -> Option<String> {
     None
 }
 
-#[allow(unused_mut)]
 fn list_sessions_job(
     bin: PathBuf,
     cwd: PathBuf,
     tx: Sender<AssistantEvent>,
     wake: Option<Waker>,
-    child_slot: Arc<Mutex<Option<Child>>>,
 ) {
-    let mut emit = |ev: AssistantEvent| {
+    let emit = |ev: AssistantEvent| {
         let _ = tx.send(ev);
         if let Some(wake) = &wake {
             wake();
         }
     };
     let result = (|| -> Result<(), String> {
-        let mut conn = start_acp(&bin, &cwd, &child_slot)?;
-        write_json(
-            &mut conn.stdin,
-            &json!({
-                "jsonrpc":"2.0","id":2,"method":"session/list",
-                "params":{ "cwd": cwd.to_string_lossy() }
-            }),
-        )?;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = conn.reader.read_line(&mut line).map_err(|e| e.to_string())?;
-            if n == 0 {
-                return Err("读取历史会话时 OpenCode ACP 退出".into());
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if msg.get("method").is_some() {
-                if let Some(id) = msg.get("id") {
-                    let _ = write_json(
-                        &mut conn.stdin,
-                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"unsupported"}}),
-                    );
-                }
-                continue;
-            }
-            if msg.get("id").and_then(|v| v.as_u64()) == Some(2) {
-                if let Some(err) = msg.get("error") {
-                    return Err(format!(
-                        "读取历史会话失败：{}",
-                        err.get("message").and_then(|v| v.as_str()).unwrap_or("未知错误")
-                    ));
-                }
-                let result = msg.get("result").cloned().unwrap_or(Value::Null);
-                let sessions: Vec<AssistantSessionInfo> = result
-                    .get("sessions")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|item| {
-                                let id = item
-                                    .get("sessionId")
-                                    .or_else(|| item.get("id"))
-                                    .and_then(|v| v.as_str())?
-                                    .to_string();
-                                let title = item
-                                    .get("title")
-                                    .and_then(|v| v.as_str())
-                                    .filter(|t| !t.trim().is_empty())
-                                    .unwrap_or("未命名会话")
-                                    .to_string();
-                                Some(AssistantSessionInfo {
-                                    id,
-                                    title,
-                                    updated_at: session_time(item),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                emit(AssistantEvent::Sessions(sessions));
-                return Ok(());
-            }
-        }
+        let value = run_opencode_json(&bin, &cwd, &["session", "list", "--format", "json"])?;
+        let arr = value
+            .as_array()
+            .ok_or("OpenCode 会话列表格式无效（缺少 JSON 数组）")?;
+        let sessions: Vec<AssistantSessionInfo> = arr
+            .iter()
+            .filter_map(|item| {
+                let id = item
+                    .get("id")
+                    .or_else(|| item.get("sessionId"))
+                    .and_then(|v| v.as_str())?
+                    .to_string();
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or("未命名会话")
+                    .to_string();
+                Some(AssistantSessionInfo {
+                    id,
+                    title,
+                    updated_at: session_time(item),
+                })
+            })
+            .collect();
+        emit(AssistantEvent::Sessions(sessions));
+        Ok(())
     })();
-    finish_child(&child_slot);
     if let Err(err) = result {
         emit(AssistantEvent::Error(err));
+    }
+}
+
+/// 把 ACP 工具调用整理成可读的「执行过程」步骤，而不是裸露的 `调用工具：xxx`。
+pub(crate) fn tool_step_label(name: &str, args: &Value) -> String {
+    let short = name.strip_prefix("appdock_").unwrap_or(name);
+    let count = |key: &str| -> String {
+        args.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| format!("{} 项", a.len()))
+            .unwrap_or_default()
+    };
+    match short {
+        "get_console_layout" => "读取桌面布局".into(),
+        "overview" => "读取整体概况".into(),
+        "list_apps" => {
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| format!("「{v}」"))
+                .unwrap_or_default();
+            format!("查询软件列表{q}")
+        }
+        "apply_console_order" => {
+            let preview = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+            let page = args
+                .get("page")
+                .and_then(|v| v.as_u64())
+                .map(|p| format!(" · 第 {} 页", p + 1))
+                .unwrap_or_default();
+            let n = count("order");
+            if preview {
+                format!("预览桌面排序{page}（{n}）")
+            } else {
+                format!("应用桌面排序{page}（{n}）")
+            }
+        }
+        "plan_merge_apps_to_folder" => format!("规划应用归组（{}）", count("app_ids")),
+        "list_widgets" => "读取可用组件列表".into(),
+        "plan_add_widget" => {
+            let key = args
+                .get("widget")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| format!("「{v}」"))
+                .unwrap_or_default();
+            format!("预览添加桌面组件{key}")
+        }
+        "confirm_plan" => "打开原生确认框".into(),
+        other if other.starts_with("plan_") => format!("生成确认计划 · {other}"),
+        other if other.starts_with("plugin_") => format!("调用插件工具 · {}", &other[7..]),
+        other => format!("调用工具 · {other}"),
     }
 }
 
@@ -1252,92 +1411,120 @@ fn push_history_chunk(messages: &mut Vec<AssistantMessage>, role: AssistantRole,
     }
 }
 
-#[allow(unused_mut)]
+fn export_session_model(value: &Value) -> Option<String> {
+    let model = value.get("info")?.get("model")?;
+    let id = model.get("id").and_then(|v| v.as_str())?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let provider = model
+        .get("providerID")
+        .or_else(|| model.get("providerId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    Some(match provider {
+        Some(provider) => format!("{provider}/{id}"),
+        None => id.to_string(),
+    })
+}
+
+fn parse_exported_messages(value: &Value) -> Result<Vec<AssistantMessage>, String> {
+    let arr = value
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .ok_or("OpenCode 会话导出缺少 messages 数组")?;
+    let mut messages: Vec<AssistantMessage> = Vec::new();
+    for msg in arr {
+        match msg.get("type").and_then(|v| v.as_str()) {
+            Some("user") => {
+                if let Some(text) = msg.get("text").and_then(|v| v.as_str())
+                    && !text.is_empty()
+                {
+                    push_history_chunk(&mut messages, AssistantRole::User, text);
+                }
+            }
+            Some("assistant") => {
+                if let Some(content) = msg.get("content").and_then(|v| v.as_array()) {
+                    for part in content {
+                        match part.get("type").and_then(|v| v.as_str()) {
+                            Some("text") => {
+                                if let Some(text) = part.get("text").and_then(|v| v.as_str())
+                                    && !text.is_empty()
+                                {
+                                    push_history_chunk(&mut messages, AssistantRole::Assistant, text);
+                                }
+                            }
+                            Some("tool") => {
+                                let title = part
+                                    .get("title")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .or_else(|| {
+                                        part.get("name")
+                                            .and_then(|v| v.as_str())
+                                            .filter(|t| !t.trim().is_empty())
+                                    })
+                                    .unwrap_or("未命名工具");
+                                let failed = part
+                                    .pointer("/state/status")
+                                    .and_then(|v| v.as_str())
+                                    == Some("failed");
+                                messages.push(AssistantMessage {
+                                    role: AssistantRole::Tool,
+                                    text: if failed {
+                                        format!("工具失败：{title}")
+                                    } else {
+                                        format!("调用工具：{title}")
+                                    },
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if let Some(text) = msg.get("text").and_then(|v| v.as_str())
+                    && !text.is_empty()
+                {
+                    push_history_chunk(&mut messages, AssistantRole::Assistant, text);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(messages)
+}
+
 fn load_session_job(
     bin: PathBuf,
     cwd: PathBuf,
     wanted_session: String,
     tx: Sender<AssistantEvent>,
     wake: Option<Waker>,
-    child_slot: Arc<Mutex<Option<Child>>>,
 ) {
-    let mut emit = |ev: AssistantEvent| {
+    let emit = |ev: AssistantEvent| {
         let _ = tx.send(ev);
         if let Some(wake) = &wake {
             wake();
         }
     };
     let result = (|| -> Result<(), String> {
-        let mut conn = start_acp(&bin, &cwd, &child_slot)?;
-        write_json(
-            &mut conn.stdin,
-            &json!({
-                "jsonrpc":"2.0","id":2,"method":"session/load",
-                "params":{ "sessionId": wanted_session, "cwd": cwd.to_string_lossy(), "mcpServers": [] }
-            }),
+        // 直接从 OpenCode 的会话存储导出，而不是走 ACP session/load：
+        // 大数据库下 ACP 会初始化整套会话运行时再回放，耗时可达数秒到十余秒；
+        // export 只读取该会话数据，通常亚秒级返回。
+        let value = run_opencode_json(
+            &bin,
+            &cwd,
+            &["session", "export", wanted_session.as_str()],
         )?;
-        let mut messages: Vec<AssistantMessage> = Vec::new();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = conn.reader.read_line(&mut line).map_err(|e| e.to_string())?;
-            if n == 0 {
-                return Err("加载历史会话时 OpenCode ACP 退出".into());
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if msg.get("method").is_some() {
-                if let Some(id) = msg.get("id") {
-                    let _ = write_json(
-                        &mut conn.stdin,
-                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"unsupported during replay"}}),
-                    );
-                    continue;
-                }
-                if let Some(update) = msg.pointer("/params/update") {
-                    match update.get("sessionUpdate").and_then(|v| v.as_str()).unwrap_or("") {
-                        "user_message_chunk" => {
-                            if let Some(t) = update.pointer("/content/text").and_then(|v| v.as_str()) {
-                                push_history_chunk(&mut messages, AssistantRole::User, t);
-                            }
-                        }
-                        "agent_message_chunk" => {
-                            if let Some(t) = update.pointer("/content/text").and_then(|v| v.as_str()) {
-                                push_history_chunk(&mut messages, AssistantRole::Assistant, t);
-                            }
-                        }
-                        "tool_call" => {
-                            if let Some(title) = update.get("title").and_then(|v| v.as_str()) {
-                                messages.push(AssistantMessage {
-                                    role: AssistantRole::Tool,
-                                    text: format!("调用工具：{title}"),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                continue;
-            }
-            if msg.get("id").and_then(|v| v.as_u64()) == Some(2) {
-                if let Some(err) = msg.get("error") {
-                    return Err(format!(
-                        "加载历史会话失败：{}",
-                        err.get("message").and_then(|v| v.as_str()).unwrap_or("未知错误")
-                    ));
-                }
-                let model = msg.get("result").and_then(extract_model);
-                emit(AssistantEvent::HistoryLoaded {
-                    session_id: wanted_session,
-                    messages,
-                    model,
-                });
-                return Ok(());
-            }
-        }
+        let messages = parse_exported_messages(&value)?;
+        let model = export_session_model(&value);
+        emit(AssistantEvent::HistoryLoaded {
+            session_id: wanted_session,
+            messages,
+            model,
+        });
+        Ok(())
     })();
-    finish_child(&child_slot);
     if let Err(err) = result {
         emit(AssistantEvent::Error(err));
     }

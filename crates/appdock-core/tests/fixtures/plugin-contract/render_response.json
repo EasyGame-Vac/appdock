@@ -27,7 +27,8 @@
             "changeAction": "save",
             "changeArgs": {"silent": true},
             "changeDelayMs": 600,
-            "grow": true
+            "grow": true,
+            "markdown": true
           },
           {
             "type": "button",
@@ -38,6 +39,15 @@
             "action": "commit",
             "args": {"draft": true},
             "primary": true
+          },
+          {
+            "type": "button",
+            "key": "refresh-button",
+            "label": "刷新",
+            "icon": "refresh",
+            "iconOnly": true,
+            "tone": "default",
+            "action": "refresh"
           },
           {
             "type": "checkbox",

@@ -736,9 +736,11 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
         .child(folder_tile);
     let folder_glow = el()
         .key(format!("folder-hover-glow-{item_id}"))
-        .pin(Some(-4.0), Some(-1.0), Some(-4.0), Some(4.0))
-        .radius(20.0)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(16.0)
         .fill(accent_color().alpha(0.10))
+        .group_scale(1.012)
+        .group_press_scale(0.96)
         .shadow(10.0, 22.0, accent_color().alpha(0.20))
         .inert()
         .group_opacity(0.0, 1.0);
@@ -885,11 +887,13 @@ fn widget_header(item_id: u64, title: String, ic: &'static Icon) -> El {
 
 /// 小组件卡片悬停时淡入的额外阴影 / 强调色光晕层，放在卡片背后只做合成动画。
 /// 必须与卡片保持同一矩形边界：阴影只画在自身圆角框外，若外扩就会在卡片与阴影间留出透明缝隙。
-fn card_hover_shadow(item_id: u64) -> El {
+fn card_hover_shadow(item_id: u64, pressed: bool) -> El {
     el().key(format!("card-hover-shadow-{item_id}"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(16.0)
         .fill(accent_color().alpha(0.07))
+        .scale(if pressed { 0.985 } else { 1.0 })
+        .scale_motion(Curve::tween(0.08, Easing::EASE_OUT))
         .shadow(14.0, 24.0, black(if is_dark() { 0.30 } else { 0.12 }))
         .inert()
         .group_opacity(0.0, 1.0)
@@ -979,7 +983,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
     } else {
         inner
     };
-    let hover_shadow = card_hover_shadow(item_id);
+    let hover_shadow = card_hover_shadow(item_id, card_pressed);
     let mut root = col()
         .key(if ghost {
             format!("desk-drag-ghost-item-{item_id}")
@@ -1190,7 +1194,7 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     } else {
         inner
     };
-    let hover_shadow = card_hover_shadow(item_id);
+    let hover_shadow = card_hover_shadow(item_id, card_pressed);
     let mut root = col()
         .key(if ghost {
             format!("desk-drag-ghost-item-{item_id}")

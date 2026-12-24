@@ -46,12 +46,37 @@ pub enum AiPlanKind {
     UninstallPlugin {
         plugin_id: String,
     },
+    ConsoleOrder {
+        order: Vec<u64>,
+        page: Option<usize>,
+        allow_cross_page: Option<bool>,
+        lock_items: Vec<u64>,
+    },
+    MergeAppsToFolder {
+        app_ids: Vec<u64>,
+        name: Option<String>,
+    },
+    AddWidget {
+        target: crate::console::AiWidgetTarget,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub enum AiPluginSource {
     Local { dir: PathBuf },
     GitHub { source: appdock_core::github::GitHubSource },
+}
+
+/// 可撤销桌面操作的「内联确认条」差异内容；有值时不再弹全屏居中模态。
+#[derive(Clone, Debug)]
+pub struct AiInlineDiff {
+    pub title: String,
+    pub summary: String,
+    pub lines: Vec<String>,
+    pub note: String,
+    pub apply_label: String,
+    /// 全局排序时提供一键改为「仅整理当前页」的快捷按钮。
+    pub quick_page: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +87,7 @@ pub struct AiPlan {
     pub summary: String,
     pub lines: Vec<String>,
     pub risks: Vec<String>,
+    pub diff: Option<AiInlineDiff>,
     pub created_at: f64,
     pub expires_at: f64,
 }
@@ -374,7 +400,7 @@ fn handle_connection(
             })
         }
         "ping" => json!({"jsonrpc":"2.0","id":id,"result":{}}),
-        "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools": mcp_tools()}}),
+        "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools": mcp_tools_runtime()}}),
         "tools/call" => {
             if !enabled.load(Ordering::Relaxed) {
                 json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"AppDock AI 接入已在设置中关闭"}],"isError":true}})
@@ -408,6 +434,13 @@ fn handle_connection(
         }),
     };
     write_http(&mut stream, "200 OK", extra, &response.to_string());
+}
+
+/// 运行期 MCP 工具列表：内置 AppDock 工具 + 已启用插件通过 `mcpTools` 声明的工具。
+pub fn mcp_tools_runtime() -> Vec<Value> {
+    let mut tools = mcp_tools();
+    tools.extend(crate::plugins::runtime_mcp_tool_values());
+    tools
 }
 
 fn tool(name: &str, description: &str, read_only: bool, destructive: bool, schema: Value) -> Value {
@@ -538,6 +571,27 @@ pub fn mcp_tools() -> Vec<Value> {
             json!({"type":"object","properties":{"app_id": app_id},"required":["app_id"],"additionalProperties":false}),
         ),
         tool(
+            "list_widgets",
+            "列出可添加到控制台桌面的小组件（内置 / 外部插件 / 系统功能卡）及当前桌面数量，返回 widget key、标题、图标、默认与最小尺寸。",
+            true,
+            false,
+            no_args.clone(),
+        ),
+        tool(
+            "plan_add_widget",
+            "为向控制台桌面新增一个小组件生成预览与内联确认计划（不执行）。widget 来自 list_widgets 的 key（如 \"system\"、\"core.dev-projects:projects\"、\"notes.notes:notes\"）；必须再调用 confirm_plan 由用户在 AppDock 内联确认条点应用或取消后才添加，可撤销。",
+            true,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "widget":{"type":"string","description":"list_widgets 返回的 widget key"}
+                },
+                "required":["widget"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
             "remove_app_from_desktop",
             "从控制台桌面移除指定 App（仅移出桌面，可在 AppDock 撤销条撤销；不卸载软件）。",
             false,
@@ -602,16 +656,34 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "apply_console_order",
-            "预览或应用控制台桌面对象顺序（排序）。默认 dry_run=true 仅返回预览；dry_run=false 应用后可通过 AppDock 撤销条撤销。",
+            "预览或应用控制台桌面对象顺序（排序）。默认 dry_run=true 在主界面显示落位预览并返回每页紧凑度；dry_run=false 生成原生确认计划，确认后应用且可按轮次撤销。支持 page 限定单页、allow_cross_page=false 禁止跨页、lock_items 锁定指定桌面项位置。",
             false,
             false,
             json!({
                 "type":"object",
                 "properties":{
-                    "order":{"type":"array","items":{"type":"integer"},"description":"全部桌面项 ID 的目标顺序（来自 get_console_layout 的 item_id）"},
-                    "dry_run":{"type":"boolean","description":"默认 true 仅预览；false 才真正应用"}
+                    "order":{"type":"array","items":{"type":"integer"},"description":"目标顺序：默认需给出全部桌面项 ID 的完整排列；指定 page 时给出该页 item_id 的排列"},
+                    "dry_run":{"type":"boolean","description":"默认 true 仅显示落位预览；false 生成确认计划"},
+                    "page":{"type":"integer","minimum":0,"description":"可选：只整理指定页（从 0 开始），保持其他页不变"},
+                    "allow_cross_page":{"type":"boolean","description":"false 时保持每个桌面项所在页不变"},
+                    "lock_items":{"type":"array","items":{"type":"integer"},"description":"可选：这些 item_id 保持当前槽位不动"}
                 },
                 "required":["order"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
+            "plan_merge_apps_to_folder",
+            "为把多个桌面 App 合并成一个文件夹生成计划（不执行）。必须至少 2 个 App 桌面项 item_id（来自 get_console_layout），再调用 confirm_plan 由用户在 AppDock 原生弹窗确认后执行。",
+            true,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "app_ids":{"type":"array","items":{"type":"integer"},"minItems":2,"description":"要合并的 App 桌面项 item_id（至少 2 个）"},
+                    "name":{"type":"string","description":"可选：新文件夹名称（1–24 个字符）"}
+                },
+                "required":["app_ids"],
                 "additionalProperties":false
             }),
         ),

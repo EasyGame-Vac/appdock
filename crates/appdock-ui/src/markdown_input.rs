@@ -1,16 +1,12 @@
-//! 编辑态 Markdown 结构化识别：把笔记输入框里的原始 Markdown 文本解析成
+//! 编辑态 Markdown 结构化识别：把声明了 markdown 的多行输入框里的原始 Markdown 文本解析成
 //! `TextEdit` 的行内 marks 与逐行 blocks（只影响显示与编辑行为，不改变文本）。
 //!
-//! 与预览的轻量 Markdown 渲染保持一致：标题、列表、引用、代码块、分隔线走 blocks，
+//! 与预览的轻量 Markdown 渲染保持一致：标题、代码块走 blocks（不额外绘制列表/引用/分隔线
+//! 记号，避免在源码编辑器里和原始 Markdown 标记重复），
 //! 粗体、斜体、删除线、行内代码与链接走行内 marks。解析是单次线性扫描，
 //! 分隔符用开关栈配对，未闭合的分隔符保持普通文本。
 
 use rune::{Block, Mark, MarkRange, TextEdit};
-
-/// 笔记插件的多行输入框才做 Markdown 结构化识别。
-pub(crate) fn is_notes_plugin(plugin_id: &str) -> bool {
-    plugin_id == appdock_core::plugins::NOTES_PLUGIN_ID
-}
 
 /// 重新解析 `edit` 的文本并设置 marks / blocks。
 ///
@@ -167,47 +163,9 @@ fn block_lines(text: &str) -> Vec<Block> {
             blocks.push(Block::Heading(hash as u8));
             continue;
         }
-        if is_rule(trimmed) {
-            blocks.push(Block::Rule);
-            continue;
-        }
-        if trimmed.starts_with('>') {
-            blocks.push(Block::Quote);
-            continue;
-        }
-        let indent = line.len() - line.trim_start().len();
-        let level = (indent / 2).min(3) as u8;
-        if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
-            blocks.push(Block::Bullet(level));
-            continue;
-        }
-        if is_numbered_item(trimmed) {
-            blocks.push(Block::Numbered(level));
-            continue;
-        }
         blocks.push(Block::Paragraph);
     }
     blocks
-}
-
-fn is_rule(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    bytes.len() >= 3
-        && matches!(bytes[0], b'-' | b'*' | b'_')
-        && bytes.iter().all(|b| *b == bytes[0])
-}
-
-fn is_numbered_item(line: &str) -> bool {
-    let digits = line.chars().take_while(char::is_ascii_digit).count();
-    digits > 0
-        && line
-            .chars()
-            .nth(digits)
-            .is_some_and(|c| c == '.' || c == ')')
-        && line
-            .chars()
-            .nth(digits + 1)
-            .is_some_and(|c| c == ' ' || c == '\t')
 }
 
 #[cfg(test)]
@@ -255,19 +213,19 @@ mod tests {
     }
 
     #[test]
-    fn blocks_cover_headings_lists_quotes_code_and_rules() {
+    fn blocks_styles_headings_and_code_without_duplicate_list_markers() {
         let blocks = block_lines("# h\n- item\n1. num\n> quote\n```\ncode\n```\n---\nplain");
         assert_eq!(
             blocks,
             vec![
                 Block::Heading(1),
-                Block::Bullet(0),
-                Block::Numbered(0),
-                Block::Quote,
+                Block::Paragraph,
+                Block::Paragraph,
+                Block::Paragraph,
                 Block::Code,
                 Block::Code,
                 Block::Code,
-                Block::Rule,
+                Block::Paragraph,
                 Block::Paragraph,
             ]
         );

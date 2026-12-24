@@ -107,20 +107,21 @@ my-plugin/
 
 ### 布局与基础节点
 
-- `col` / `row`：布局容器。字段：`gap`、`align`、`justify`、`wrap`（仅 row）、`grow`、`width`、`height`、`padX`、`padY`、`scroll`、`surface`（`panel` / `muted` / `header`）、`children`。
+- `col` / `row`：布局容器。字段：`gap`、`align`、`justify`、`wrap`（仅 row）、`grow`、`width`、`height`、`padX`、`padY`、`radius`、`scroll`、`surface`（`card` / `panel` / `muted` / `header`）、`children`。
 - `spacer`：占位。
 - `divider`：分隔线。
-- `text`：`text`、`tone`、`size`（`body` / `small` / `micro` / `title`）、`grow`、`truncate`、`wrap`、`maxLines`、`mono`、`background`。
+- `text`：`text`、`tone`、`size`（`body` / `small` / `micro` / `title`）、`grow`、`truncate`、`wrap`、`maxLines`、`mono`、`background`、`markdown`（`true` 时按轻量 Markdown 渲染：标题、列表、任务项、引用、表格、分隔线、删除线、行内代码；`[标签](url)` / `<https://…>` 链接可点击打开；代码围栏按声明语言做语法高亮；支持独立图片 `![alt](src)` / `<img>`，来源支持 http/https 异步加载、data URI、`file://` / 本地路径以及相对插件数据目录的路径；支持脚注 `[^id]` 与 `[^id]: 说明`，引用可点击跳转、脚注可点击返回；支持安全的内联 HTML 子集与常见块级标签 `p` / `div` / `h1`–`h6` / `hr` / `blockquote` / `ul` / `ol` / `li`，`script` / `style` / 注释会被忽略）。
 - `badge`：`text`、`tone`、`dot`。
 - `icon`：`name`、`size`、`tone`（名称必须在图标白名单内）。
 - `progress`：`value`（0..1）、`tone`。
 
 ### 交互节点
 
-- `input`：`key`、`value`、`placeholder`、`label`、`multiline`、`submitAction`、`submitArgs`、`changeAction`、`changeArgs`、`changeDelayMs`、`grow`
-  - 多行且 `grow: true` 时铺满剩余高度（笔记插件使用）
+- `input`：`key`、`value`、`placeholder`、`label`、`multiline`、`submitAction`、`submitArgs`、`changeAction`、`changeArgs`、`changeDelayMs`、`grow`、`markdown`
+  - 多行且 `grow: true` 时铺满剩余高度（适合笔记类组件）
+  - 多行且 `markdown: true` 时启用编辑态 Markdown 结构识别：标题、代码块等按行 blocks，粗体 / 斜体 / 删除线 / 行内代码 / 链接等行内 marks（列表 / 引用 / 分隔线保留原始 Markdown 标记，避免与宿主富文本记号重复；只影响编辑显示，不改变文本内容）
   - `changeDelayMs` 范围 100–10000，默认 600
-- `button`：`key`、`label`、`icon`、`tone`、`disabled`、`action`、`args`、`grow`、`primary`、`align`（`start` / `center`）
+- `button`：`key`、`label`（可访问名称/按钮文字）、`icon`、`iconOnly`（仅显示图标，28×28 方形按钮，需提供 `icon`）、`tone`、`disabled`、`action`、`args`、`grow`、`primary`、`align`（`start` / `center`）
 - `checkbox`：`key`、`checked`、`label`、`action`、`args`、`disabled`
   - 宿主会先乐观翻转视觉状态，插件成功返回权威 UI 后覆盖；失败回滚并显示错误
 - `dialog`：页面内模态弹窗，`key`、`title`（必填）、`icon?`、`tone`、`width`（320–900，默认 560）、`dismissAction?`、`dismissArgs?`、`children`

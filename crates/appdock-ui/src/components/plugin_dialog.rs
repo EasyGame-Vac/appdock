@@ -197,6 +197,7 @@ pub(crate) fn build_dialog_overlays(
                 height: None,
                 pad_x: None,
                 pad_y: None,
+                radius: None,
                 scroll: false,
                 surface: PluginSurface::None,
                 drag: None,
@@ -385,6 +386,7 @@ mod tests {
             pages: Vec::new(),
             themes: Vec::new(),
             locales: Vec::new(),
+            mcp_tools: Vec::new(),
             dir: std::path::PathBuf::from("test-widget"),
         };
         s.plugins.plugins = vec![crate::plugins::PluginInfo {
@@ -478,6 +480,7 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,

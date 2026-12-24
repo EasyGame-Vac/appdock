@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use appdock_core::github::{self, GitHubSource, IndexEntry};
 use appdock_core::plugins::{
-    self, HostContext, PluginActionResponse, PluginManifest, PluginMessage, PluginPageDef,
-    PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec, PluginThemeDef,
-    PluginUiNode, PluginWidgetDef,
+    self, HostContext, PluginActionResponse, PluginManifest, PluginMcpToolDef, PluginMessage,
+    PluginPageDef, PluginRenderResponse, PluginTaskEvent, PluginTaskOutcome, PluginTaskSpec,
+    PluginThemeDef, PluginUiNode, PluginWidgetDef,
 };
 use appdock_core::{ToastIcon, ToastKind};
 use rune::{TextEdit, Waker};
@@ -266,7 +266,7 @@ enum PluginMsg {
     },
 }
 
-fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String, bool)>) {
+fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String, bool, bool)>) {
     match node {
         PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => {
             for child in &layout.children {
@@ -282,14 +282,69 @@ fn collect_input_defs(node: &PluginUiNode, out: &mut Vec<(String, String, bool)>
             key,
             value,
             multiline,
+            markdown,
             ..
         } => {
-            if !out.iter().any(|(existing, _, _)| existing == key) {
-                out.push((key.clone(), value.clone(), *multiline));
+            if !out.iter().any(|(existing, _, _, _)| existing == key) {
+                out.push((key.clone(), value.clone(), *multiline, *markdown));
             }
         }
         _ => {}
     }
+}
+
+fn sanitize_mcp_ident(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// 插件 MCP 工具在宿主本地 MCP Server 中的暴露名（统一 `appdock_` 前缀，符合助手工具允许列表）。
+pub fn mcp_tool_host_name(plugin_id: &str, tool_name: &str) -> String {
+    format!(
+        "appdock_plugin_{}_{}",
+        sanitize_mcp_ident(plugin_id),
+        sanitize_mcp_ident(tool_name)
+    )
+}
+
+/// 供 MCP HTTP 线程在 `tools/list` 时动态读取当前磁盘上已启用插件声明的工具。
+/// 与 `PluginState` 的启用状态使用同一份 `plugins.ini`，避免跨线程共享可变宿主状态。
+pub fn runtime_mcp_tool_values() -> Vec<Value> {
+    let disabled = load_disabled();
+    let mut out = Vec::new();
+    for entry in plugins::discover_plugins() {
+        let Some(manifest) = entry.manifest else {
+            continue;
+        };
+        if disabled.contains(&manifest.id) {
+            continue;
+        }
+        for tool in &manifest.mcp_tools {
+            let description = if tool.description.is_empty() {
+                format!("插件「{}」工具：{}", manifest.name, tool.title)
+            } else {
+                format!("插件「{}」：{}", manifest.name, tool.description)
+            };
+            out.push(json!({
+                "name": mcp_tool_host_name(&manifest.id, &tool.name),
+                "description": description,
+                "inputSchema": tool.input_schema,
+                "annotations": {
+                    "readOnlyHint": tool.read_only,
+                    "destructiveHint": tool.destructive,
+                    "openWorldHint": false
+                }
+            }));
+        }
+    }
+    out
 }
 
 pub struct PluginState {
@@ -1068,6 +1123,64 @@ impl PluginState {
         Ok(())
     }
 
+    /// 已启用插件声明的 MCP 工具（本地内存状态，供工具调用路由）。
+    pub fn enabled_mcp_tools(&self) -> Vec<(&PluginManifest, &PluginMcpToolDef)> {
+        let mut out = Vec::new();
+        for info in &self.plugins {
+            if !info.enabled {
+                continue;
+            }
+            if let Some(m) = &info.manifest {
+                for t in &m.mcp_tools {
+                    out.push((m, t));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn mcp_tool_target(&self, host_name: &str) -> Option<(String, String)> {
+        self.enabled_mcp_tools().into_iter().find_map(|(m, t)| {
+            (mcp_tool_host_name(&m.id, &t.name) == host_name)
+                .then_some((m.id.clone(), t.name.clone()))
+        })
+    }
+
+    /// 在当前已启用插件中校验并同步执行一个 MCP 工具；失败返回明确错误。
+    pub fn call_mcp_tool(
+        &self,
+        plugin_id: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let info = self
+            .plugins
+            .iter()
+            .find(|p| p.id() == Some(plugin_id))
+            .ok_or_else(|| format!("找不到插件：{plugin_id}"))?;
+        if !info.enabled {
+            return Err(format!("插件 {plugin_id} 已禁用，无法调用其 MCP 工具"));
+        }
+        let manifest = info
+            .manifest
+            .clone()
+            .ok_or_else(|| format!("插件 {plugin_id} 清单无效"))?;
+        if !manifest.mcp_tools.iter().any(|t| t.name == tool) {
+            return Err(format!("插件 {plugin_id} 未声明 MCP 工具：{tool}"));
+        }
+        if !args.is_null() && !args.is_object() {
+            return Err("MCP 工具参数必须是 JSON 对象".into());
+        }
+        let args = if args.is_null() { json!({}) } else { args.clone() };
+        plugins::run_mcp(
+            &manifest,
+            tool,
+            &args,
+            &HostContext::current(crate::theme::is_dark()),
+            Duration::from_secs(15),
+        )
+    }
+
     pub fn enabled_widgets(&self) -> Vec<(&PluginManifest, &PluginWidgetDef)> {
         let mut out = Vec::new();
         for info in &self.plugins {
@@ -1341,18 +1454,15 @@ impl PluginState {
     }
 
     /// 按插件 UI 树同步输入框：新输入框用节点的 `value` 初始化，已有输入框保留用户输入，
-    /// 当前界面不再包含的输入框移除。笔记插件的多行输入框在创建时识别一次 Markdown，
-    /// 保证首次打开就有结构化样式（之后的识别在编辑回调里做）。
+    /// 当前界面不再包含的输入框移除。声明了 `markdown: true` 的多行输入框在创建时识别一次
+    /// Markdown，保证首次打开就有结构化样式（之后的识别在编辑回调里做）。
     fn sync_inputs_from_ui(&mut self, instance: &PluginInstanceKey, ui: &PluginUiNode) {
-        let mut found: Vec<(String, String, bool)> = Vec::new();
+        let mut found: Vec<(String, String, bool, bool)> = Vec::new();
         collect_input_defs(ui, &mut found);
-        let markdown = self
-            .instance_plugin_id(instance)
-            .is_some_and(|id| crate::markdown_input::is_notes_plugin(&id));
-        let keep: HashSet<String> = found.iter().map(|(key, _, _)| key.clone()).collect();
+        let keep: HashSet<String> = found.iter().map(|(key, _, _, _)| key.clone()).collect();
         let entry = self.inputs.entry(instance.clone()).or_default();
         entry.retain(|key, _| keep.contains(key));
-        for (key, value, multiline) in found {
+        for (key, value, multiline, markdown) in found {
             entry.entry(key).or_insert_with(|| {
                 let mut edit = TextEdit::new(value);
                 if markdown && multiline {
@@ -1363,19 +1473,6 @@ impl PluginState {
         }
         self.pending_input_changes
             .retain(|(pending_instance, key), _| pending_instance != instance || keep.contains(key));
-    }
-
-    /// 输入框所属插件的稳定 ID（组件从桌面项上下文取，页面从 `plugin_id:page_id` 取）。
-    fn instance_plugin_id(&self, instance: &PluginInstanceKey) -> Option<String> {
-        match instance {
-            PluginInstanceKey::Widget(item_id) => self
-                .widget_context
-                .get(item_id)
-                .map(|c| c.plugin_id.clone()),
-            PluginInstanceKey::Page(key) => {
-                key.split_once(':').map(|(plugin_id, _)| plugin_id.to_string())
-            }
-        }
     }
 
     /// 应用 action 响应里的 `state` 补丁（字符串写入 / null 清空）；只更新当前界面的输入框。
@@ -2725,6 +2822,7 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
@@ -2743,6 +2841,7 @@ mod tests {
                 change_args: json!({}),
                 change_delay_ms: 600,
                 grow: false,
+                markdown: false,
             }],
         });
         let widget = PluginInstanceKey::Widget(7);
@@ -2772,6 +2871,7 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
@@ -2790,14 +2890,15 @@ mod tests {
                 change_args: json!({}),
                 change_delay_ms: 600,
                 grow: false,
+                markdown: false,
             }],
         })
     }
 
     #[test]
-    fn notes_multiline_input_gets_markdown_marks_on_creation() {
+    fn markdown_multiline_input_gets_marks_only_when_declared() {
         let mut state = PluginState::load();
-        let instance = PluginInstanceKey::Page("notes.notes:notes".into());
+        let instance = PluginInstanceKey::Page("demo.plugin:main".into());
         let ui = PluginUiNode::Col(PluginLayout {
             gap: 0.0,
             align: PluginAlign::Stretch,
@@ -2808,34 +2909,50 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
             click: None,
-            children: vec![PluginUiNode::Input {
-                key: "text".into(),
-                value: "# 标题\n**粗体**".into(),
-                placeholder: String::new(),
-                label: String::new(),
-                multiline: true,
-                submit_action: None,
-                submit_args: json!({}),
-                change_action: None,
-                change_args: json!({}),
-                change_delay_ms: 600,
-                grow: true,
-            }],
+            children: vec![
+                PluginUiNode::Input {
+                    key: "text".into(),
+                    value: "# 标题\n**粗体**".into(),
+                    placeholder: String::new(),
+                    label: String::new(),
+                    multiline: true,
+                    submit_action: None,
+                    submit_args: json!({}),
+                    change_action: None,
+                    change_args: json!({}),
+                    change_delay_ms: 600,
+                    grow: true,
+                    markdown: true,
+                },
+                PluginUiNode::Input {
+                    key: "plain".into(),
+                    value: "# 标题\n**粗体**".into(),
+                    placeholder: String::new(),
+                    label: String::new(),
+                    multiline: true,
+                    submit_action: None,
+                    submit_args: json!({}),
+                    change_action: None,
+                    change_args: json!({}),
+                    change_delay_ms: 600,
+                    grow: true,
+                    markdown: false,
+                },
+            ],
         });
         state.sync_inputs_from_ui(&instance, &ui);
-        let edit = state.page_input("notes.notes", "notes", "text").unwrap();
+        let edit = state.page_input("demo.plugin", "main", "text").unwrap();
         assert_eq!(edit.text, "# 标题\n**粗体**");
         assert_eq!(edit.blocks(), &[rune::Block::Heading(1), rune::Block::Paragraph]);
         assert_eq!(edit.marks().len(), 1, "粗体应生成一条行内 mark");
 
-        // 非笔记插件的多行输入不做 Markdown 结构化识别。
-        let other = PluginInstanceKey::Page("demo.plugin:main".into());
-        state.sync_inputs_from_ui(&other, &ui);
-        let edit = state.page_input("demo.plugin", "main", "text").unwrap();
+        // 未声明 markdown 的多行输入不做 Markdown 结构化识别。
+        let edit = state.page_input("demo.plugin", "main", "plain").unwrap();
         assert!(edit.marks().is_empty());
         assert_eq!(
             edit.blocks(),
@@ -3123,6 +3240,7 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,
@@ -3190,6 +3308,7 @@ mod tests {
                     change_args: json!({}),
                     change_delay_ms: 600,
                     grow: false,
+                    markdown: false,
                 },
                 PluginUiNode::Checkbox {
                     key: "dialog-check".into(),
@@ -3213,6 +3332,7 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,

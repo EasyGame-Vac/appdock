@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use appdock_core::plugins::{
-    parse_action_response, parse_manifest, parse_plugin_error, parse_render_response,
+    PluginUiNode, parse_action_response, parse_manifest, parse_plugin_error,
+    parse_render_response,
 };
 use serde_json::Value;
 
@@ -53,6 +54,17 @@ fn contract_render_response_fixture_parses() {
     assert_eq!(response.messages.len(), 1);
     assert_eq!(response.messages[0].key.as_deref(), Some("contract-message"));
     assert!(response.topbar.is_none());
+    fn find_input_markdown(node: &PluginUiNode) -> Option<bool> {
+        match node {
+            PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => {
+                layout.children.iter().find_map(find_input_markdown)
+            }
+            PluginUiNode::Dialog(dialog) => dialog.children.iter().find_map(find_input_markdown),
+            PluginUiNode::Input { key, markdown, .. } if key == "note" => Some(*markdown),
+            _ => None,
+        }
+    }
+    assert_eq!(find_input_markdown(&response.ui), Some(true));
 }
 
 #[test]

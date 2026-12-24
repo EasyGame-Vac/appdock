@@ -284,7 +284,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         backdrops.push(modal::uninstall_backdrop());
         panels.push(modal::uninstall_modal(s, viewport));
     }
-    if s.ai_pending_plan().is_some() {
+    // 可撤销的桌面排序 / 归组走内联确认条（无遮罩、不弹居中模态）；其余高影响动作保留原生模态。
+    if s.ai_pending_plan().is_some_and(|plan| plan.diff.is_none()) {
         backdrops.push(ai_modal::ai_confirm_backdrop());
         panels.push(ai_modal::ai_confirm_dialog(s, viewport));
     }
@@ -303,6 +304,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     for panel in panels {
         root = root.child(panel);
+    }
+    if s.ai_inline_confirm_bar_visible() {
+        root = root.child(ai_modal::ai_inline_confirm_bar(s));
     }
     if s.nav_menu_open {
         root = root.child(topbar::nav_menu_backdrop());

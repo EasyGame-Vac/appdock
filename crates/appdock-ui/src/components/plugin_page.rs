@@ -401,6 +401,7 @@ mod tests {
                 change_args: json!({}),
                 change_delay_ms: 600,
                 grow: false,
+                markdown: false,
             }],
         };
         let page = PluginUiNode::Col(PluginLayout {
@@ -413,6 +414,7 @@ mod tests {
             height: None,
             pad_x: None,
             pad_y: None,
+            radius: None,
             scroll: false,
             surface: PluginSurface::None,
             drag: None,

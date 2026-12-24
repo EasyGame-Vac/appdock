@@ -7,7 +7,10 @@ mod music;
 mod plugin_widget;
 
 pub use dev_projects::{devctl_logs_backdrop, devctl_logs_modal};
-pub(crate) use plugin_widget::{PluginTarget, plugin_icon, render_tree, render_tree_at};
+pub(crate) use plugin_widget::{
+    PluginTarget, plugin_icon, poll_markdown_images, render_tree, render_tree_at,
+    set_markdown_image_waker,
+};
 
 use rune::{El, Tx};
 
