@@ -369,6 +369,8 @@ pub struct PluginState {
     preinstall_started: bool,
     /// 正在后台预安装的插件 ID（用于默认桌面组件显示准备中而非缺失错误）。
     preinstall_pending: HashSet<String>,
+    /// 是否已在后台预热全部已启用插件页，避免首次进入页面等待渲染。
+    pages_prefetched: bool,
     pub renders: HashMap<u64, WidgetRender>,
     /// 顶级插件页面的渲染 / 操作状态，key 为 `plugin_id:page_id`。
     pub page_renders: HashMap<String, WidgetRender>,
@@ -595,6 +597,7 @@ impl PluginState {
             local_installed: load_local_installed(),
             preinstall_started: false,
             preinstall_pending: HashSet::new(),
+            pages_prefetched: false,
             renders: HashMap::new(),
             page_renders: HashMap::new(),
             inputs: HashMap::new(),
@@ -2323,6 +2326,36 @@ impl PluginState {
             return false;
         }
         self.start_page_render_job(plugin_id, page_id, manifest, now)
+    }
+
+    /// 应用启动后在后台预热所有已启用外部插件页面，用户首次进入时可直接显示已有渲染结果。
+    pub fn prefetch_enabled_pages(&mut self, now: f64) -> bool {
+        if self.pages_prefetched {
+            return false;
+        }
+        self.pages_prefetched = true;
+        let mut jobs = Vec::new();
+        for info in &self.plugins {
+            if !info.enabled {
+                continue;
+            }
+            let Some(manifest) = info.manifest.clone() else {
+                continue;
+            };
+            for page in &manifest.pages {
+                jobs.push((manifest.id.clone(), page.id.clone(), manifest.clone()));
+            }
+        }
+        let mut started = false;
+        for (plugin_id, page_id, manifest) in jobs {
+            let key = page_key(&plugin_id, &page_id);
+            if !self.page_renders.contains_key(&key)
+                && self.start_page_render_job(&plugin_id, &page_id, manifest, now)
+            {
+                started = true;
+            }
+        }
+        started
     }
 
     pub fn page_force_render(&mut self, plugin_id: &str, page_id: &str, now: f64) -> bool {

@@ -31,6 +31,7 @@ pub(crate) fn apply_editing_key(edit: &mut TextEdit, ev: &KeyEvent) -> Option<bo
 enum PrefixKind {
     Heading,
     List,
+    Task,
     Quote,
 }
 
@@ -55,8 +56,17 @@ fn detect_line_prefix(text: &str, at: usize) -> Option<LinePrefix> {
     let indent_cols = indent_cols(indent);
     let base = line_start + indent_bytes;
     let bytes = leading.as_bytes();
-    if task_marker_len(leading).is_some() {
-        return None;
+    if let Some(task) = task_marker_info(leading) {
+        let content_start = base + task.len;
+        return Some(LinePrefix {
+            line_start,
+            content_start,
+            indent_bytes,
+            indent_cols,
+            kind: PrefixKind::Task,
+            continuation: format!("{indent}{} [ ] ", &leading[..1]),
+            empty_content: line[content_start - line_start..].trim().is_empty(),
+        });
     }
     let hash = bytes.iter().take_while(|b| **b == b'#').count();
     if (1..=6).contains(&hash) && matches!(bytes.get(hash), Some(b' ' | b'\t')) {
@@ -154,7 +164,7 @@ fn handle_markdown_backspace(edit: &mut TextEdit) -> Option<bool> {
     if a != prefix.content_start {
         return None;
     }
-    if prefix.kind == PrefixKind::List && prefix.indent_cols >= 2 {
+    if matches!(prefix.kind, PrefixKind::List | PrefixKind::Task) && prefix.indent_cols >= 2 {
         let indent = &edit.text[prefix.line_start..prefix.line_start + prefix.indent_bytes];
         let remove = indent_bytes_for_cols(indent, 2);
         if remove > 0 {
@@ -191,9 +201,53 @@ fn indent_bytes_for_cols(indent: &str, cols: usize) -> usize {
     bytes
 }
 
+/// 点击任务行的复选框区域时切换原始 Markdown 的 `[ ]` / `[x]`。
+///
+/// `offset` 是 Rune `InputPress` 给出的模型字节偏移；只有落在任务前缀内才处理，
+/// 避免点击正文时误切换。
+pub(crate) fn toggle_task_checkbox(edit: &mut TextEdit, offset: usize) -> bool {
+    let byte = offset.min(edit.text.len());
+    let line_start = edit.text[..byte].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = edit.text[byte..].find('\n').map_or(edit.text.len(), |i| byte + i);
+    let line = &edit.text[line_start..line_end];
+    let leading = line.trim_start();
+    let indent = line.len() - leading.len();
+    let Some(task) = task_marker_info(leading) else {
+        return false;
+    };
+    let content_start = line_start + indent + task.len;
+    if byte >= content_start {
+        return false;
+    }
+    let inner_start = line_start + indent + task.inner.start;
+    let inner_end = line_start + indent + task.inner.end;
+    let replacement = if task.checked { " " } else { "x" };
+    let old_anchor = edit.anchor;
+    let old_focus = edit.focus;
+    let delta = replacement.len() as isize - (inner_end - inner_start) as isize;
+    let new_len = (edit.text.len() as isize + delta).max(0) as usize;
+    let adjust = |pos: usize| -> usize {
+        if pos >= inner_end {
+            ((pos as isize + delta).max(0) as usize).min(new_len)
+        } else if pos > inner_start {
+            (inner_start + replacement.len()).min(new_len)
+        } else {
+            pos.min(new_len)
+        }
+    };
+    let anchor = adjust(old_anchor);
+    let focus = adjust(old_focus);
+    edit.clear_concealed();
+    edit.clear_replacements();
+    edit.set_selection(inner_start, inner_end);
+    edit.insert(replacement);
+    edit.set_selection(anchor, focus);
+    true
+}
+
 /// 重新解析 `edit` 的文本并设置 marks / blocks / concealed ranges。
 ///
-/// marks、blocks 与隐藏区间只是显示属性，不是撤销步骤，文本本身保持不变。
+/// marks、blocks、隐藏区间与替换文本只是显示属性，不是撤销步骤，文本本身保持不变。
 pub(crate) fn refresh_markdown(edit: &mut TextEdit) {
     if !edit.allows_mark(&Mark::Color(String::new())) {
         let owned = std::mem::take(edit).allow_color(true);
@@ -203,26 +257,33 @@ pub(crate) fn refresh_markdown(edit: &mut TextEdit) {
     edit.set_blocks(parsed.blocks);
     edit.set_marks(parsed.marks);
     edit.set_concealed(parsed.concealed);
+    edit.set_replacements(parsed.replacements);
 }
 
-fn muted_marker_hex() -> String {
-    let mut hex = crate::theme::muted().hex();
+fn color_hex(color: rune::Color) -> String {
+    let mut hex = color.hex();
     if hex.len() > 7 {
         hex.truncate(7);
     }
     hex
 }
 
+fn muted_marker_hex() -> String {
+    color_hex(crate::theme::muted())
+}
+
 struct ParsedMarkdown {
     blocks: Vec<Block>,
     marks: Vec<MarkRange>,
     concealed: Vec<Range<usize>>,
+    replacements: Vec<(Range<usize>, String)>,
 }
 
 fn parse_markdown(text: &str, muted: &str) -> ParsedMarkdown {
     let mut blocks = Vec::new();
     let mut marks = Vec::new();
     let mut concealed = Vec::new();
+    let mut replacements = Vec::new();
     let mut in_code = false;
     let mut line_start = 0usize;
     for line in text.split('\n') {
@@ -275,10 +336,33 @@ fn parse_markdown(text: &str, muted: &str) -> ParsedMarkdown {
             line_start = line_end + 1;
             continue;
         }
-        if task_marker_len(leading).is_some() {
-            // 任务列表暂保留原始 Markdown 标记，避免与复选交互冲突。
+        if let Some(task) = task_marker_info(leading) {
+            let content = base + task.len;
+            replacements.push((
+                line_start..content,
+                format!(
+                    "{}{}",
+                    &line[..indent],
+                    if task.checked { "√ " } else { "□ " }
+                ),
+            ));
+            let box_color = color_hex(if task.checked {
+                crate::theme::accent()
+            } else {
+                crate::theme::muted()
+            });
+            push_marker(&mut marks, &box_color, line_start, content);
             blocks.push(Block::Paragraph);
-            scan_inline(line, line_start, &mut marks, &mut concealed);
+            if task.checked && line_end > content {
+                push_mark(&mut marks, content, line_end, Mark::Strike);
+                push_marker(&mut marks, muted, content, line_end);
+            }
+            scan_inline(
+                &line[content - line_start..],
+                content,
+                &mut marks,
+                &mut concealed,
+            );
             line_start = line_end + 1;
             continue;
         }
@@ -305,10 +389,12 @@ fn parse_markdown(text: &str, muted: &str) -> ParsedMarkdown {
     }
     marks.sort_by_key(|m| (m.start, m.end));
     concealed.sort_by_key(|r| (r.start, r.end));
+    replacements.sort_by_key(|(r, _)| (r.start, r.end));
     ParsedMarkdown {
         blocks,
         marks,
         concealed,
+        replacements,
     }
 }
 
@@ -319,16 +405,42 @@ fn indent_cols(line: &str) -> usize {
         .sum()
 }
 
-fn task_marker_len(line: &str) -> Option<usize> {
+#[derive(Clone)]
+struct TaskMarker {
+    len: usize,
+    checked: bool,
+    /// `[` 与 `]` 之间内容的字节范围，相对 `leading` 行首。
+    inner: Range<usize>,
+}
+
+/// 识别任务列表前缀：`- [ ] ` / `- [x] ` / `- [X] `，同时兼容无内部空格的 `- [] `。
+fn task_marker_info(line: &str) -> Option<TaskMarker> {
     let bytes = line.as_bytes();
-    if !matches!(bytes.first(), Some(b'-' | b'*' | b'+')) {
+    if !matches!(bytes.first(), Some(b'-' | b'*' | b'+'))
+        || !matches!(bytes.get(1), Some(b' ' | b'\t'))
+        || bytes.get(2) != Some(&b'[')
+    {
         return None;
     }
-    let rest = &line[1..];
-    rest.strip_prefix(" [ ] ")
-        .or_else(|| rest.strip_prefix(" [x] "))
-        .or_else(|| rest.strip_prefix(" [X] "))
-        .map(|_| 5)
+    let inner_start = 3usize;
+    let (checked, inner_end, close_at) = match bytes.get(inner_start) {
+        Some(b' ') => (false, inner_start + 1, inner_start + 1),
+        Some(b'x' | b'X') => (true, inner_start + 1, inner_start + 1),
+        Some(b']') => (false, inner_start, inner_start),
+        _ => return None,
+    };
+    if bytes.get(close_at) != Some(&b']') {
+        return None;
+    }
+    let mut len = close_at + 1;
+    if matches!(bytes.get(len), Some(b' ' | b'\t')) {
+        len += 1;
+    }
+    Some(TaskMarker {
+        len,
+        checked,
+        inner: inner_start..inner_end,
+    })
 }
 
 fn unordered_marker_len(line: &str) -> Option<usize> {
@@ -373,6 +485,42 @@ fn is_rule(trimmed: &str) -> bool {
 
 /* ---------------- 行内 marks 与隐藏区间 ---------------- */
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EmphasisKind {
+    ch: u8,
+    len: usize,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+}
+
+#[derive(Clone, Copy)]
+struct EmphasisOpen {
+    kind: EmphasisKind,
+    content_start: usize,
+    delim_start: usize,
+}
+
+fn emphasis_kind(c: u8, run: usize) -> Option<EmphasisKind> {
+    match c {
+        b'~' if run >= 2 => Some(EmphasisKind {
+            ch: c,
+            len: run,
+            bold: false,
+            italic: false,
+            strike: true,
+        }),
+        b'*' | b'_' if run > 0 => Some(EmphasisKind {
+            ch: c,
+            len: run,
+            bold: run >= 2,
+            italic: run == 1 || (run >= 3 && run % 2 == 1),
+            strike: false,
+        }),
+        _ => None,
+    }
+}
+
 fn scan_inline(
     text: &str,
     base: usize,
@@ -380,9 +528,7 @@ fn scan_inline(
     concealed: &mut Vec<Range<usize>>,
 ) {
     let bytes = text.as_bytes();
-    let mut bold: Option<usize> = None;
-    let mut italic: Option<usize> = None;
-    let mut strike: Option<usize> = None;
+    let mut emphasis: Vec<EmphasisOpen> = Vec::new();
     let mut code: Option<(usize, usize, usize)> = None; // (内容起点, 反引号个数, 起始分隔符偏移)
     let mut i = 0usize;
     while i < bytes.len() {
@@ -406,17 +552,57 @@ fn scan_inline(
             }
             b'*' | b'_' | b'~' => {
                 let c = bytes[i];
-                let run = byte_run(bytes, i, c).min(2);
+                let run = byte_run(bytes, i, c);
                 // `_` 夹在单词中间（snake_case）不算强调。
                 if c == b'_' && is_intraword(bytes, i, run) {
                     i += run;
                     continue;
                 }
-                match (c, run) {
-                    (b'~', 2) => toggle(marks, concealed, &mut strike, base + i, run, Mark::Strike),
-                    (b'~', _) => {}
-                    (_, 2) => toggle(marks, concealed, &mut bold, base + i, run, Mark::Bold),
-                    _ => toggle(marks, concealed, &mut italic, base + i, run, Mark::Italic),
+                let Some(kind) = emphasis_kind(c, run) else {
+                    i += run.max(1);
+                    continue;
+                };
+                if let Some(pos) = emphasis.iter().rposition(|o| o.kind == kind) {
+                    let open = emphasis[pos];
+                    emphasis.truncate(pos);
+                    let close_start = base + i;
+                    let close_end = close_start + run;
+                    if kind.bold {
+                        push_mark(
+                            marks,
+                            open.content_start,
+                            close_start,
+                            Mark::Bold,
+                        );
+                    }
+                    if kind.italic {
+                        push_mark(
+                            marks,
+                            open.content_start,
+                            close_start,
+                            Mark::Italic,
+                        );
+                    }
+                    if kind.strike {
+                        push_mark(
+                            marks,
+                            open.content_start,
+                            close_start,
+                            Mark::Strike,
+                        );
+                    }
+                    push_conceal(
+                        concealed,
+                        open.delim_start,
+                        open.delim_start + open.kind.len,
+                    );
+                    push_conceal(concealed, close_start, close_end);
+                } else {
+                    emphasis.push(EmphasisOpen {
+                        kind,
+                        content_start: base + i + run,
+                        delim_start: base + i,
+                    });
                 }
                 i += run;
             }
@@ -439,30 +625,6 @@ fn scan_inline(
             }
             _ => i += 1,
         }
-    }
-}
-
-/// 切换一个成对分隔符：未打开时记录内容起点，已打开时生成区间。
-///
-/// `delim_start` 是分隔符在全文中的起点，`run` 是分隔符长度。
-fn toggle(
-    marks: &mut Vec<MarkRange>,
-    concealed: &mut Vec<Range<usize>>,
-    open: &mut Option<usize>,
-    delim_start: usize,
-    run: usize,
-    mark: Mark,
-) {
-    match open.take() {
-        Some(start) if delim_start > start => {
-            push_mark(marks, start, delim_start, mark);
-            if let Some(open_start) = start.checked_sub(run) {
-                push_conceal(concealed, open_start, start);
-            }
-            push_conceal(concealed, delim_start, delim_start + run);
-        }
-        Some(start) => *open = Some(start),
-        None => *open = Some(delim_start + run),
     }
 }
 
@@ -546,6 +708,32 @@ mod tests {
             marks("**a *b* c**"),
             vec![(2, 9, Mark::Bold), (5, 6, Mark::Italic)]
         );
+    }
+
+    #[test]
+    fn inline_three_and_four_star_emphasis_work() {
+        let both = parsed("***both***");
+        assert_eq!(
+            both.marks
+                .iter()
+                .filter(|m| !matches!(m.mark, Mark::Color(_)))
+                .map(|m| (m.start, m.end, m.mark.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (3, 7, Mark::Bold),
+                (3, 7, Mark::Italic),
+            ]
+        );
+        assert_eq!(concealed_text("***both***"), vec!["***", "***"]);
+        assert_eq!(display("***both***"), "both");
+
+        assert_eq!(marks("****four****"), vec![(4, 8, Mark::Bold)]);
+        assert_eq!(concealed_text("****four****"), vec!["****", "****"]);
+        assert_eq!(display("****four****"), "four");
+
+        assert_eq!(marks("__bold__"), vec![(2, 6, Mark::Bold)]);
+        assert_eq!(concealed_text("__bold__"), vec!["__", "__"]);
+        assert_eq!(display("__bold__"), "bold");
     }
 
     #[test]
@@ -643,12 +831,80 @@ mod tests {
     }
 
     #[test]
-    fn task_items_stay_raw_until_checkbox_interaction_exists() {
-        let src = "- [ ] todo\n- [x] done";
+    fn task_items_render_checkboxes_and_completed_style() {
+        let src = "- [ ] todo\n- [x] done\n- [] compact";
         let out = parsed(src);
-        assert_eq!(out.blocks, vec![Block::Paragraph, Block::Paragraph]);
+        assert_eq!(
+            out.blocks,
+            vec![Block::Paragraph, Block::Paragraph, Block::Paragraph]
+        );
         assert!(out.concealed.is_empty());
-        assert_eq!(display(src), src);
+        assert_eq!(display(src), "□ todo\n√ done\n□ compact");
+        let replacements: Vec<&str> = out
+            .replacements
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert_eq!(replacements, vec!["□ ", "√ ", "□ "]);
+        let struck: Vec<&str> = out
+            .marks
+            .iter()
+            .filter(|m| matches!(m.mark, Mark::Strike))
+            .map(|m| &src[m.start..m.end])
+            .collect();
+        assert_eq!(struck, vec!["done"]);
+    }
+
+    #[test]
+    fn task_checkbox_click_toggles_raw_markdown_and_preserves_caret() {
+        let mut edit = TextEdit::new("- [ ] todo");
+        refresh_markdown(&mut edit);
+        edit.set_caret(edit.text.len());
+        assert!(toggle_task_checkbox(&mut edit, 2));
+        refresh_markdown(&mut edit);
+        assert_eq!(edit.text, "- [x] todo");
+        assert_eq!(edit.display().0, "√ todo");
+        assert_eq!(edit.focus, edit.text.len());
+
+        assert!(toggle_task_checkbox(&mut edit, 2));
+        refresh_markdown(&mut edit);
+        assert_eq!(edit.text, "- [ ] todo");
+        assert_eq!(edit.display().0, "□ todo");
+
+        assert!(toggle_task_checkbox(&mut edit, 0));
+        refresh_markdown(&mut edit);
+        assert_eq!(edit.text, "- [x] todo");
+        assert_eq!(edit.display().0, "√ todo");
+
+        // 点击正文区域不切换。
+        let text_end = edit.text.len();
+        assert!(!toggle_task_checkbox(&mut edit, text_end - 1));
+        assert_eq!(edit.text, "- [x] todo");
+    }
+
+    #[test]
+    fn task_items_continue_on_enter_and_exit_on_empty_or_backspace() {
+        let mut edit = TextEdit::new("- [x] done");
+        refresh_markdown(&mut edit);
+        edit.set_caret(edit.text.len());
+        assert_eq!(press(&mut edit, Key::Enter), Some(true));
+        assert_eq!(edit.text, "- [x] done\n- [ ] ");
+        assert_eq!(edit.display().0, "√ done\n□ ");
+        assert_eq!(edit.blocks(), &[Block::Paragraph, Block::Paragraph]);
+
+        let mut empty = TextEdit::new("- [ ] ");
+        refresh_markdown(&mut empty);
+        empty.set_caret(empty.text.len());
+        assert_eq!(press(&mut empty, Key::Enter), Some(true));
+        assert_eq!(empty.text, "");
+        assert_eq!(empty.blocks(), &[Block::Paragraph]);
+
+        let mut back = TextEdit::new("- [ ] todo");
+        refresh_markdown(&mut back);
+        back.set_caret(6);
+        assert_eq!(press(&mut back, Key::Backspace), Some(true));
+        assert_eq!(back.text, "todo");
+        assert_eq!(back.blocks(), &[Block::Paragraph]);
     }
 
     fn press(edit: &mut TextEdit, key: Key) -> Option<bool> {

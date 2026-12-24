@@ -187,7 +187,7 @@ my-plugin/
 
 - `input`：`key`、`value`、`placeholder`、`label`、`multiline`、`submitAction`、`submitArgs`、`changeAction`、`changeArgs`、`changeDelayMs`、`grow`、`markdown`
   - 多行且 `grow: true` 时铺满剩余高度（适合笔记类组件）
-  - 多行且 `markdown: true` 时启用编辑态 Markdown 实时排版：标题、列表、引用按行 blocks 渲染（`## 标题` 显示为较大加粗的标题、`- 项` 显示为圆点列表项、`1. 项` 显示为编号列表项、`> 引用` 显示左侧竖线），粗体 / 斜体 / 删除线 / 行内代码 / 链接等行内 marks 直接生效；对应原始 Markdown 分隔符在显示时隐藏，代码围栏与分隔线保留原文并使用弱化色，任务列表保留原始 `- [ ]` 标记，文本内容本身始终不变。列表 / 引用项内按回车会沿用当前格式继续，空列表项回车退出列表；行首退格会退出标题 / 引用 / 列表或减少嵌套列表层级
+  - 多行且 `markdown: true` 时启用编辑态 Markdown 实时排版：标题、列表、引用按行 blocks 渲染（`## 标题` 显示为较大加粗的标题、`- 项` 显示为圆点列表项、`1. 项` 显示为编号列表项、`> 引用` 显示左侧竖线），粗体 / 斜体 / 删除线 / 行内代码 / 链接等行内 marks 直接生效；对应原始 Markdown 分隔符在显示时隐藏，代码围栏与分隔线保留原文并使用弱化色，任务列表渲染为复选框（`- [ ]` / `- [x]`，兼容 `- []`），已完成项正文弱化并加删除线，点击复选框可切换原文状态，文本内容本身始终不变。列表 / 引用 / 任务项内按回车会沿用当前格式继续（任务项续写为未完成 `- [ ] `），空列表项回车退出列表；行首退格会退出标题 / 引用 / 列表 / 任务或减少嵌套列表层级
   - `changeDelayMs` 范围 100–10000，默认 600
 - `button`：`key`、`label`（可访问名称 / 按钮文字，`iconOnly` 时仍作为可访问名称）、`icon`、`iconOnly`（仅显示图标，28×28 方形按钮，需提供 `icon`）、`tone`、`disabled`、`action`、`args`、`grow`、`growWeight`（`grow: true` 时权重 0..10，默认 1）、`primary`、`align`（`start` / `center`）、`variant`（`default` / `segment` 段式控件）、`caption`（段式控件副标题，≤32 字符）、`divider`（段式控件左分隔线）
 - `checkbox`：`key`、`checked`、`label`、`action`、`args`、`disabled`

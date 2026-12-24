@@ -4767,6 +4767,11 @@ impl AppState {
     }
 
     /// 无头场景 / 诊断用：同步渲染控制台里的插件组件与当前插件页面。
+    /// 后台预热外部插件页面（不阻塞主线程）：应用启动后调用，首次打开 Git 等页面可立即显示。
+    pub fn prefetch_plugin_pages(&mut self, now: f64) {
+        self.plugins.prefetch_enabled_pages(now);
+    }
+
     pub fn prime_plugins_blocking(&mut self, now: f64) {
         for (item_id, plugin_id, widget_id) in self.plugin_instances() {
             self.plugins

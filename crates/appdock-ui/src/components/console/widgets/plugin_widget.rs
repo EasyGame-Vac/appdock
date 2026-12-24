@@ -543,6 +543,8 @@ pub(crate) fn plugin_icon(name: &str) -> &'static Icon {
         "gear" => &icons::GEAR,
         "bell" => &icons::BELL,
         "search" => &icons::SEARCH,
+        "filter" => &icons::FILTER,
+        "chevron-down" => &icons::CHEVRON_DOWN,
         "check" => &icons::CHECK,
         "trash" => &icons::TRASH,
         "volume" => &icons::VOLUME,
@@ -679,6 +681,18 @@ fn render_layout(
                 .shadow(6.0, 20.0, crate::theme::card_shadow());
             default_radius = Some(14.0);
         }
+        PluginSurface::Selected => {
+            node = node
+                .fill(plugin_accent().alpha(0.12))
+                .border(1.0, plugin_accent().alpha(0.20));
+            default_radius = Some(8.0);
+        }
+        PluginSurface::OkTint => {
+            node = node.fill(ok_a(if is_dark() { 0.18 } else { 0.15 }));
+        }
+        PluginSurface::DangerTint => {
+            node = node.fill(danger_a(if is_dark() { 0.18 } else { 0.13 }));
+        }
     }
     if let Some(radius) = layout.radius.or(default_radius) {
         node = node.radius(radius);
@@ -749,6 +763,8 @@ fn render_layout(
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
+            .radius(layout.radius.unwrap_or(8.0))
+            .hover_fill(overlay(0.055))
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 dispatch_action(s, &target, action.clone(), args.clone());
             });
@@ -841,230 +857,8 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             }
             t
         }
-        PluginUiNode::Input {
-            key: input_key,
-            value,
-            placeholder,
-            label,
-            multiline,
-            submit_action,
-            submit_args,
-            change_action,
-            change_args,
-            change_delay_ms,
-            grow,
-            markdown,
-        } => {
-            let fallback = TextEdit::new(value.clone());
-            let edit = match &ctx.target {
-                PluginTarget::Widget(item_id) => s.plugins.input(*item_id, input_key),
-                PluginTarget::Page { plugin_id, page_id } => {
-                    s.plugins.page_input(plugin_id, page_id, input_key)
-                }
-            }
-            .unwrap_or(&fallback);
-            let fill = *multiline && *grow;
-            let field_key = format!("{key}-input-{input_key}");
-            let input_style = if *multiline {
-                TextStyle::new(13.0, 500.0).lh(20.5)
-            } else {
-                TextStyle::new(13.5, 600.0).lh(20.0)
-            };
-            let mut field = rune::text_input(edit, input_style)
-                .key(field_key.clone())
-                .label(if label.is_empty() {
-                    input_key.clone()
-                } else {
-                    label.clone()
-                })
-                .color(foreground())
-                .shrink_by(0.0);
-            if *multiline && *markdown {
-                field = field.rich_style(rune::RichStyle {
-                    code_fg: None,
-                    code_bg: overlay(0.10),
-                    code_block_bg: overlay(0.06),
-                    link: plugin_accent(),
-                    quote_bar: overlay(0.22),
-                    marker: Some(plugin_accent()),
-                });
-            }
-            if fill {
-                field = field.px(13.0).py(11.0);
-            } else {
-                let fill_alpha = if *multiline { 0.42 } else { 0.34 };
-                field = field
-                    .px(12.0)
-                    .py(if *multiline { 9.0 } else { 0.0 })
-                    .radius(8.0)
-                    .fill(panel_bg_solid().alpha(fill_alpha))
-                    .border(1.0, overlay(0.10));
-            }
-            if !placeholder.is_empty() {
-                field = field.placeholder(placeholder.clone(), muted());
-            }
-            if *multiline {
-                field = field
-                    .min_h(52.0)
-                    .return_inserts_newline(true);
-                if !*grow {
-                    field = field.h(72.0);
-                }
-            } else {
-                field = field.single_line().h(34.0).align_y(Align::Center);
-            }
-            if *grow {
-                // 多行输入框交给下方 auto_grow 视口：输入框按内容高度布局，由外层 shell
-                // 占满剩余高度后滚动，避免撑满后长文本被裁切、滚轮也滚不动。
-                field = if *multiline {
-                    field.w_full().min_w(0.0)
-                } else {
-                    field.grow(1.0).min_w(0.0)
-                };
-            } else {
-                field = field.w_full();
-            }
-            let edit_target = ctx.target.clone();
-            let edit_key = input_key.clone();
-            field = field.on_edit(move |s: &mut AppState| {
-                input_edit_for(s, &edit_target, &edit_key)
-            });
-            if let Some(action) = submit_action {
-                let target = ctx.target.clone();
-                let action = action.clone();
-                let args: Value = submit_args.clone();
-                field = field.on_submit(move |s: &mut AppState, _tx: &mut Tx| {
-                    dispatch_action(s, &target, action.clone(), args.clone())
-                });
-            }
-            // 声明了 markdown 的多行输入框在每次文本变化后重新识别（marks 只是显示属性，
-            // 不影响文本）；有 changeAction 时顺带沿用原来的防抖自动保存。
-            let markdown = *multiline && *markdown;
-            if change_action.is_some() || markdown {
-                let target = ctx.target.clone();
-                let input_key = input_key.clone();
-                let change_action = change_action.clone();
-                let change_args = change_args.clone();
-                let delay_ms = *change_delay_ms;
-                field = field.on_input_change(move |s: &mut AppState, tx: &mut Tx| {
-                    if markdown {
-                        crate::markdown_input::refresh_markdown(input_edit_for(
-                            s, &target, &input_key,
-                        ));
-                    }
-                    if let Some(action) = &change_action {
-                        s.plugin_input_changed(
-                            &target,
-                            &input_key,
-                            action.clone(),
-                            change_args.clone(),
-                            delay_ms,
-                        );
-                        tx.wake_after(std::time::Duration::from_millis(delay_ms as u64));
-                    }
-                });
-            }
-            // VS Code 式行操作（Alt+↑/↓ 移动行、Alt+Shift+↑/↓ 复制行）：只在多行输入框
-            // 且没有待处理 action 时拦截；改动后沿用 changeAction 的防抖自动保存。
-            if *multiline && !ctx.pending {
-                let target = ctx.target.clone();
-                let input_key = input_key.clone();
-                let change_action = change_action.clone();
-                let change_args = change_args.clone();
-                let delay_ms = *change_delay_ms;
-                field = field.on_input_key(
-                    move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-                        let edit = match &target {
-                            PluginTarget::Widget(item_id) => {
-                                s.plugins.input_edit_mut(*item_id, &input_key)
-                            }
-                            PluginTarget::Page { plugin_id, page_id } => s
-                                .plugins
-                                .page_input_edit_mut(plugin_id, page_id, &input_key),
-                        };
-                        let handled = if markdown {
-                            crate::markdown_input::apply_editing_key(edit, ev)
-                                .or_else(|| apply_line_shortcut(edit, ev))
-                        } else {
-                            apply_line_shortcut(edit, ev)
-                        };
-                        match handled {
-                            None => false,
-                            Some(changed) => {
-                                if changed {
-                                    if markdown {
-                                        crate::markdown_input::refresh_markdown(edit);
-                                    }
-                                    if let Some(action) = &change_action {
-                                        s.plugin_input_changed(
-                                            &target,
-                                            &input_key,
-                                            action.clone(),
-                                            change_args.clone(),
-                                            delay_ms,
-                                        );
-                                        tx.wake_after(std::time::Duration::from_millis(
-                                            delay_ms as u64,
-                                        ));
-                                    }
-                                }
-                                true
-                            }
-                        }
-                    },
-                );
-            }
-            if ctx.pending {
-                field = field.read_only(true).opacity(0.6);
-            }
-            // 多行输入框自己不会纵向滚动：撑满卡片时内容会被裁掉。把它放进一个铺满
-            // 剩余高度的滚动视口，输入框按内容高度布局，滚轮 / 触控板即可滚动长笔记，
-            // 光标移动也会让视口跟随。
-            if *multiline && *grow {
-                let scroll_key = format!("{key}-input-scroll-{input_key}");
-                let wheel_key = scroll_key.clone();
-                let viewport = rune::auto_grow(field, 1, 10_000)
-                    .key(scroll_key)
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .min_w(0.0)
-                    .on_wheel(move |_s: &mut AppState, e: rune::WheelEvent, tx: &mut Tx| {
-                        let vertical = e.dy.abs() > 0.01 && e.dy.abs() >= e.dx.abs();
-                        if vertical && !e.touch {
-                            tx.forward_wheel_to(wheel_key.clone());
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                let focus_key = field_key.clone();
-                let drag_focus_key = field_key.clone();
-                field = col()
-                    .key(format!("{key}-input-shell-{input_key}"))
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(52.0)
-                    .min_w(0.0)
-                    .shrink_by(0.0)
-                    .fill(panel_bg_solid().alpha(0.62))
-                    .border(1.0, overlay(0.11))
-                    .radius(10.0)
-                    .focus_within_ring(1.0, -1.0, plugin_accent().alpha(0.50))
-                    .on_press(move |_s: &mut AppState, tx: &mut Tx| {
-                        tx.focus(focus_key.clone(), false);
-                    })
-                    // 空白区按下后拖动由编辑区自己处理（聚焦编辑器），避免被外层整卡的
-                    // 拖拽 claim 接管导致输入框里拖动变成拖动组件。
-                    .on_drag(move |_s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
-                        if matches!(d.phase, Phase::Down) {
-                            tx.focus(drag_focus_key.clone(), false);
-                        }
-                    })
-                    .child(viewport);
-            }
-            // 输入框聚焦/点击不应驱动整张卡片缩放，避免出现点击即放大的动画。
-            field
+        PluginUiNode::Input { .. } => {
+            return render_input_node(s, ctx, &key, ui);
         }
         PluginUiNode::Badge {
             text: content,
@@ -1450,6 +1244,32 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             icon_only,
             ..
         } => {
+            if *variant == PluginControlVariant::Row {
+                return render_row_button(
+                    ctx,
+                    &key,
+                    label,
+                    *tone,
+                    *disabled,
+                    action,
+                    args,
+                    *grow,
+                    *grow_weight,
+                );
+            }
+            if *variant == PluginControlVariant::Tab {
+                return render_tab_button(
+                    ctx,
+                    &key,
+                    label,
+                    *tone,
+                    *disabled,
+                    action,
+                    args,
+                    *grow,
+                    *grow_weight,
+                );
+            }
             if *variant == PluginControlVariant::Segment {
                 return render_segment_button(
                     ctx,
@@ -1566,6 +1386,290 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
             }
         }
     }
+}
+
+#[inline(never)]
+fn render_input_node(s: &AppState, ctx: &RenderCtx, key: &str, ui: &PluginUiNode) -> El {
+    let PluginUiNode::Input {
+            key: input_key,
+            value,
+            placeholder,
+            label,
+            multiline,
+            submit_action,
+            submit_args,
+            change_action,
+            change_args,
+            change_delay_ms,
+            grow,
+            markdown,
+    } = ui else {
+        unreachable!("render_input_node expects Input");
+    };
+            let fallback = TextEdit::new(value.clone());
+            let edit = match &ctx.target {
+                PluginTarget::Widget(item_id) => s.plugins.input(*item_id, input_key),
+                PluginTarget::Page { plugin_id, page_id } => {
+                    s.plugins.page_input(plugin_id, page_id, input_key)
+                }
+            }
+            .unwrap_or(&fallback);
+            let fill = *multiline && *grow;
+            let field_key = format!("{key}-input-{input_key}");
+            let input_style = if *multiline {
+                TextStyle::new(13.0, 400.0).lh(20.5)
+            } else {
+                TextStyle::new(13.5, 600.0).lh(20.0)
+            };
+            let mut field = rune::text_input(edit, input_style)
+                .key(field_key.clone())
+                .label(if label.is_empty() {
+                    input_key.clone()
+                } else {
+                    label.clone()
+                })
+                .color(foreground())
+                .shrink_by(0.0);
+            if *multiline && *markdown {
+                field = field.rich_style(rune::RichStyle {
+                    code_fg: None,
+                    code_bg: overlay(0.10),
+                    code_block_bg: overlay(0.06),
+                    link: plugin_accent(),
+                    quote_bar: overlay(0.22),
+                    marker: Some(plugin_accent()),
+                });
+            }
+            if fill {
+                field = field.px(13.0).py(11.0);
+            } else {
+                let fill_alpha = if *multiline { 0.42 } else { 0.34 };
+                field = field
+                    .px(12.0)
+                    .py(if *multiline { 9.0 } else { 0.0 })
+                    .radius(8.0)
+                    .fill(panel_bg_solid().alpha(fill_alpha))
+                    .border(1.0, overlay(0.10));
+            }
+            if !placeholder.is_empty() {
+                field = field.placeholder(placeholder.clone(), muted());
+            }
+            if *multiline {
+                field = field
+                    .min_h(52.0)
+                    .return_inserts_newline(true);
+                if !*grow {
+                    field = field.h(72.0);
+                }
+            } else {
+                field = field.single_line().h(34.0).align_y(Align::Center);
+            }
+            if *grow {
+                // 多行输入框交给下方 auto_grow 视口：输入框按内容高度布局，由外层 shell
+                // 占满剩余高度后滚动，避免撑满后长文本被裁切、滚轮也滚不动。
+                field = if *multiline {
+                    field.w_full().min_w(0.0)
+                } else {
+                    field.grow(1.0).min_w(0.0)
+                };
+            } else {
+                field = field.w_full();
+            }
+            let edit_target = ctx.target.clone();
+            let edit_key = input_key.clone();
+            field = field.on_edit(move |s: &mut AppState| {
+                input_edit_for(s, &edit_target, &edit_key)
+            });
+            if let Some(action) = submit_action {
+                let target = ctx.target.clone();
+                let action = action.clone();
+                let args: Value = submit_args.clone();
+                field = field.on_submit(move |s: &mut AppState, _tx: &mut Tx| {
+                    dispatch_action(s, &target, action.clone(), args.clone())
+                });
+            }
+            // 声明了 markdown 的多行输入框在每次文本变化后重新识别（marks 只是显示属性，
+            // 不影响文本）；有 changeAction 时顺带沿用原来的防抖自动保存。
+            let markdown = *multiline && *markdown;
+            if markdown {
+                let target = ctx.target.clone();
+                let input_key = input_key.clone();
+                let change_action = change_action.clone();
+                let change_args = change_args.clone();
+                let delay_ms = *change_delay_ms;
+                let focus_key = field_key.clone();
+                if !ctx.pending {
+                    field = field.on_input_press(
+                        move |s: &mut AppState, press: &rune::InputPress, tx: &mut Tx| {
+                            let Some(offset) =
+                                press.glyph_offset().or_else(|| press.offset())
+                            else {
+                                return false;
+                            };
+                            let toggled = {
+                                let edit = match &target {
+                                    PluginTarget::Widget(item_id) => {
+                                        s.plugins.input_edit_mut(*item_id, &input_key)
+                                    }
+                                    PluginTarget::Page { plugin_id, page_id } => {
+                                        s.plugins.page_input_edit_mut(
+                                            plugin_id, page_id, &input_key,
+                                        )
+                                    }
+                                };
+                                if crate::markdown_input::toggle_task_checkbox(edit, offset) {
+                                    crate::markdown_input::refresh_markdown(edit);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !toggled {
+                                return false;
+                            }
+                            tx.focus(focus_key.clone(), false);
+                            if let Some(action) = &change_action {
+                                s.plugin_input_changed(
+                                    &target,
+                                    &input_key,
+                                    action.clone(),
+                                    change_args.clone(),
+                                    delay_ms,
+                                );
+                                tx.wake_after(std::time::Duration::from_millis(
+                                    delay_ms as u64,
+                                ));
+                            }
+                            true
+                        },
+                    );
+                }
+            }
+            if change_action.is_some() || markdown {
+                let target = ctx.target.clone();
+                let input_key = input_key.clone();
+                let change_action = change_action.clone();
+                let change_args = change_args.clone();
+                let delay_ms = *change_delay_ms;
+                field = field.on_input_change(move |s: &mut AppState, tx: &mut Tx| {
+                    if markdown {
+                        crate::markdown_input::refresh_markdown(input_edit_for(
+                            s, &target, &input_key,
+                        ));
+                    }
+                    if let Some(action) = &change_action {
+                        s.plugin_input_changed(
+                            &target,
+                            &input_key,
+                            action.clone(),
+                            change_args.clone(),
+                            delay_ms,
+                        );
+                        tx.wake_after(std::time::Duration::from_millis(delay_ms as u64));
+                    }
+                });
+            }
+            // VS Code 式行操作（Alt+↑/↓ 移动行、Alt+Shift+↑/↓ 复制行）：只在多行输入框
+            // 且没有待处理 action 时拦截；改动后沿用 changeAction 的防抖自动保存。
+            if *multiline && !ctx.pending {
+                let target = ctx.target.clone();
+                let input_key = input_key.clone();
+                let change_action = change_action.clone();
+                let change_args = change_args.clone();
+                let delay_ms = *change_delay_ms;
+                field = field.on_input_key(
+                    move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                        let edit = match &target {
+                            PluginTarget::Widget(item_id) => {
+                                s.plugins.input_edit_mut(*item_id, &input_key)
+                            }
+                            PluginTarget::Page { plugin_id, page_id } => s
+                                .plugins
+                                .page_input_edit_mut(plugin_id, page_id, &input_key),
+                        };
+                        let handled = if markdown {
+                            crate::markdown_input::apply_editing_key(edit, ev)
+                                .or_else(|| apply_line_shortcut(edit, ev))
+                        } else {
+                            apply_line_shortcut(edit, ev)
+                        };
+                        match handled {
+                            None => false,
+                            Some(changed) => {
+                                if changed {
+                                    if markdown {
+                                        crate::markdown_input::refresh_markdown(edit);
+                                    }
+                                    if let Some(action) = &change_action {
+                                        s.plugin_input_changed(
+                                            &target,
+                                            &input_key,
+                                            action.clone(),
+                                            change_args.clone(),
+                                            delay_ms,
+                                        );
+                                        tx.wake_after(std::time::Duration::from_millis(
+                                            delay_ms as u64,
+                                        ));
+                                    }
+                                }
+                                true
+                            }
+                        }
+                    },
+                );
+            }
+            if ctx.pending {
+                field = field.read_only(true).opacity(0.6);
+            }
+            // 多行输入框自己不会纵向滚动：撑满卡片时内容会被裁掉。把它放进一个铺满
+            // 剩余高度的滚动视口，输入框按内容高度布局，滚轮 / 触控板即可滚动长笔记，
+            // 光标移动也会让视口跟随。
+            if *multiline && *grow {
+                let scroll_key = format!("{key}-input-scroll-{input_key}");
+                let wheel_key = scroll_key.clone();
+                let viewport = rune::auto_grow(field, 1, 10_000)
+                    .key(scroll_key)
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .min_w(0.0)
+                    .on_wheel(move |_s: &mut AppState, e: rune::WheelEvent, tx: &mut Tx| {
+                        let vertical = e.dy.abs() > 0.01 && e.dy.abs() >= e.dx.abs();
+                        if vertical && !e.touch {
+                            tx.forward_wheel_to(wheel_key.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                let focus_key = field_key.clone();
+                let drag_focus_key = field_key.clone();
+                field = col()
+                    .key(format!("{key}-input-shell-{input_key}"))
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(52.0)
+                    .min_w(0.0)
+                    .shrink_by(0.0)
+                    .fill(panel_bg_solid().alpha(0.62))
+                    .border(1.0, overlay(0.11))
+                    .radius(10.0)
+                    .focus_within_ring(1.0, -1.0, plugin_accent().alpha(0.50))
+                    .on_press(move |_s: &mut AppState, tx: &mut Tx| {
+                        tx.focus(focus_key.clone(), false);
+                    })
+                    // 空白区按下后拖动由编辑区自己处理（聚焦编辑器），避免被外层整卡的
+                    // 拖拽 claim 接管导致输入框里拖动变成拖动组件。
+                    .on_drag(move |_s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
+                        if matches!(d.phase, Phase::Down) {
+                            tx.focus(drag_focus_key.clone(), false);
+                        }
+                    })
+                    .child(viewport);
+            }
+            // 输入框聚焦/点击不应驱动整张卡片缩放，避免出现点击即放大的动画。
+            field
 }
 
 #[inline(never)]
@@ -1793,6 +1897,125 @@ fn render_segment_select_trigger(
     trigger
         .child(body)
         .child(icon(&icons::CHEVRON_DOWN, 14.0).color(muted()))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_row_button(
+    ctx: &RenderCtx,
+    key: &str,
+    label: &str,
+    tone: PluginTone,
+    disabled: bool,
+    action: &str,
+    args: &Value,
+    grow: bool,
+    grow_weight: Option<f32>,
+) -> El {
+    let active = matches!(tone, PluginTone::Accent);
+    let mut btn = el()
+        .key(format!("{key}-btn"))
+        .role("button")
+        .label(label.to_string())
+        .h(28.0)
+        .px(6.0)
+        .radius(7.0)
+        .gap(6.0)
+        .items_center()
+        .justify_start()
+        .fill(if active {
+            plugin_accent().alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(overlay(0.055));
+    if grow {
+        btn = btn.grow(grow_weight.unwrap_or(1.0)).min_w(0.0);
+    }
+    if !disabled && !ctx.pending {
+        let target = ctx.target.clone();
+        let action = action.to_string();
+        let args: Value = args.clone();
+        btn = btn
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                dispatch_action(s, &target, action.clone(), args.clone())
+            });
+    } else {
+        btn = btn.opacity(0.5);
+    }
+    ctx.observe_card_press(
+        btn.child(
+            text(label.to_string())
+                .font(T_BTN)
+                .color(foreground())
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        ),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_tab_button(
+    ctx: &RenderCtx,
+    key: &str,
+    label: &str,
+    tone: PluginTone,
+    disabled: bool,
+    action: &str,
+    args: &Value,
+    grow: bool,
+    grow_weight: Option<f32>,
+) -> El {
+    let active = matches!(tone, PluginTone::Accent);
+    let accent = plugin_accent();
+    let mut tab = col()
+        .key(format!("{key}-btn"))
+        .role("tab")
+        .label(label.to_string())
+        .h(40.0)
+        .min_w(0.0)
+        .items_stretch()
+        .justify_end()
+        .hover_fill(overlay(0.04));
+    if grow {
+        tab = tab.grow(grow_weight.unwrap_or(1.0)).min_w(0.0);
+    }
+    if !disabled && !ctx.pending {
+        let target = ctx.target.clone();
+        let action = action.to_string();
+        let args: Value = args.clone();
+        tab = tab
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                dispatch_action(s, &target, action.clone(), args.clone())
+            });
+    } else {
+        tab = tab.opacity(0.5);
+    }
+    tab.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .items_center()
+            .justify_center()
+            .child(
+                text(label.to_string())
+                    .font(T_BTN)
+                    .color(if active { foreground() } else { text2() }),
+            ),
+    )
+    .child(
+        el().w_full()
+            .h(2.0)
+            .fill(if active { accent } else { Color::TRANSPARENT }),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3875,18 +4098,29 @@ fn render_markdown_markup(key: String, raw: &str, base_dir: Option<&Path>) -> El
             .or_else(|| trimmed.strip_prefix("- [x] ").map(|rest| (true, rest)))
             .or_else(|| trimmed.strip_prefix("- [X] ").map(|rest| (true, rest)))
             .or_else(|| trimmed.strip_prefix("* [ ] ").map(|rest| (false, rest)))
-            .or_else(|| trimmed.strip_prefix("* [x] ").map(|rest| (true, rest)));
+            .or_else(|| trimmed.strip_prefix("* [x] ").map(|rest| (true, rest)))
+            .or_else(|| trimmed.strip_prefix("- [] ").map(|rest| (false, rest)))
+            .or_else(|| trimmed.strip_prefix("* [] ").map(|rest| (false, rest)));
         if let Some((checked, rest)) = task {
+            let checkbox = if checked {
+                el().size(14.0, 14.0)
+                    .radius(4.0)
+                    .fill(accent)
+                    .center()
+                    .child(icon(&icons::CHECK, 9.0).color(Color::WHITE))
+                    .mt(2.0)
+            } else {
+                el().size(14.0, 14.0)
+                    .radius(4.0)
+                    .border(1.2, overlay(0.30))
+                    .mt(2.0)
+            };
             root = root.child(
                 row().w_full()
                     .items_start()
                     .gap(7.0)
                     .pl(nest)
-                    .child(
-                        text(if checked { "☑" } else { "☐" })
-                            .font(T_SMALL)
-                            .color(if checked { accent } else { muted() }),
-                    )
+                    .child(checkbox)
                     .child(
                         el().grow(1.0).min_w(0.0).child(md_rich_line(
                             rest,
@@ -4423,6 +4657,56 @@ mod tests {
             ]
         );
         assert_eq!(edit.display().0, "asd\n123\n456\n");
+    }
+
+    #[test]
+    fn markdown_task_checkbox_click_toggles_raw_text() {
+        fn markdown_ui(value: &str) -> PluginUiNode {
+            PluginUiNode::Col(empty_layout(
+                vec![PluginUiNode::Input {
+                    key: "text".into(),
+                    value: value.into(),
+                    placeholder: String::new(),
+                    label: "笔记内容".into(),
+                    multiline: true,
+                    submit_action: None,
+                    submit_args: json!({}),
+                    change_action: None,
+                    change_args: json!({}),
+                    change_delay_ms: 600,
+                    grow: true,
+                    markdown: true,
+                }],
+                None,
+            ))
+        }
+        let s = fake_widget_state(markdown_ui("- [ ] 123"));
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        {
+            let edit = rt.state.plugins.input_edit_mut(77, "text");
+            edit.replace_text("- [ ] 123");
+            crate::markdown_input::refresh_markdown(edit);
+        }
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let line = rt
+            .text_line("plugin-node-77-root-0-input-text", 0)
+            .expect("input line");
+        let x = line.rect[0] + 5.0;
+        let y = line.rect[1] + line.rect[3] * 0.5;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let edit = rt.state.plugins.input(77, "text").expect("markdown input");
+        assert_eq!(edit.text, "- [x] 123");
+        assert_eq!(edit.display().0, "√ 123");
+
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let edit = rt.state.plugins.input(77, "text").expect("markdown input");
+        assert_eq!(edit.text, "- [ ] 123");
+        assert_eq!(edit.display().0, "□ 123");
     }
 
     #[test]

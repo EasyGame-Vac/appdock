@@ -79,6 +79,11 @@ line_icon!(
 );
 line_icon!(CHECK, "check", r##"<path d="m5 12.5 4.5 4.5L19 7.5"/>"##);
 line_icon!(
+    FILTER,
+    "filter",
+    r##"<path d="M4 6h16l-6 7v5l-4 2v-7L4 6z"/>"##
+);
+line_icon!(
     BRANCH,
     "branch",
     r##"<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 4.2-4.2 5.2-8 5.2h-4"/>"##

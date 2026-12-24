@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 pub const PLUGIN_API_VERSION: u32 = 1;
-pub const PLUGIN_UI_MAX_NODES: usize = 500;
+pub const PLUGIN_UI_MAX_NODES: usize = 1600;
 pub const PLUGIN_UI_MAX_DEPTH: usize = 12;
 pub const PLUGIN_TEXT_MAX_CHARS: usize = 4096;
 /// 输入框初始值 / 回传值上限：笔记等长文本输入需要明显高于普通文本节点。
@@ -70,6 +70,8 @@ pub const ALLOWED_ICONS: &[&str] = &[
     "gear",
     "bell",
     "search",
+    "filter",
+    "chevron-down",
     "check",
     "trash",
     "volume",
@@ -1943,6 +1945,12 @@ pub enum PluginSurface {
     Sidebar,
     /// 段式顶栏面板：与 Panel 同材质与圆角，但不裁剪子节点，允许内部下拉浮层延伸到面板外。
     Bar,
+    /// 列表选中行表面（强调色浅底与细边框）。
+    Selected,
+    /// 新增行 / 正向 diff 行浅底。
+    OkTint,
+    /// 删除行 / 负向 diff 行浅底。
+    DangerTint,
 }
 
 impl PluginSurface {
@@ -1955,6 +1963,9 @@ impl PluginSurface {
             Some("header") => Ok(PluginSurface::Header),
             Some("sidebar") => Ok(PluginSurface::Sidebar),
             Some("bar") => Ok(PluginSurface::Bar),
+            Some("selected") => Ok(PluginSurface::Selected),
+            Some("ok-tint") => Ok(PluginSurface::OkTint),
+            Some("danger-tint") => Ok(PluginSurface::DangerTint),
             Some(other) => Err(format!("未知 surface：{other}")),
         }
     }
@@ -2165,6 +2176,10 @@ pub struct PluginSelectOption {
 pub enum PluginControlVariant {
     Default,
     Segment,
+    /// 扁平列表行按钮（无边框，悬停浅底，选中用 `tone: "accent"`）。
+    Row,
+    /// 下划线标签页按钮（激活用 `tone: "accent"`）。
+    Tab,
 }
 
 impl PluginControlVariant {
@@ -2173,8 +2188,10 @@ impl PluginControlVariant {
             None | Some(Value::Null) => Ok(Self::Default),
             Some(Value::String(s)) if s == "default" => Ok(Self::Default),
             Some(Value::String(s)) if s == "segment" => Ok(Self::Segment),
+            Some(Value::String(s)) if s == "row" => Ok(Self::Row),
+            Some(Value::String(s)) if s == "tab" => Ok(Self::Tab),
             Some(Value::String(other)) => Err(format!(
-                "{context} 未知 variant：{other}（支持 default / segment）"
+                "{context} 未知 variant：{other}（支持 default / segment / row / tab）"
             )),
             Some(_) => Err(format!("{context} variant 必须是字符串")),
         }

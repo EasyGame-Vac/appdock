@@ -92,6 +92,7 @@ fn setup(s: &mut AppState, waker: rune::Waker) {
     if !rune::is_headless() {
         s.start_updater(waker);
         s.start_plugin_preinstall();
+        s.prefetch_plugin_pages(0.0);
     }
     s.dock.start_initial_scan();
 }
