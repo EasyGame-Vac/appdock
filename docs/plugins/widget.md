@@ -50,7 +50,8 @@
 - `entry`：必填，例如 `["node", "main.mjs"]`、`["python", "main.py"]` 或可执行文件。
 - `apiVersion`：当前必须为 `1`。
 - `id` 不能以保留前缀 `core.` 开头。
-- 纯主题字段 `themes` 可选（见 [theme.md](theme.md)）；与 `widgets` 可共存，但 `widgets` 与 `pages` 互斥。
+- `themes` / `locales` 可选（见 [theme.md](theme.md)、[locale.md](locale.md)）；与 `widgets` 可共存，但 `widgets` 与 `pages` 互斥。
+- `mcpTools` 可选：组件插件也可以声明插件级 MCP 工具（例如笔记组件把笔记读写暴露给 AI，见 [README.md](README.md#插件级-mcp-工具)）。
 
 ## 2. 实例与配置
 
@@ -201,7 +202,7 @@ instanceId = "w-<item_id>"
 宿主以环境变量传入：
 
 ```text
-APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>
+APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>   # 开发版为 %APPDATA%\AppDockDev\plugin-data\<pluginId>
 ```
 
 该目录与插件安装目录分离，插件更新/卸载后仍保留。示例（笔记插件）：
@@ -221,5 +222,5 @@ APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>
 ## 7. 示例与本地调试
 
 - appdock-plugins 仓库 `plugins/demo`：计数、按钮、Toast、活动中心消息、流式任务。
-- appdock-plugins 仓库 `plugins/notes`：多行输入、`changeAction` 防抖自动保存、实例隔离、旧数据迁移；默认由 `preinstall-plugins.json` 预安装并出现在默认桌面，「添加小部件」中也可添加新实例。
+- appdock-plugins 仓库 `plugins/notes`：多行输入、`changeAction` 防抖自动保存、实例隔离、旧数据迁移，并通过 `mcpTools` 提供 `list_notes` / `create_note` / `write_note`；默认由 `preinstall-plugins.json` 预安装并出现在默认桌面，「添加小部件」中也可添加新实例。
 - 本地调试：插件管理 →「添加插件」输入本地插件目录并扫描，确认添加后复制到受管插件目录；开发中也可设置 `APPDOCK_PLUGIN_DIRS` 直接引用开发目录，修改 `main.mjs` 后点「重新加载」生效。

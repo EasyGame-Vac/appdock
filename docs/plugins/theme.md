@@ -85,6 +85,7 @@
 - `themes` 必须是数组，最多 16 套；每套必须提供**完整**的 `dark` 和 `light` 两套调色板。
 - `id`：主题内唯一，合法 id（字母数字、`.`、`_`、`-`），≤64 字符。
 - `name`：必填、非空，≤48 字符；`description` 可选，≤240 字符。
+- 语言包字段 `locales` 为另一类纯数据插件，见 [locale.md](locale.md)。
 - `dark` / `light` 每个都必须包含以下 24 个字段，不能少也不能多：
 
 | 类别 | 字段 |
@@ -95,7 +96,7 @@
 | 遮罩 | `overlayRgb`, `overlayGain`, `scrim`, `scrimGain` |
 
 - 颜色字段（除两个 gain）必须是 `#RRGGBB` 格式的十六进制颜色；`overlayGain` / `scrimGain` 必须是 `0..=2` 的数字。
-- 纯主题包可以省略 `entry`、`widgets`、`pages`；没有 UI 且没有主题的清单会被拒绝。
+- 纯主题包可以省略 `entry`、`widgets`、`pages`；没有 UI、主题、语言包且没有 MCP 工具的清单会被拒绝。
 - 主题可以和 `widgets` 或 `pages` 写在同一个插件里，但不能同时声明 `widgets` 和 `pages`；此时 `entry` 仍必填（用于 UI 部分）。
 
 ## 3. 使用方式
@@ -117,6 +118,7 @@ plugin_theme=theme.aurora:aurora
 - 选择 `plugin_theme` 后，原内置 `color_theme` 仍保留作为回退；取消插件主题可回到内置配色。
 - 主题不可用时（插件被禁用、目录移除、清单无效、主题 id 不存在）自动回退到内置配色，并在设置页 / Toast 中给出明确原因，不会静默变成其他主题。
 - 修改插件主题文件后可在插件管理页「重新加载」使新主题生效。
+- 开发版设置文件位于 `%APPDATA%\AppDockDev\settings.ini`，发布版位于 `%APPDATA%\AppDock\settings.ini`。
 
 ## 4. 示例与校验
 

@@ -46,7 +46,7 @@
 - `entry`：必填；页面是带进程交互的插件。
 - `apiVersion`：当前必须为 `1`。
 - `id` 不能以 `core.` 开头；`widgets` 与 `pages` 互斥。
-- `themes` 可选（见 [theme.md](theme.md)），可与 `pages` 共存。
+- `themes` / `locales` 可选（见 [theme.md](theme.md)、[locale.md](locale.md)），可与 `pages` 共存；`mcpTools` 也可与页面共存（见 [README.md](README.md#插件级-mcp-工具)）。
 
 ## 2. 页面身份与导航
 
@@ -90,13 +90,23 @@
       { "type": "button", "label": "拉取", "action": "pull" },
       { "type": "button", "label": "推送", "action": "push" }
     ]
-  }
+  },
+  "menus": [
+    {
+      "key": "view",
+      "title": "View",
+      "items": [
+        { "label": "重置分栏布局", "action": "resetSplit" }
+      ]
+    }
+  ]
 }
 ```
 
 - `ui`：主内容区 UI 树。
 - `topbar`：可选，必须是单行 `row` 节点；宿主渲染在应用顶栏页面入口左侧，并用竖线与右侧全局入口分隔。`render` 或带 `ui` 的 `action` 响应未带 `topbar` 时会清空旧工具栏；`action` 未返回 `ui` 时保留旧内容与旧工具栏，等待自动 render。
-- `topbar` 内按钮使用与页面相同的 `action` 派发，失败/禁用行为与页面主体一致。
+- `menus`：可选，最多 8 个菜单，详情见 [README.md](README.md#插件页顶栏菜单-menus)；仅当前插件页激活时显示在顶栏。`render` 或带 `ui` 的 `action` 响应未带 `menus` 时会清空旧菜单。
+- `topbar` 内按钮使用与页面相同的 `action` 派发，失败 / 禁用行为与页面主体一致。
 
 ### action
 
@@ -120,14 +130,16 @@
   "ok": true,
   "toast": "已提交：fix",
   "ui": { "type": "col", "children": [] },
-  "topbar": { "type": "row", "children": [] }
+  "topbar": { "type": "row", "children": [] },
+  "menus": []
 }
 ```
 
 - `ui` 可选；省略时宿主自动重新 render。
 - `topbar` 可选；同时返回 `ui` 但未带 `topbar` 时会清空旧工具栏。
+- `menus` 可选；同时返回 `ui` 但未带 `menus` 时会清空旧菜单。
 - `state` 可选，只对宿主输入框状态做补丁（字符串写入、`null` 清空）。
-- `messages`、`task` 与组件型插件一致（见 [README.md](README.md#消息与流式任务)）。
+- `messages`、`task` 与组件型插件一致（见 [README.md](README.md#消息与流式任务)）；MCP 工具调用见 [README.md](README.md#插件级-mcp-工具)。
 
 ### 输入与页面交互
 
@@ -137,7 +149,7 @@
 - `dialog`：页面内模态弹窗，由宿主提取为页面区域遮罩 + 居中卡片，不参与正文排版；支持标题栏关闭、遮罩点击、Esc（需 `dismissAction`）。正文照常渲染在遮罩后方。
 - `select`：页面内下拉选择框，展开为宿主浮动菜单（`raise` 到最上层），支持选项徽标/图标/禁用，点击外部关闭；选中后合并节点 `args`、`value` 和选项 `args` 派发 `action`。
 - `checkbox`：点击后宿主先乐观翻转视觉，插件成功返回 UI 后覆盖；失败回滚并显示操作错误。
-- 页面 `fill: false` 时，正文外层滚动，固定内容应放在不受滚动的区域；`fill: true` 适合左右分栏 + 内部滚动列表（Git 插件即此模式）。
+- `topbar` / `menus` 内的按钮、下拉、分栏与复杂表单使用统一声明式节点：`button` / `select` 支持 `variant: "segment"`、`caption`、`growWeight`、`divider`、`iconOnly` 等；布局支持 `surface: "bar"`、`split` / `vdivider`，完整字段见 [README.md](README.md#声明式-ui-节点)。
 
 ## 4. 页面状态与行为
 
@@ -153,7 +165,7 @@
 宿主注入：
 
 ```text
-APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>
+APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>   # 开发版为 %APPDATA%\AppDockDev\plugin-data\<pluginId>
 ```
 
 页面插件自己的配置、缓存和状态都写在该目录（或按需调用外部工具）；不要写进安装目录，因为安装目录可能在更新时被替换。
@@ -190,11 +202,11 @@ APPDOCK_PLUGIN_DATA_DIR = %APPDATA%\AppDock\plugin-data\<pluginId>
 `EasyGame-Vac/appdock-plugins` 仓库 `plugins/git`（Git 项目，页面 id `git`）是当前完整的插件页示例：
 
 - 单页 `fill: true` 左右分栏 + 内部滚动；
-- 顶栏 `topbar` 只放拉取 / 推送；
-- 左栏用 `select` 而非展开列表切换仓库；
+- 顶栏 `topbar` 与 `menus` 收纳仓库 / 分支 / 同步 / 视图命令；
+- 仓库与分支使用 `select` 切换；文件列表 / 提交区 / 右侧 diff 之间使用可拖拽 `split` 分隔条；
 - 添加仓库、移除确认使用 `dialog` 弹窗；
 - 文件勾选使用 `checkbox` 乐观更新；
-- 提交/分支/同步/历史等动作通过 `action` 响应刷新 UI；
+- 提交 / 分支 / 同步 / 历史等动作通过 `action` 响应刷新 UI；
 - 插件数据保存在 `plugin-data/git.projects/`，旧数据迁移为兼容逻辑。
 
 更多协议细节与全局安装/目录说明见 [README.md](README.md) 和 [../plugin-system.md](../plugin-system.md)。

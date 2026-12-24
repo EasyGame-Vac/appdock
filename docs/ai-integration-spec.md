@@ -2,8 +2,8 @@
 
 > 文档性质：产品范围与权限边界规格（不含具体代码实现）
 > 适用范围：AppDock 桌面端 AI 能力；外部 OpenCode 控制 AppDock；AppDock 内嵌 AI 助手
-> 状态：v1 定稿（2026-12-22）；实现进度：P0（本地 MCP + OpenCode 一键接入）与 P1 核心（计划→原生确认、桌面顺序 dry-run/apply、内置 ACP 助手面板）已落地；P2（devctl 工具组、插件市场辅助、隐私分组开关、OpenCode 启动 AppDock）待后续。
-> 关联文档：[console-interaction-motion-spec.md](console-interaction-motion-spec.md)（反馈与动效克制原则沿用）
+> 状态：**设计规范 + 实现进度记录**（v1，2026-12-22）。当前实现已包含：本地 MCP Server 与 OpenCode 接入、计划→原生确认、桌面整理 preview / apply / undo、插件级 `mcpTools`（`appdock_plugin_*`）、内置 ACP 助手「小坞」浮窗（可拖动 / 缩放 / 专属设置）。后续增强（更多桌面规划工具、插件市场辅助、隐私分组、更多 devctl 工具等）仍在演进；具体入口与操作见 [user-guide.md](user-guide.md)。
+> 关联文档：[console-interaction-motion-spec.md](console-interaction-motion-spec.md)（反馈与动效克制原则沿用）；[plugins/README.md](plugins/README.md)（插件协议与 MCP 工具声明）
 
 ---
 

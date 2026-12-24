@@ -1,7 +1,7 @@
 # AppDock 插件系统设计
 
-> 说明：本文是早期 v1 协议设计记录，部分内容已过时。按插件形态整理的当前文档见 [plugins/README.md](plugins/README.md)（[组件型](plugins/widget.md) / [页面型·插件页](plugins/page.md) / [主题型](plugins/theme.md)）。
-> 状态：v1 已实现（并入主仓库，原先的并行开发副本已移除）。
+> 说明：本文是早期 v1 协议设计记录，部分内容已过时，仅作为架构与历史设计参考。按插件形态整理的当前文档见 [plugins/README.md](plugins/README.md)（[组件型](plugins/widget.md) / [页面型·插件页](plugins/page.md) / [主题型](plugins/theme.md) / [语言包](plugins/locale.md)）。
+> 状态：**历史设计记录**（v1 已实现并持续扩展：插件页顶栏 `topbar` / `menus`、`split`、插件级 `mcpTools`、主题与语言包纯数据插件、插件市场语言包等以 [plugins/README.md](plugins/README.md) 为准）。
 > 适用范围：AppDock 桌面客户端（Rust + Rune）。
 
 ## 0. 实现状态（v1）

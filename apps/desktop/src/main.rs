@@ -4,7 +4,7 @@
 //! 无头快照：`cargo run -p appdock-desktop -- --scene home --snap target/home.png`
 
 #![forbid(unsafe_code)]
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use appdock_core::{ToastIcon, ToastKind};
 use appdock_ui::{AppState, Page, update as app_update};
@@ -15,6 +15,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static LAST_WINDOW_LEVEL_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
 static WAS_BIG_PICTURE: AtomicBool = AtomicBool::new(false);
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+const APP_ICON_DEV_PNG: &[u8] = include_bytes!("../../../assets/icon-dev.png");
+
+/// 发布版使用原始图标，开发版使用带 DEV 角标的图标（任务栏 / 托盘 / 窗口）。
+fn app_icon_png() -> &'static [u8] {
+    if appdock_core::profile::is_dev() {
+        APP_ICON_DEV_PNG
+    } else {
+        APP_ICON_PNG
+    }
+}
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
@@ -667,7 +679,7 @@ fn toggle_main_window(app: &AppHandle<AppState>, token: Option<String>) {
 }
 
 fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
-    let png = include_bytes!("../../../assets/icon.png");
+    let png = app_icon_png();
     let icon = match (
         TrayIcon::from_png_resized(png, 32),
         TrayIcon::from_png_resized(png, 16),
@@ -723,8 +735,8 @@ fn main() {
         return;
     }
 
-    // 窗口标题栏 / 任务栏 / Alt+Tab 图标（Windows 上读取内嵌 PNG）。
-    if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/icon.png").to_vec()) {
+    // 窗口标题栏 / 任务栏 / Alt+Tab 图标（Windows 上读取内嵌 PNG；开发版带 DEV 角标）。
+    if let Err(e) = rune::set_app_icon(app_icon_png().to_vec()) {
         eprintln!("AppDock: 设置应用图标失败：{e}");
     }
 

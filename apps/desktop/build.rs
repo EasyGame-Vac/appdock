@@ -34,12 +34,25 @@ fn push_res_entry(out: &mut Vec<u8>, type_id: u32, name_id: u32, data: &[u8]) {
 
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/icon.ico");
+    println!("cargo:rerun-if-changed=../../assets/icon-dev.ico");
+    println!("cargo:rerun-if-env-changed=APPDOCK_CHANNEL");
+    // 与 `appdock_core::profile` 一致：debug 构建默认开发版；APPDOCK_CHANNEL 可显式覆盖。
+    // 开发版 exe 资源使用带 DEV 角标的图标，发布版保持原图标。
+    let profile = env::var("PROFILE").unwrap_or_default();
+    let channel = env::var("APPDOCK_CHANNEL").unwrap_or_default();
+    let channel = channel.trim().to_ascii_lowercase();
+    let dev_icon = match channel.as_str() {
+        "dev" | "develop" | "development" | "debug" => true,
+        "stable" | "release" | "prod" | "production" => false,
+        _ => profile == "debug",
+    };
+    let icon_name = if dev_icon { "icon-dev.ico" } else { "icon.ico" };
     // 非 MSVC 工具链（例如本地 GNU 检查）的链接器不识别 `.res`，仅保留运行时窗口图标。
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let ico_path = manifest.join("../../assets/icon.ico");
+    let ico_path = manifest.join("../../assets").join(icon_name);
     let Ok(ico) = fs::read(&ico_path) else {
         return;
     };

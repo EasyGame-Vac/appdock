@@ -1,9 +1,9 @@
 # AppDock 大屏模式（Big Picture）实现规范
 
-> 文档性质：产品与 UX 实现规范（方向 A：控制台全屏启动台）
-> 适用范围：AppDock 桌面端大屏模式
-> 状态：v1 定稿（2026-12-22）
-> 关联文档：[console-interaction-motion-spec.md](console-interaction-motion-spec.md)（反馈、撤销、动效克制原则沿用）；[ai-integration-spec.md](ai-integration-spec.md)（后续 AI 入口边界）
+> 文档性质：产品与 UX 规范（方向 A：控制台全屏启动台）
+> 适用范围：AppDock 桌面端全屏 / 大屏模式（`F11`）
+> 状态：**设计规范 / 实现参考**（v1，2026-12-22）；当前实现可能已包含后续体验调整，实际行为以 [user-guide.md](user-guide.md) 与源码为准
+> 关联文档：[console-interaction-motion-spec.md](console-interaction-motion-spec.md)（反馈、撤销、动效克制原则沿用）；[ai-integration-spec.md](ai-integration-spec.md)（AI 入口边界）
 
 ---
 
