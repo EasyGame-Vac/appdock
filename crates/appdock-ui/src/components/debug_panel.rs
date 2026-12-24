@@ -98,7 +98,7 @@ pub fn debug_panel(s: &AppState, viewport: Viewport) -> El {
             format!(
                 "v{} · {} · {}",
                 crate::update::CURRENT_VERSION,
-                crate::update::BUILD_CHANNEL,
+                appdock_core::profile::channel_label(),
                 mode
             ),
         ))

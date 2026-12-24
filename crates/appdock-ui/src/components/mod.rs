@@ -290,7 +290,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         backdrops.push(ai_modal::ai_confirm_backdrop());
         panels.push(ai_modal::ai_confirm_dialog(s, viewport));
     }
-    if s.debug_open {
+    if s.debug_open && appdock_core::profile::is_dev() {
         backdrops.push(debug_panel::debug_backdrop());
         panels.push(debug_panel::debug_panel(s, viewport));
     }

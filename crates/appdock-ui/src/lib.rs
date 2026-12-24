@@ -1164,6 +1164,10 @@ impl AppState {
     }
 
     pub fn open_debug_panel(&mut self) {
+        if !appdock_core::profile::is_dev() {
+            self.debug_open = false;
+            return;
+        }
         self.nav_menu_open = false;
         self.settings_open = false;
         self.activity_open = false;

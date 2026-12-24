@@ -4,6 +4,7 @@
 //! 无头快照：`cargo run -p appdock-desktop -- --scene home --snap target/home.png`
 
 #![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use appdock_core::{ToastIcon, ToastKind};
 use appdock_ui::{AppState, Page, update as app_update};
@@ -145,7 +146,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.toggle_big_picture(tx);
         return true;
     }
-    if matches!(ev.key, Key::Function(12)) {
+    if matches!(ev.key, Key::Function(12)) && appdock_core::profile::is_dev() {
         if s.debug_open {
             s.close_debug_panel();
         } else {

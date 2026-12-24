@@ -316,21 +316,6 @@ fn actions(s: &AppState) -> El {
         None,
         |s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx),
     );
-    let debug_btn = action_button(
-        "topbar-debug",
-        &icons::CODE,
-        "Debug 面板".into(),
-        "打开 Debug 调试面板（F12）",
-        s.debug_open,
-        None,
-        |s: &mut AppState, _tx: &mut Tx| {
-            let was_open = s.debug_open;
-            s.close_all_overlays();
-            if !was_open {
-                s.open_debug_panel();
-            }
-        },
-    );
     let settings_btn = action_button(
         "topbar-settings",
         &icons::GEAR,
@@ -346,15 +331,31 @@ fn actions(s: &AppState) -> El {
             }
         },
     );
-    let global_actions = row()
+    let mut global_actions = row()
         .key("topbar-global-actions")
         .gap(4.0)
         .items_center()
         .child(plugins_btn)
         .child(activity_btn)
-        .child(big_picture_btn)
-        .child(debug_btn)
-        .child(settings_btn);
+        .child(big_picture_btn);
+    if appdock_core::profile::is_dev() {
+        global_actions = global_actions.child(action_button(
+            "topbar-debug",
+            &icons::CODE,
+            "Debug 面板".into(),
+            "打开 Debug 调试面板（F12）",
+            s.debug_open,
+            None,
+            |s: &mut AppState, _tx: &mut Tx| {
+                let was_open = s.debug_open;
+                s.close_all_overlays();
+                if !was_open {
+                    s.open_debug_panel();
+                }
+            },
+        ));
+    }
+    global_actions = global_actions.child(settings_btn);
     row()
         .key("topbar-actions")
         .no_window_drag()
