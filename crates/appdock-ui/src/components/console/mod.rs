@@ -48,6 +48,12 @@ fn dock_bar(s: &AppState) -> El {
         return el().size(0.0, 0.0);
     }
     let hover = s.console_dock_drop_hover();
+    let dragging_dock_id = s
+        .console
+        .dock_drag
+        .as_ref()
+        .filter(|d| d.active)
+        .map(|d| d.app_id.clone());
     let dock =
         crate::console::dock_layout((s.console.root_rect[2] - 48.0).max(120.0), ids.len());
     let icon_side = dock.icon;
@@ -91,9 +97,11 @@ fn dock_bar(s: &AppState) -> El {
                 icon_side * 0.28,
                 icon_side * 0.345,
             ));
+        let drag_id = app.id.clone();
+        let is_dragging = dragging_dock_id.as_deref() == Some(app.id.as_str());
         let mut btn = el().key(format!("console-dock-{}", app.id))
             .role("button")
-            .label(format!("{}，点击启动，右键更多操作", app.name))
+            .label(format!("{}，点击启动，拖拽可排序，右键更多操作", app.name))
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
@@ -106,11 +114,28 @@ fn dock_bar(s: &AppState) -> El {
             .hover_motion(HOVER_IN, HOVER_OUT)
             .press_motion(PRESS_IN, PRESS_OUT)
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                if s.console.dock_drag_suppress.as_deref() == Some(launch_id.as_str()) {
+                    s.console.dock_drag_suppress = None;
+                    return;
+                }
+                s.console.dock_drag_suppress = None;
                 s.console_launch_app(&launch_id)
             })
             .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
                 s.console_open_app_menu_at(&menu_id, [p.x, p.y, 0.0, 0.0]);
             })
+            .on_drag(move |s: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
+                rune::Phase::Down => {
+                    s.console_dock_drag_begin(drag_id.clone(), d.window_point());
+                }
+                rune::Phase::Move => {
+                    s.console_dock_drag_update(d.window_point());
+                }
+                rune::Phase::Up => {
+                    s.console_dock_drag_end(d.cancelled());
+                }
+            })
+            .opacity(if is_dragging { 0.55 } else { 1.0 })
             .child(icon_shell);
         if s.dock.is_running(&app.id) {
             btn = btn.child(

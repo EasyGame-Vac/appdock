@@ -2,8 +2,9 @@
 //! 启动/停止/重启结果与日志尾部。所有子进程都在工作线程执行，UI 线程只收发消息。
 
 use std::collections::HashMap;
+use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
@@ -365,6 +366,45 @@ fn find_in_path(file_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// 解析 npm 生成的 .cmd/.ps1 包装脚本实际指向的 JS 入口，避免 PATH 中残留失效软链。
+fn npm_shim_target(shim: &Path, text: &str) -> Option<PathBuf> {
+    let base_var = if shim
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+    {
+        "$basedir"
+    } else {
+        "%dp0%"
+    };
+    let needle = format!("{base_var}\\node_modules\\");
+    let text = text.replace('/', "\\");
+    let (_, rest) = text.split_once(&needle)?;
+    let relative = rest.split(['"', '\'', '\r', '\n']).next()?.trim();
+    if relative.is_empty() {
+        return None;
+    }
+    Some(shim.parent()?.join("node_modules").join(relative))
+}
+
+fn shim_is_usable(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "cmd" | "bat" | "ps1") {
+        return true;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    match npm_shim_target(path, &text) {
+        Some(target) => target.is_file(),
+        None => true,
+    }
+}
+
 /// 解析 devctl 调用方式（可执行文件 / node 脚本 / cmd 包装脚本）。
 fn resolve_invocation() -> Result<(String, Vec<String>), String> {
     let cli_path: PathBuf = if let Some(explicit) = std::env::var_os("DEVCTL_CLI") {
@@ -379,6 +419,8 @@ fn resolve_invocation() -> Result<(String, Vec<String>), String> {
         path
     } else {
         let known = [
+            PathBuf::from(r"E:\_Self\Github\YunServer\projects\tools\devctl\bin\devctl.js"),
+            PathBuf::from(r"E:\_Self\Github\YunServer\tools\devctl\bin\devctl.js"),
             PathBuf::from(r"D:\Self\YunServer\projects\tools\devctl\bin\devctl.js"),
             PathBuf::from(r"D:\Self\YunServer\tools\devctl\bin\devctl.js"),
         ];
@@ -386,12 +428,12 @@ fn resolve_invocation() -> Result<(String, Vec<String>), String> {
             found
         } else if let Some(found) = ["devctl.cmd", "devctl.exe", "devctl.bat", "devctl"]
             .into_iter()
-            .find_map(find_in_path)
+            .find_map(|name| find_in_path(name).filter(|path| shim_is_usable(path)))
         {
             found
         } else {
             return Err(
-                "未找到 devctl：请安装 devctl，或设置环境变量 DEVCTL_CLI 指向 bin/devctl.js"
+                "未找到可用的 devctl：请安装 devctl、修复 npm 全局软链，或设置环境变量 DEVCTL_CLI 指向 bin/devctl.js"
                     .into(),
             );
         }
@@ -793,6 +835,50 @@ mod tests {
         assert_eq!(out, vec!["a", "b"]);
         assert_eq!(err, vec!["e"]);
         assert!(parse_logs(&json!({"ok": true, "name": "game", "out": []})).is_err());
+    }
+
+    #[test]
+    fn detects_stale_npm_shims() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "appdock-devctl-shim-{}-{stamp}",
+            std::process::id()
+        ));
+        let npm_root = dir.join("npm");
+        let shim = npm_root.join("devctl.cmd");
+        let target = npm_root.join("node_modules/devctl/bin/devctl.js");
+        fs::create_dir_all(npm_root.join("node_modules/devctl/bin")).unwrap();
+        fs::write(
+            &shim,
+            "endLocal & goto #_undefined_# 2>NUL || \"%_prog%\"  \"%dp0%\\node_modules\\devctl\\bin\\devctl.js\" %*\r\n",
+        )
+        .unwrap();
+
+        assert!(!shim_is_usable(&shim));
+        assert_eq!(
+            npm_shim_target(&shim, "\"%dp0%\\node_modules\\devctl\\bin\\devctl.js\" %*"),
+            Some(target.clone())
+        );
+
+        fs::write(&target, "").unwrap();
+        assert!(shim_is_usable(&shim));
+
+        let ps1 = npm_root.join("devctl.ps1");
+        fs::write(
+            &ps1,
+            "& \"node.exe\"  \"$basedir/node_modules/devctl/bin/devctl.js\" $args\n",
+        )
+        .unwrap();
+        assert_eq!(
+            npm_shim_target(&ps1, "\"$basedir/node_modules/devctl/bin/devctl.js\""),
+            Some(target)
+        );
+        assert!(shim_is_usable(&ps1));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

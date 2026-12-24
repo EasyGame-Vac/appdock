@@ -47,7 +47,6 @@ fn status_info(s: &AppState, project: &DevProject) -> (String, Color) {
 }
 
 fn icon_action(
-    item_id: u64,
     key: String,
     ic: &'static Icon,
     label: String,
@@ -61,24 +60,21 @@ fn icon_action(
         .border(1.0, overlay(0.06))
         .center();
     if enabled {
-        super::observe_card_press(
-            item_id,
-            base.role("button")
-                .label(label)
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .hover_fill(overlay(0.10))
-                .press_scale(0.94)
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| action(s))
-                .child(icon(ic, 12.0).color(text2())),
-        )
+        base.role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(overlay(0.10))
+            .press_scale(0.94)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| action(s))
+            .child(icon(ic, 12.0).color(text2()))
     } else {
         base.opacity(0.36).child(icon(ic, 12.0).color(muted()))
     }
 }
 
-fn refresh_button(item_id: u64, key: String, label: String, loading: bool) -> El {
+fn refresh_button(key: String, label: String, loading: bool) -> El {
     let base = el().key(key)
         .size(28.0, 28.0)
         .radius(8.0)
@@ -96,21 +92,18 @@ fn refresh_button(item_id: u64, key: String, label: String, loading: bool) -> El
     if loading {
         base.opacity(0.55)
     } else {
-        super::observe_card_press(
-            item_id,
-            base.role("button")
-                .label(label)
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .hover_fill(overlay(0.10))
-                .press_scale(0.94)
-                .on_press(|s: &mut AppState, _tx: &mut Tx| s.devctl_refresh()),
-        )
+        base.role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(overlay(0.10))
+            .press_scale(0.94)
+            .on_press(|s: &mut AppState, _tx: &mut Tx| s.devctl_refresh())
     }
 }
 
-fn primary_action(s: &AppState, item_id: u64, project: &DevProject, accent: Color) -> El {
+fn primary_action(s: &AppState, project: &DevProject, accent: Color) -> El {
     let name = project.name.clone();
     let key = format!("devproj-{}-toggle", project.name);
     if let Some(op) = s.devctl.pending.get(&project.name) {
@@ -132,56 +125,50 @@ fn primary_action(s: &AppState, item_id: u64, project: &DevProject, accent: Colo
     }
     if project.is_online() {
         let stop_name = name.clone();
-        super::observe_card_press(
-            item_id,
-            el().key(key)
-                .role("button")
-                .label(format!("停止 {name}"))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .h(28.0)
-                .min_w(66.0)
-                .px(10.0)
-                .radius(8.0)
-                .gap(5.0)
-                .center()
-                .fill(danger_a(0.10))
-                .border(1.0, danger_a(0.28))
-                .hover_fill(danger_a(0.18))
-                .press_scale(0.96)
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.devctl_stop(&stop_name))
-                .child(icon(&icons::STOP, 11.0).color(danger_soft()))
-                .child(text("停止").font(T_BTN).color(danger_soft())),
-        )
+        el().key(key)
+            .role("button")
+            .label(format!("停止 {name}"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .h(28.0)
+            .min_w(66.0)
+            .px(10.0)
+            .radius(8.0)
+            .gap(5.0)
+            .center()
+            .fill(danger_a(0.10))
+            .border(1.0, danger_a(0.28))
+            .hover_fill(danger_a(0.18))
+            .press_scale(0.96)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.devctl_stop(&stop_name))
+            .child(icon(&icons::STOP, 11.0).color(danger_soft()))
+            .child(text("停止").font(T_BTN).color(danger_soft()))
     } else {
         let start_name = name.clone();
-        super::observe_card_press(
-            item_id,
-            el().key(key)
-                .role("button")
-                .label(format!("启动 {name}"))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .h(28.0)
-                .min_w(66.0)
-                .px(10.0)
-                .radius(8.0)
-                .gap(5.0)
-                .center()
-                .fill(accent.alpha(0.12))
-                .border(1.0, accent.alpha(0.28))
-                .hover_fill(accent.alpha(0.20))
-                .press_scale(0.96)
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.devctl_start(&start_name))
-                .child(icon(&icons::PLAY, 11.0).color(accent_ink(accent)))
-                .child(text("启动").font(T_BTN).color(accent_ink(accent))),
-        )
+        el().key(key)
+            .role("button")
+            .label(format!("启动 {name}"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .h(28.0)
+            .min_w(66.0)
+            .px(10.0)
+            .radius(8.0)
+            .gap(5.0)
+            .center()
+            .fill(accent.alpha(0.12))
+            .border(1.0, accent.alpha(0.28))
+            .hover_fill(accent.alpha(0.20))
+            .press_scale(0.96)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.devctl_start(&start_name))
+            .child(icon(&icons::PLAY, 11.0).color(accent_ink(accent)))
+            .child(text("启动").font(T_BTN).color(accent_ink(accent)))
     }
 }
 
-fn project_row(s: &AppState, item_id: u64, project: &DevProject) -> El {
+fn project_row(s: &AppState, project: &DevProject) -> El {
     let accent = crate::theme::accent();
     let pending = s.devctl.pending.contains_key(&project.name);
     let (status_text, status_color) = status_info(s, project);
@@ -245,9 +232,8 @@ fn project_row(s: &AppState, item_id: u64, project: &DevProject) -> El {
                         ),
                 ),
         )
-        .child(primary_action(s, item_id, project, accent))
+        .child(primary_action(s, project, accent))
         .child(icon_action(
-            item_id,
             format!("devproj-{}-restart", project.name),
             &icons::REFRESH,
             format!("重启 {}", project.name),
@@ -255,7 +241,6 @@ fn project_row(s: &AppState, item_id: u64, project: &DevProject) -> El {
             move |s| s.devctl_restart(&restart_name),
         ))
         .child(icon_action(
-            item_id,
             format!("devproj-{}-open", project.name),
             &icons::ARROW_RIGHT,
             format!("打开 {}", project.name),
@@ -263,7 +248,6 @@ fn project_row(s: &AppState, item_id: u64, project: &DevProject) -> El {
             move |s| s.devctl_open_project(&open_name),
         ))
         .child(icon_action(
-            item_id,
             format!("devproj-{}-logs", project.name),
             &icons::NOTE,
             format!("查看 {} 日志", project.name),
@@ -272,7 +256,7 @@ fn project_row(s: &AppState, item_id: u64, project: &DevProject) -> El {
         ))
 }
 
-pub fn render(s: &AppState, item_id: u64) -> El {
+pub fn render(s: &AppState) -> El {
     let dev = &s.devctl;
     let online = dev.projects.iter().filter(|p| p.is_online()).count();
     // 列表已有内容时的周期后台刷新不显示「刷新中」提示，避免界面每隔几秒跳动。
@@ -302,7 +286,6 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                 .grow(1.0),
         )
         .child(refresh_button(
-            item_id,
             "devctl-refresh".into(),
             "刷新本地项目".into(),
             show_loading,
@@ -358,8 +341,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                         .max_w(390.0),
                 )
 
-                .child(super::observe_card_press(
-                    item_id,
+                .child(
                     el().key("devctl-retry")
                         .role("button")
                         .label("重新读取本地项目")
@@ -377,7 +359,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.devctl_refresh())
                         .child(icon(&icons::REFRESH, 11.0).color(text2()))
                         .child(text("重新读取").font(T_MICRO).color(foreground())),
-                ))
+                )
         } else {
             col()
                 .key("devctl-empty")
@@ -393,8 +375,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                         .color(foreground()),
                 )
 
-                .child(super::observe_card_press(
-                    item_id,
+                .child(
                     el().key("devctl-empty-refresh")
                         .role("button")
                         .label("刷新本地项目")
@@ -412,7 +393,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                         .on_press(|s: &mut AppState, _tx: &mut Tx| s.devctl_refresh())
                         .child(icon(&icons::REFRESH, 12.0).color(text2()))
                         .child(text("刷新").font(T_MICRO).color(foreground())),
-                ))
+                )
         }
     } else {
         let mut list = col()
@@ -432,7 +413,7 @@ pub fn render(s: &AppState, item_id: u64) -> El {
                 false
             });
         for project in &dev.projects {
-            list = list.child(project_row(s, item_id, project));
+            list = list.child(project_row(s, project));
         }
         let mut root = col()
             .key("devctl-projects")

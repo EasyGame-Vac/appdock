@@ -945,7 +945,7 @@ fn render_widget_item(s: &AppState, item: &DeskItem, h_px: f32, ghost: bool) -> 
         } else {
             accent_color().alpha(0.34)
         })
-        // 整卡按压只由按钮 / 可点击方块驱动，输入框、下拉与复选框不触发整卡缩放。
+        // 整卡按压只由卡片空白 / 标题区域驱动，内部按钮与输入框不触发整卡缩放。
         .scale(if card_pressed { 0.985 } else { 1.0 })
         .scale_motion(Curve::tween(0.08, Easing::EASE_OUT))
         .brightness(if card_pressed { 0.985 } else { 1.0 })
@@ -1049,7 +1049,7 @@ fn system_tool_defs(theme_icon: &'static Icon) -> Vec<SystemTool> {
     ]
 }
 
-fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
+fn render_system_tools(s: &AppState, grid: &TileGrid) -> El {
     let theme_icon = s.prefs.theme.icon();
     let tools = system_tool_defs(theme_icon);
     let cols = grid.max_cols.min(tools.len()).max(1);
@@ -1115,7 +1115,7 @@ fn render_system_tools(s: &AppState, item_id: u64, grid: &TileGrid) -> El {
                 "项目仓库" => tile.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.open_project_page()),
                 _ => tile,
             };
-            line = line.child(widgets::observe_card_press(item_id, tile));
+            line = line.child(tile);
         }
         table = table.child(line);
     }
@@ -1131,7 +1131,7 @@ fn render_system_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
     let tools = if modal_open {
         el().w_full().h_full()
     } else {
-        let tools = render_system_tools(s, item_id, &grid);
+        let tools = render_system_tools(s, &grid);
         if editing { tools.inert() } else { tools }
     };
     let card_pressed =
@@ -1296,7 +1296,7 @@ pub(super) fn render_widget_modal_body(
                 mini: tile_w,
                 max_cols: 4,
             };
-            let tools = render_system_tools(s, item_id, &grid);
+            let tools = render_system_tools(s, &grid);
             Some(
                 col().key(format!("widget-modal-body-{item_id}"))
                     .w_full()

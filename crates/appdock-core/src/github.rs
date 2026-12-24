@@ -1144,6 +1144,9 @@ pub fn install_github_plugin(
         extract_zip(&zip_path, &extract_dir)?;
         let root = find_plugin_root(&extract_dir, source)?;
         let manifest = load_manifest_from_dir(&root)?;
+        if let Some(reason) = manifest.incompatible_reason() {
+            return Err(format!("插件 {} 与当前 AppDock 不兼容：{reason}", manifest.id));
+        }
         if let Some(expected) = expected {
             if manifest.id != expected.id {
                 return Err(format!(

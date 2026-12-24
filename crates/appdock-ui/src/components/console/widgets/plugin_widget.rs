@@ -335,15 +335,6 @@ struct RenderCtx {
     topbar: bool,
 }
 
-impl RenderCtx {
-    fn observe_card_press(&self, el: El) -> El {
-        match &self.target {
-            PluginTarget::Widget(item_id) => super::observe_card_press(*item_id, el),
-            PluginTarget::Page { .. } => el,
-        }
-    }
-}
-
 fn input_edit_for<'a>(s: &'a mut AppState, target: &PluginTarget, key: &str) -> &'a mut TextEdit {
     match target {
         PluginTarget::Widget(item_id) => s.plugins.input_edit_mut(*item_id, key),
@@ -1380,9 +1371,9 @@ fn render_node(s: &AppState, ctx: &RenderCtx, ui: &PluginUiNode, path: &str, dep
                 btn = btn.child(icon(plugin_icon(ic), 13.0).color(icon_fg));
             }
             if *icon_only {
-                ctx.observe_card_press(btn)
+                btn
             } else {
-                ctx.observe_card_press(btn.child(text(label.clone()).font(T_BTN).color(fg)))
+                btn.child(text(label.clone()).font(T_BTN).color(fg))
             }
         }
     }
@@ -1946,15 +1937,13 @@ fn render_row_button(
     } else {
         btn = btn.opacity(0.5);
     }
-    ctx.observe_card_press(
-        btn.child(
-            text(label.to_string())
-                .font(T_BTN)
-                .color(foreground())
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        ),
+    btn.child(
+        text(label.to_string())
+            .font(T_BTN)
+            .color(foreground())
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
     )
 }
 
@@ -2083,7 +2072,7 @@ fn render_segment_button(
                 .truncate(),
         );
     }
-    ctx.observe_card_press(btn.child(body))
+    btn.child(body)
 }
 
 fn plugin_error_card(
@@ -4368,6 +4357,7 @@ mod tests {
             description: String::new(),
             author: String::new(),
             api_version: 1,
+            min_app_version: None,
             entry: vec!["node".into(), "main.mjs".into()],
             widgets: vec![PluginWidgetDef {
                 id: "dialog".into(),
@@ -4501,6 +4491,51 @@ mod tests {
             "dragging text inside an input must not start console item drag"
         );
         rt.pointer_up(1439.0, y);
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn plugin_button_press_does_not_trigger_card_press_animation() {
+        let ui = PluginUiNode::Col(empty_layout(
+            vec![PluginUiNode::Button {
+                key: "pull".into(),
+                label: "拉取".into(),
+                icon: None,
+                tone: PluginTone::Default,
+                disabled: false,
+                action: "pull".into(),
+                args: json!({}),
+                grow: false,
+                primary: false,
+                align_start: false,
+                icon_only: false,
+                caption: None,
+                grow_weight: None,
+                variant: PluginControlVariant::Default,
+                divider: false,
+            }],
+            None,
+        ));
+        let s = fake_widget_state(ui);
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root-0-btn"))
+            .expect("button exists")
+            .rect;
+        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        assert!(
+            rt.state.console_widget_press.is_none(),
+            "pressing a widget button must not trigger card press animation"
+        );
+        rt.pointer_up(x, y);
         rt.frame(0.016);
     }
 

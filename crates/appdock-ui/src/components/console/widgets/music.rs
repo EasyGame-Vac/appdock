@@ -14,60 +14,52 @@ fn format_time(secs: f64) -> String {
 }
 
 fn round_button(
-    item_id: u64,
     key: String,
     ic: &'static rune::Icon,
     label: String,
     size: f32,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    super::observe_card_press(
-        item_id,
-        el().key(key)
-            .role("button")
-            .label(label)
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .size(size, size)
-            .radius(9.0)
-            .fill(overlay(0.04))
-            .border(1.0, overlay(0.06))
-            .hover_fill(overlay(0.09))
-            .press_scale(0.94)
-            .center()
-            .on_press(action)
-            .child(icon(ic, size * 0.42).color(text2())),
-    )
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(size, size)
+        .radius(9.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.09))
+        .press_scale(0.94)
+        .center()
+        .on_press(action)
+        .child(icon(ic, size * 0.42).color(text2()))
 }
 
 fn small_text_button(
-    item_id: u64,
     key: &'static str,
     label: &'static str,
     glyph: &'static str,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    super::observe_card_press(
-        item_id,
-        el().key(key)
-            .role("button")
-            .label(label)
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .size(26.0, 26.0)
-            .radius(8.0)
-            .fill(overlay(0.04))
-            .border(1.0, overlay(0.06))
-            .hover_fill(overlay(0.09))
-            .center()
-            .on_press(action)
-            .child(text(glyph).font(T_BTN).color(text2())),
-    )
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(26.0, 26.0)
+        .radius(8.0)
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.06))
+        .hover_fill(overlay(0.09))
+        .center()
+        .on_press(action)
+        .child(text(glyph).font(T_BTN).color(text2()))
 }
 
-pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
+pub fn render(s: &AppState, card_height: f32) -> El {
     let console = &s.console;
     let active = console.music_player.as_ref();
     let playing = active.is_some_and(|a| a.player.is_playing());
@@ -183,7 +175,7 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
 
     let has_tracks = !console.music_tracks.is_empty();
     let prev_btn = if has_tracks {
-        round_button(item_id, "music-prev".into(), &icons::PREV, "上一首".into(), 34.0, |s, _tx| {
+        round_button("music-prev".into(), &icons::PREV, "上一首".into(), 34.0, |s, _tx| {
             s.console_music_prev()
         })
     } else {
@@ -196,7 +188,7 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
             .child(icon(&icons::PREV, 15.0).color(muted()))
     };
     let next_btn = if has_tracks {
-        round_button(item_id, "music-next".into(), &icons::NEXT, "下一首".into(), 34.0, |s, _tx| {
+        round_button("music-next".into(), &icons::NEXT, "下一首".into(), 34.0, |s, _tx| {
             s.console_music_next()
         })
     } else {
@@ -208,31 +200,27 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
             .center()
             .child(icon(&icons::NEXT, 15.0).color(muted()))
     };
-    let play_btn = super::observe_card_press(
-        item_id,
-        el().key("music-toggle")
-            .role("button")
-            .label(if playing { "暂停" } else { "播放" })
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .size(42.0, 42.0)
-            .radius(21.0)
-            .fill(accent)
-            .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
-            .shadow(6.0, 16.0, accent.alpha(0.26))
-            .hover_brightness(1.06)
-            .press_scale(0.94)
-            .center()
-            .on_press(|s: &mut AppState, _tx: &mut Tx| s.console_music_toggle())
-            .child(
-                icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0)
-                    .color(Color::WHITE),
-            ),
-    );
+    let play_btn = el().key("music-toggle")
+        .role("button")
+        .label(if playing { "暂停" } else { "播放" })
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(42.0, 42.0)
+        .radius(21.0)
+        .fill(accent)
+        .linear_gradient(2.2, [(0.0, accent), (1.0, accent2)])
+        .shadow(6.0, 16.0, accent.alpha(0.26))
+        .hover_brightness(1.06)
+        .press_scale(0.94)
+        .center()
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.console_music_toggle())
+        .child(
+            icon(if playing { &icons::PAUSE } else { &icons::PLAY }, 16.0)
+                .color(Color::WHITE),
+        );
 
     let mute_btn = round_button(
-        item_id,
         "music-mute".into(),
         if console.music_muted {
             &icons::VOLUME_OFF
@@ -258,7 +246,7 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
         .child(next_btn)
         .child(spacer())
         .child(mute_btn)
-        .child(small_text_button(item_id, "music-vol-down", "减小音量", "−", |s, _tx| {
+        .child(small_text_button("music-vol-down", "减小音量", "−", |s, _tx| {
             s.console_music_adjust_volume(-0.1)
         }))
         .child(
@@ -268,7 +256,7 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
                 .w(36.0)
                 .align(rune::Align::Center),
         )
-        .child(small_text_button(item_id, "music-vol-up", "增大音量", "+", |s, _tx| {
+        .child(small_text_button("music-vol-up", "增大音量", "+", |s, _tx| {
             s.console_music_adjust_volume(0.1)
         }));
 
@@ -292,60 +280,54 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
             });
         for (index, track) in console.music_tracks.iter().enumerate() {
             let is_current = current_index == Some(index);
-            let play_row = super::observe_card_press(
-                item_id,
-                row().key(format!("music-track-{index}"))
-                    .role("button")
-                    .label(format!("播放 {}", track.title))
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .w_full()
-                    .h(34.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .items_center()
-                    .radius(9.0)
-                    .fill(if is_current {
-                        crate::theme::accent().alpha(0.12)
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover_fill(overlay(0.05))
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_music_play(index))
-                    .child(icon(&icons::MUSIC, 13.0).color(if is_current {
-                        crate::theme::accent()
-                    } else {
-                        muted()
-                    }))
-                    .child(
-                        text(track.title.clone())
-                            .font(T_SMALL)
-                            .color(if is_current {
-                                foreground()
-                            } else {
-                                text2()
-                            })
-                            .truncate()
-                            .grow(1.0)
-                            .min_w(0.0),
-                    ),
-            );
-            let remove_row = super::observe_card_press(
-                item_id,
-                row().key(format!("music-remove-{index}"))
-                    .role("button")
-                    .label(format!("移除 {}", track.title))
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .size(24.0, 24.0)
-                    .radius(12.0)
-                    .center()
-                    .hover_fill(overlay(0.10))
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_music_remove_track(index))
-                    .child(icon(&icons::CLOSE, 11.0).color(muted())),
-            );
+            let play_row = row().key(format!("music-track-{index}"))
+                .role("button")
+                .label(format!("播放 {}", track.title))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .h(34.0)
+                .px(8.0)
+                .gap(8.0)
+                .items_center()
+                .radius(9.0)
+                .fill(if is_current {
+                    crate::theme::accent().alpha(0.12)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(overlay(0.05))
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_music_play(index))
+                .child(icon(&icons::MUSIC, 13.0).color(if is_current {
+                    crate::theme::accent()
+                } else {
+                    muted()
+                }))
+                .child(
+                    text(track.title.clone())
+                        .font(T_SMALL)
+                        .color(if is_current {
+                            foreground()
+                        } else {
+                            text2()
+                        })
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                );
+            let remove_row = row().key(format!("music-remove-{index}"))
+                .role("button")
+                .label(format!("移除 {}", track.title))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .size(24.0, 24.0)
+                .radius(12.0)
+                .center()
+                .hover_fill(overlay(0.10))
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.console_music_remove_track(index))
+                .child(icon(&icons::CLOSE, 11.0).color(muted()));
             let row_with_remove = row()
                 .w_full()
                 .gap(2.0)
@@ -380,45 +362,42 @@ pub fn render(s: &AppState, item_id: u64, card_height: f32) -> El {
             )
     };
 
-    let add_btn = super::observe_card_press(
-        item_id,
-        el().key("music-add")
-            .role("button")
-            .label("添加本地音乐")
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .w_full()
-            .h(32.0)
-            .radius(9.0)
-            .gap(6.0)
-            .center()
-            .fill(overlay(0.04))
-            .border(1.0, overlay(0.07))
-            .hover_fill(overlay(0.08))
-            .press_scale(0.985)
-            .on_press(|_s: &mut AppState, tx: &mut Tx| {
-                let options = rune::FileDialogOptions {
-                    title: "添加本地音乐".into(),
-                    ..rune::FileDialogOptions::new()
-                }
-                .filter(
-                    "音频文件",
-                    &["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "aiff"],
-                );
-                tx.open_files(options, |s: &mut AppState, result, _tx| match result {
-                    Ok(Some(paths)) => s.console_add_music(paths),
-                    Ok(None) => {}
-                    Err(e) => s.dock.push_toast(
-                        ToastKind::Warn,
-                        ToastIcon::Info,
-                        format!("无法打开文件选择器：{e}"),
-                    ),
-                });
-            })
-            .child(icon(&icons::PLUS, 13.0).color(text2()))
-            .child(text("添加本地音乐").font(T_BTN).color(foreground())),
-    );
+    let add_btn = el().key("music-add")
+        .role("button")
+        .label("添加本地音乐")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(32.0)
+        .radius(9.0)
+        .gap(6.0)
+        .center()
+        .fill(overlay(0.04))
+        .border(1.0, overlay(0.07))
+        .hover_fill(overlay(0.08))
+        .press_scale(0.985)
+        .on_press(|_s: &mut AppState, tx: &mut Tx| {
+            let options = rune::FileDialogOptions {
+                title: "添加本地音乐".into(),
+                ..rune::FileDialogOptions::new()
+            }
+            .filter(
+                "音频文件",
+                &["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "aiff"],
+            );
+            tx.open_files(options, |s: &mut AppState, result, _tx| match result {
+                Ok(Some(paths)) => s.console_add_music(paths),
+                Ok(None) => {}
+                Err(e) => s.dock.push_toast(
+                    ToastKind::Warn,
+                    ToastIcon::Info,
+                    format!("无法打开文件选择器：{e}"),
+                ),
+            });
+        })
+        .child(icon(&icons::PLUS, 13.0).color(text2()))
+        .child(text("添加本地音乐").font(T_BTN).color(foreground()));
 
     // 2 行高的默认卡片放不下播放列表：保留正在播放 / 进度 / 控制 / 添加音乐，
     // 加高到 3 行以上再显示播放列表，避免文字与按钮重叠。

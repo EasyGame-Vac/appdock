@@ -31,7 +31,8 @@ my-plugin/
 | `name` | 是 | 显示名称 |
 | `version` | 否 | 版本号，默认 `0.0.0` |
 | `description` / `author` | 否 | 展示信息 |
-| `apiVersion` | 是 | 当前固定为 `1` |
+| `apiVersion` | 是 | 当前固定为 `1`；不兼容的协议主版本会直接拒绝加载 |
+| `minAppVersion` | 否 | 声明插件使用到的 UI 协议特性所需的最低 AppDock 版本（如 `0.3.2`）；宿主安装 / 更新时会校验，低于要求则拒绝并提示升级 |
 | `entry` | 条件必填 | 启动命令数组，例如 `["node", "main.mjs"]`；声明 `widgets`、`pages` 或 `mcpTools` 时必填；纯主题包 / 纯语言包可省略 |
 | `widgets` | 形态声明 | 组件型插件声明（见 [widget.md](widget.md)） |
 | `pages` | 形态声明 | 页面型插件声明（见 [page.md](page.md)） |
@@ -55,6 +56,7 @@ my-plugin/
 - 没有 UI（`widgets`、`pages` 均为空）也没有 `mcpTools` 时，至少需要声明一个 `themes` 或 `locales`。
 - 声明 `widgets` / `pages` / `mcpTools` 时必须有非空 `entry`；纯主题包与纯语言包不启动外部进程。
 - 同一清单内 `widget` / `page` / `theme` 的 `id`、`mcpTools` 的 `name` 分别去重；`locales` 标签规范化后去重。
+- **协议兼容性**：`apiVersion` 目前固定为 `1`，但宿主对未知 UI 枚举（如 `variant`、`surface`、图标名）采取严格拒绝以保证错误可见。因此新增 UI 协议字段对旧版宿主是破坏性变更：插件一旦使用新特性（例如 `row` / `tab` 按钮变体、`selected` / `ok-tint` / `danger-tint` 表面），必须在 `plugin.json` 与官方目录索引中同步声明不低于对应客户端版本的 `minAppVersion`；宿主会在安装、更新、预安装入口统一校验，不兼容时直接拒绝并给出原因。官方插件亦应遵循「先发布包含新协议的客户端，再发布依赖该协议的插件」的顺序。
 
 ## 通信协议总览
 
@@ -174,7 +176,7 @@ my-plugin/
 
 ### 布局与基础节点
 
-- `col` / `row`：布局容器。字段：`gap`、`align`、`justify`、`wrap`（仅 row）、`grow`、`width`、`height`、`padX`、`padY`、`radius`、`scroll`、`surface`（`card` / `panel` / `muted` / `header` / `bar`；`bar` 用于顶栏面板且不裁剪下拉浮层）、`children`。
+- `col` / `row`：布局容器。字段：`gap`、`align`、`justify`、`wrap`（仅 row）、`grow`、`width`、`height`、`padX`、`padY`、`radius`、`scroll`、`surface`（`card` / `panel` / `muted` / `header` / `bar` / `selected` / `ok-tint` / `danger-tint`；`bar` 用于顶栏面板且不裁剪下拉浮层，`selected` 用于列表选中行，`ok-tint` / `danger-tint` 用于正向 / 负向差异行；后三者需较新客户端支持）、`children`。
 - `spacer`：占位。
 - `divider`：横向分隔线；`vdivider`：纵向分隔线。
 - `split`：可拖拽分隔条，字段 `key`、`orientation`（`vertical` / `horizontal`）、`value`、`min`、`max`、`action?`、`args?`、`children`（必须恰好 2 个子节点）。`vertical` 调整第一个子节点宽度，`horizontal` 调整第二个子节点高度；拖拽结束携带 `value` 派发 `action` 持久化。
@@ -189,12 +191,12 @@ my-plugin/
   - 多行且 `grow: true` 时铺满剩余高度（适合笔记类组件）
   - 多行且 `markdown: true` 时启用编辑态 Markdown 实时排版：标题、列表、引用按行 blocks 渲染（`## 标题` 显示为较大加粗的标题、`- 项` 显示为圆点列表项、`1. 项` 显示为编号列表项、`> 引用` 显示左侧竖线），粗体 / 斜体 / 删除线 / 行内代码 / 链接等行内 marks 直接生效；对应原始 Markdown 分隔符在显示时隐藏，代码围栏与分隔线保留原文并使用弱化色，任务列表渲染为复选框（`- [ ]` / `- [x]`，兼容 `- []`），已完成项正文弱化并加删除线，点击复选框可切换原文状态，文本内容本身始终不变。列表 / 引用 / 任务项内按回车会沿用当前格式继续（任务项续写为未完成 `- [ ] `），空列表项回车退出列表；行首退格会退出标题 / 引用 / 列表 / 任务或减少嵌套列表层级
   - `changeDelayMs` 范围 100–10000，默认 600
-- `button`：`key`、`label`（可访问名称 / 按钮文字，`iconOnly` 时仍作为可访问名称）、`icon`、`iconOnly`（仅显示图标，28×28 方形按钮，需提供 `icon`）、`tone`、`disabled`、`action`、`args`、`grow`、`growWeight`（`grow: true` 时权重 0..10，默认 1）、`primary`、`align`（`start` / `center`）、`variant`（`default` / `segment` 段式控件）、`caption`（段式控件副标题，≤32 字符）、`divider`（段式控件左分隔线）
+- `button`：`key`、`label`（可访问名称 / 按钮文字，`iconOnly` 时仍作为可访问名称）、`icon`、`iconOnly`（仅显示图标，28×28 方形按钮，需提供 `icon`）、`tone`、`disabled`、`action`、`args`、`grow`、`growWeight`（`grow: true` 时权重 0..10，默认 1）、`primary`、`align`（`start` / `center`）、`variant`（`default` / `segment` 段式控件 / `row` 扁平列表行 / `tab` 下划线标签页；`row` / `tab` 需较新客户端支持）、`caption`（段式控件副标题，≤32 字符）、`divider`（段式控件左分隔线）
 - `checkbox`：`key`、`checked`、`label`、`action`、`args`、`disabled`
   - 宿主会先乐观翻转视觉状态，插件成功返回权威 UI 后覆盖；失败回滚并显示错误
 - `dialog`：页面内模态弹窗，`key`、`title`（必填）、`icon?`、`tone`、`width`（320–900，默认 560）、`dismissAction?`、`dismissArgs?`、`children`
   - 宿主渲染遮罩、标题栏、关闭按钮；支持点击遮罩 / 关闭按钮 / Esc（需提供 `dismissAction`）；正文布局照常渲染在弹窗后方
-- `select`：下拉选择框，`key`、`value`、`placeholder`、`action`、`args`、`options`、`grow`、`growWeight`、`variant`（`default` / `segment`）、`caption`、`disabled`
+- `select`：下拉选择框，`key`、`value`、`placeholder`、`action`、`args`、`options`、`grow`、`growWeight`、`variant`（`default` / `segment` / `row` / `tab`；`row` / `tab` 需较新客户端支持）、`caption`、`disabled`
   - 每个选项：`value`、`label`、`badge?`、`tone`、`icon?`、`disabled`、`args?`
   - 选择时宿主合并节点 `args` + `value` + 选项 `args` 后派发 `action`；点击外部关闭
 
@@ -202,7 +204,7 @@ my-plugin/
 
 ### 限制
 
-- 单棵 UI 树：最多 500 个节点、最多 12 层嵌套
+- 单棵 UI 树：最多 1600 个节点、最多 12 层嵌套（节点上限需较新客户端支持）
 - 单文本 ≤4096 字符
 - `input.value` ≤128K 字符（长文本输入，如笔记）
 - `action` 响应 `state` 补丁值必须是字符串或 `null`

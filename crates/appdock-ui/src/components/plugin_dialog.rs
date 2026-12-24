@@ -387,6 +387,7 @@ mod tests {
             description: String::new(),
             author: String::new(),
             api_version: 1,
+            min_app_version: None,
             entry: vec!["node".into(), "main.mjs".into()],
             widgets: vec![PluginWidgetDef {
                 id: "dialog".into(),

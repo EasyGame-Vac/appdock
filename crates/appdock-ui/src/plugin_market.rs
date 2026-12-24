@@ -10,7 +10,7 @@ use appdock_core::github::{
     self, DiscoveredPlugin, GitHubPluginSearch, GitHubRepoSummary, GitHubSource, IndexEntry,
     RepoDiscovery,
 };
-use appdock_core::plugins::{PLUGIN_API_VERSION, PluginManifest};
+use appdock_core::plugins::PluginManifest;
 use rune::{TextEdit, Waker};
 use serde_json::{Value, json};
 
@@ -737,21 +737,38 @@ impl PluginMarketState {
 
     /// 索引条目的宿主兼容性：不兼容返回明确原因。
     pub fn entry_incompatible_reason(entry: &IndexEntry) -> Option<String> {
-        if entry.api_version != PLUGIN_API_VERSION {
-            return Some(format!(
-                "需要 apiVersion {}，当前 AppDock 支持 {}",
-                entry.api_version, PLUGIN_API_VERSION
-            ));
-        }
-        if let Some(min) = &entry.min_app_version
-            && github::version_newer(min, crate::update::CURRENT_VERSION)
-        {
-            return Some(format!(
-                "需要 AppDock >= v{min}，当前 v{}",
-                crate::update::CURRENT_VERSION
-            ));
-        }
-        None
+        appdock_core::plugins::plugin_incompatible_reason(
+            entry.api_version,
+            entry.min_app_version.as_deref(),
+        )
+    }
+
+    /// 若 GitHub 来源对应官方索引条目，返回索引声明的宿主兼容性原因。
+    /// 匹配时忽略 `ref`，因为本地记录的来源可能只写了 `owner/repo:subdir`。
+    pub fn cached_index_incompatible_reason(source: &GitHubSource) -> Option<String> {
+        let entries = Self::cached_index_entries().ok().flatten()?;
+        let entry = entries.iter().find(|e| {
+            e.source.owner == source.owner
+                && e.source.repo == source.repo
+                && e.source.subdir == source.subdir
+        })?;
+        Self::entry_incompatible_reason(entry)
+    }
+
+    /// 清单 / 官方索引任意一处声明不兼容时，统一拦截安装或更新。
+    pub fn install_incompatible_reason(
+        source: &GitHubSource,
+        manifest: &PluginManifest,
+    ) -> Option<String> {
+        manifest
+            .incompatible_reason()
+            .or_else(|| Self::cached_index_incompatible_reason(source))
+            .map(|reason| {
+                format!(
+                    "插件 {} v{} 与当前 AppDock 不兼容：{reason}",
+                    manifest.id, manifest.version
+                )
+            })
     }
 
     pub fn open_dialog(&mut self, tab: MarketTab) {
@@ -1184,12 +1201,20 @@ impl PluginMarketState {
                             if discovery.errors.is_empty() && discovery.plugins.len() == 1 {
                                 let plugin = discovery.plugins.remove(0);
                                 self.repo_discovery = None;
-                                self.preview = Some(InstallPreview {
-                                    source: plugin.source,
-                                    manifest: plugin.manifest,
-                                    update_of: None,
-                                });
-                                self.preview_error = None;
+                                if let Some(reason) = Self::install_incompatible_reason(
+                                    &plugin.source,
+                                    &plugin.manifest,
+                                ) {
+                                    self.preview = None;
+                                    self.preview_error = Some(reason);
+                                } else {
+                                    self.preview = Some(InstallPreview {
+                                        source: plugin.source,
+                                        manifest: plugin.manifest,
+                                        update_of: None,
+                                    });
+                                    self.preview_error = None;
+                                }
                             } else {
                                 self.preview = None;
                                 self.preview_error = None;
@@ -1214,12 +1239,19 @@ impl PluginMarketState {
                     self.preview_loading = false;
                     match result {
                         Ok((source, manifest)) => {
-                            self.preview = Some(InstallPreview {
-                                source,
-                                manifest,
-                                update_of: None,
-                            });
-                            self.preview_error = None;
+                            if let Some(reason) =
+                                Self::install_incompatible_reason(&source, &manifest)
+                            {
+                                self.preview = None;
+                                self.preview_error = Some(reason);
+                            } else {
+                                self.preview = Some(InstallPreview {
+                                    source,
+                                    manifest,
+                                    update_of: None,
+                                });
+                                self.preview_error = None;
+                            }
                         }
                         Err(e) => {
                             self.preview = None;
@@ -1267,7 +1299,14 @@ impl PluginMarketState {
                             });
                         }
                         Ok(manifest) => {
-                            if github::version_newer(&manifest.version, &current_version) {
+                            if let Some(reason) =
+                                Self::install_incompatible_reason(&source, &manifest)
+                            {
+                                effects.push(MarketEffect::UpdateCheckFailed {
+                                    plugin_id,
+                                    error: reason,
+                                });
+                            } else if github::version_newer(&manifest.version, &current_version) {
                                 let version = manifest.version.clone();
                                 self.open = true;
                                 self.detail_dir = None;
@@ -1510,6 +1549,33 @@ mod tests {
         let old = PluginMarketState::entry_incompatible_reason(&index_entry(1, Some("99.0.0"))).unwrap();
         assert!(old.contains("99.0.0"), "{old}");
         assert!(PluginMarketState::entry_incompatible_reason(&index_entry(1, Some("0.0.1"))).is_none());
+    }
+
+    #[test]
+    fn rejects_manifest_declaring_newer_min_app_version() {
+        let source = GitHubSource::parse("owner-compat-check/repo-test").unwrap();
+        let raw = json!({
+            "id": "demo.test",
+            "name": "Demo",
+            "version": "1.9.1",
+            "apiVersion": 1,
+            "minAppVersion": "99.0.0",
+            "entry": ["node", "main.mjs"],
+            "pages": [{"id": "git", "title": "Git"}]
+        });
+        let manifest =
+            appdock_core::plugins::parse_manifest(&raw, std::path::Path::new("/tmp/demo")).unwrap();
+        let reason = PluginMarketState::install_incompatible_reason(&source, &manifest).unwrap();
+        assert!(reason.contains("需要 AppDock >= v99.0.0"), "{reason}");
+
+        let mut compatible = raw.clone();
+        compatible["minAppVersion"] = json!("0.1.0");
+        let manifest = appdock_core::plugins::parse_manifest(
+            &compatible,
+            std::path::Path::new("/tmp/demo"),
+        )
+        .unwrap();
+        assert!(PluginMarketState::install_incompatible_reason(&source, &manifest).is_none());
     }
 
     #[test]

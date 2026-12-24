@@ -135,6 +135,8 @@ pub struct PluginManifest {
     pub description: String,
     pub author: String,
     pub api_version: u32,
+    /// 插件使用到的 UI 协议特性所需的最低 AppDock 版本（对应 `minAppVersion`）。
+    pub min_app_version: Option<String>,
     pub entry: Vec<String>,
     pub widgets: Vec<PluginWidgetDef>,
     pub pages: Vec<PluginPageDef>,
@@ -181,6 +183,7 @@ impl PluginManifest {
             && self.description == other.description
             && self.author == other.author
             && self.api_version == other.api_version
+            && self.min_app_version == other.min_app_version
             && self.entry == other.entry
             && self.widgets == other.widgets
             && self.pages == other.pages
@@ -188,6 +191,49 @@ impl PluginManifest {
             && self.locales == other.locales
             && self.mcp_tools == other.mcp_tools
     }
+
+    /// 检查清单与当前 AppDock 的兼容性；不兼容时返回可直接展示的原因。
+    pub fn incompatible_reason(&self) -> Option<String> {
+        plugin_incompatible_reason(self.api_version, self.min_app_version.as_deref())
+    }
+}
+
+/// 检查插件协议版本 / 最低宿主版本与当前 AppDock 的兼容性。
+///
+/// `apiVersion` 是清单与协议主版本；`minAppVersion` 声明插件使用到的 UI 协议特性
+/// 所需的最低 AppDock 版本（例如 `row` / `tab` 按钮变体或新增的 `surface`）。
+pub fn plugin_incompatible_reason(
+    api_version: u32,
+    min_app_version: Option<&str>,
+) -> Option<String> {
+    if api_version != PLUGIN_API_VERSION {
+        return Some(format!(
+            "需要 apiVersion {api_version}，当前 AppDock 支持 {PLUGIN_API_VERSION}"
+        ));
+    }
+    if let Some(min) = min_app_version
+        && crate::github::version_newer(min, env!("CARGO_PKG_VERSION"))
+    {
+        return Some(format!(
+            "需要 AppDock >= v{min}，当前 v{}",
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
+    None
+}
+
+/// 识别「插件使用了宿主尚不支持的 UI 协议特性」导致的解析失败，
+/// 供错误卡片给出升级 / 回退提示；不改变宿主 Fail Fast 解析行为。
+pub fn is_ui_protocol_error(error: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "未知 variant",
+        "未知 surface",
+        "未知 align",
+        "未知图标名",
+        "插件 UI 节点超过",
+        "不支持的插件 API 版本",
+    ];
+    MARKERS.iter().any(|marker| error.contains(marker))
 }
 
 /// 自定义主题的完整调色板；字段与 UI 层 `theme::Palette` 一一对应。
@@ -570,6 +616,12 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
             "不支持的插件 API 版本 {api_version}（当前 AppDock 支持 {PLUGIN_API_VERSION}）"
         ));
     }
+    let min_app_version = match obj.get("minAppVersion") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::String(_)) => return Err("plugin.json 的 minAppVersion 不能为空".into()),
+        Some(_) => return Err("plugin.json 的 minAppVersion 必须是字符串".into()),
+    };
 
     let widgets_arr = match obj.get("widgets") {
         None | Some(Value::Null) => &[][..],
@@ -861,6 +913,7 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
         description,
         author,
         api_version,
+        min_app_version,
         entry,
         widgets,
         pages,
@@ -3551,6 +3604,32 @@ mod tests {
         assert_eq!(w.id, "main");
         assert_eq!((w.min_w, w.default_w), (2, 4));
         assert_eq!(w.refresh_secs, 5.0);
+    }
+
+    #[test]
+    fn parses_min_app_version_and_gates_incompatible_manifest() {
+        let mut raw = manifest_json();
+        raw["minAppVersion"] = json!("99.0.0");
+        let m = parse_manifest(&raw, Path::new("/tmp/demo")).unwrap();
+        assert_eq!(m.min_app_version.as_deref(), Some("99.0.0"));
+        let reason = m.incompatible_reason().unwrap();
+        assert!(reason.contains("需要 AppDock >= v99.0.0"), "{reason}");
+        assert!(is_ui_protocol_error(
+            "button 未知 variant：tab（支持 default / segment / row / tab）"
+        ));
+        assert!(!is_ui_protocol_error("仓库存在未解决冲突"));
+
+        let mut compatible = manifest_json();
+        compatible["minAppVersion"] = json!("0.1.0");
+        let m = parse_manifest(&compatible, Path::new("/tmp/demo")).unwrap();
+        assert!(m.incompatible_reason().is_none());
+
+        let mut empty = manifest_json();
+        empty["minAppVersion"] = json!("  ");
+        assert!(parse_manifest(&empty, Path::new("/tmp/demo")).is_err());
+
+        let api = plugin_incompatible_reason(2, None).unwrap();
+        assert!(api.contains("apiVersion 2"), "{api}");
     }
 
     #[test]

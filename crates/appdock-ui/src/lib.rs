@@ -3777,6 +3777,94 @@ impl AppState {
     }
 
     /// 从文件夹面板 / 桌面文件夹预览直接拖出 App 时的拖拽状态。
+    pub fn console_dock_drag_begin(&mut self, app_id: String, pointer: [f32; 2]) {
+        if !self.console.pinned_apps.iter().any(|id| id == &app_id) {
+            return;
+        }
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.menu_dismiss_item = None;
+        self.console.dock_drag_suppress = None;
+        self.console.dock_drag = Some(console::DockDrag {
+            app_id,
+            pointer,
+            active: false,
+            suppress_click: false,
+        });
+    }
+
+    pub fn console_dock_drag_update(&mut self, pointer: [f32; 2]) {
+        let Some(mut drag) = self.console.dock_drag.clone() else {
+            return;
+        };
+        if !drag.active {
+            let dx = pointer[0] - drag.pointer[0];
+            let dy = pointer[1] - drag.pointer[1];
+            if dx * dx + dy * dy < 16.0 {
+                if let Some(d) = self.console.dock_drag.as_mut() {
+                    d.pointer = pointer;
+                }
+                return;
+            }
+            drag.active = true;
+        }
+        drag.pointer = pointer;
+        self.console.dock_drag = Some(drag.clone());
+
+        let ids: Vec<String> = self
+            .console
+            .pinned_apps
+            .iter()
+            .filter(|id| self.dock.app(id).is_some())
+            .cloned()
+            .collect();
+        if ids.len() < 2 {
+            return;
+        }
+        let Some(from) = ids.iter().position(|id| id == &drag.app_id) else {
+            return;
+        };
+        let dock = crate::console::dock_layout((self.console.root_rect[2] - 48.0).max(120.0), ids.len());
+        let total_w = dock.viewport_w;
+        let start_x = self.console.root_rect[0] + (self.console.root_rect[2] - total_w) * 0.5 + 4.0;
+        let rel = (pointer[0] - start_x).max(0.0);
+        let slot = (dock.icon + dock.gap).max(1.0);
+        let mut to = (rel / slot).floor() as usize;
+        if to >= ids.len() {
+            to = ids.len() - 1;
+        }
+        if to != from && self.console.pinned_apps.iter().any(|id| id == &drag.app_id) {
+            let mut pinned = self.console.pinned_apps.clone();
+            if let Some(pos) = pinned.iter().position(|id| id == &drag.app_id) {
+                let item = pinned.remove(pos);
+                let insert = to.min(pinned.len());
+                pinned.insert(insert, item);
+                if pinned != self.console.pinned_apps {
+                    self.console.pinned_apps = pinned;
+                    self.persist_console();
+                }
+            }
+        }
+    }
+
+    pub fn console_dock_drag_end(&mut self, _cancelled: bool) {
+        if let Some(drag) = self.console.dock_drag.as_mut() {
+            drag.suppress_click = drag.active;
+            // keep state for the click handler to observe, then clear
+            let suppress = drag.suppress_click;
+            let app_id = drag.app_id.clone();
+            self.console.dock_drag = None;
+            if suppress {
+                // store suppression briefly by reusing menu_dismiss_item? no type mismatch.
+                // Use a simple field-less approach: set a marker in app_menu impossible.
+                // We'll store in a dedicated field.
+                self.console.dock_drag_suppress = Some(app_id);
+            }
+        } else {
+            self.console.dock_drag = None;
+        }
+    }
+
     pub fn console_folder_drag_begin(&mut self, folder_id: u64, app_id: String, pointer: [f32; 2]) {
         let Some(item) = self.console.item(folder_id) else {
             return;
@@ -8027,6 +8115,11 @@ impl AppState {
                         "来源清单的插件 ID 为 {}，与已安装插件 {plugin_id} 不一致",
                         latest.id
                     ));
+                }
+                if let Some(reason) =
+                    PluginMarketState::install_incompatible_reason(&source, &latest)
+                {
+                    return Err(format!("插件 {plugin_id} 无法更新：{reason}"));
                 }
                 if !appdock_core::github::version_newer(&latest.version, &current.version) {
                     return Ok(json!({

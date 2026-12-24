@@ -106,6 +106,7 @@ fn error_card(
     page_id: &str,
     title: &str,
     message: String,
+    hint: Option<String>,
     can_retry: bool,
 ) -> El {
     let mut buttons = row().gap(8.0).items_center();
@@ -148,7 +149,7 @@ fn error_card(
             },
         ));
 
-    col()
+    let mut card = col()
         .key(format!("{prefix}-error"))
         .w_full()
         .grow(1.0)
@@ -172,8 +173,24 @@ fn error_card(
                 .wrap()
                 .max_lines(6)
                 .max_w(520.0),
-        )
-        .child(buttons)
+        );
+    if let Some(hint) = hint {
+        card = card.child(
+            text(hint)
+                .font(T_SMALL)
+                .color(warn_soft())
+                .align(Align::Center)
+                .wrap()
+                .max_w(520.0),
+        );
+    }
+    card.child(buttons)
+}
+
+fn protocol_hint(error: &str) -> Option<String> {
+    appdock_core::plugins::is_ui_protocol_error(error).then(|| {
+        "插件使用了当前 AppDock 不支持的 UI 协议特性，请升级 AppDock 或回退插件版本".to_string()
+    })
 }
 
 
@@ -205,7 +222,15 @@ pub fn page_topbar(s: &AppState, plugin_id: &str, page_id: &str) -> Option<El> {
 pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
     let prefix = page_prefix(plugin_id, page_id);
     if let Some(reason) = s.plugins.page_blocked_reason(plugin_id, page_id) {
-        return error_card(&prefix, plugin_id, page_id, "插件页面不可用", reason, false);
+        return error_card(
+            &prefix,
+            plugin_id,
+            page_id,
+            "插件页面不可用",
+            reason,
+            None,
+            false,
+        );
     }
     let Some(render) = s.plugins.page_state(plugin_id, page_id) else {
         return loading_card(&prefix, "正在加载插件页面…");
@@ -219,6 +244,7 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
             page_id,
             "插件页面加载失败",
             err.clone(),
+            protocol_hint(err),
             true,
         );
     }
@@ -232,6 +258,7 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
             page_id,
             "插件页面没有内容",
             "插件没有返回可渲染的界面".into(),
+            None,
             true,
         );
     };

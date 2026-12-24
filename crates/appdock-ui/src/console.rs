@@ -679,6 +679,15 @@ pub struct FolderDrag {
     pub dock_hover: bool,
 }
 
+/// 底部 Dock 内拖拽排序状态。
+#[derive(Clone, Debug)]
+pub struct DockDrag {
+    pub app_id: String,
+    pub pointer: [f32; 2],
+    pub active: bool,
+    pub suppress_click: bool,
+}
+
 /// 桌面项调整大小状态。
 #[derive(Clone, Debug)]
 pub struct DeskResize {
@@ -767,6 +776,8 @@ pub struct ConsoleState {
     pub pinned_apps: Vec<String>,
     pub drag: Option<DeskDrag>,
     pub folder_drag: Option<FolderDrag>,
+    pub dock_drag: Option<DockDrag>,
+    pub dock_drag_suppress: Option<String>,
     pub resize: Option<DeskResize>,
     pub app_menu: Option<AppMenuState>,
     /// 桌面空白处右键功能菜单的窗口坐标；`None` 表示未打开。
@@ -962,6 +973,8 @@ impl ConsoleState {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
@@ -2748,6 +2761,8 @@ mod tests {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
@@ -2790,6 +2805,8 @@ mod tests {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
@@ -2855,6 +2872,8 @@ mod tests {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
@@ -2916,6 +2935,8 @@ mod tests {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
@@ -3047,6 +3068,8 @@ mod tests {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
@@ -3164,6 +3187,8 @@ mod plugin_size_tests {
             pinned_apps: Vec::new(),
             drag: None,
             folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
             resize: None,
             app_menu: None,
             desktop_menu: None,
