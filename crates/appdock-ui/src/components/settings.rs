@@ -8,6 +8,7 @@ use crate::AppState;
 use crate::MotionPref;
 use crate::SettingsSection;
 use crate::ThemeMode;
+use crate::WindowMode;
 use crate::console::GridSize;
 use crate::plugin_market::MarketTab;
 use crate::update;
@@ -960,9 +961,54 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     /* ---------- 扫描与运行 ---------- */
     let watch_running = s.prefs.watch_running;
     let show_store = s.prefs.show_store_apps;
+    let current_window_mode = s.prefs.window_mode;
+    let mut window_mode_buttons = row()
+        .w_full()
+        .gap(3.0)
+        .padding(3.0)
+        .radius(11.0)
+        .fill(overlay(0.05))
+        .border(1.0, overlay(0.06));
+    for mode in WindowMode::ALL {
+        let selected = current_window_mode == mode;
+        window_mode_buttons = window_mode_buttons.child(
+            el().key(format!("window-mode-option-{}", mode.key()))
+                .role("button")
+                .label(format!("窗口模式：{}", mode.label()))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .grow(1.0)
+                .h(34.0)
+                .radius(8.0)
+                .center()
+                .fill(if selected { panel_bg() } else { Color::TRANSPARENT })
+                .border(1.0, if selected { overlay(0.08) } else { Color::TRANSPARENT })
+                .hover_fill(if selected { panel_bg() } else { overlay(0.04) })
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_window_mode(mode))
+                .child(
+                    text(mode.label())
+                        .font(T_SMALL)
+                        .color(if selected { foreground() } else { text2() }),
+                ),
+        );
+    }
+    let window_mode_section = col()
+        .w_full()
+        .gap(6.0)
+        .child(section_label("窗口模式"))
+        .child(window_mode_buttons)
+        .child(
+            text(current_window_mode.description())
+                .font(T_MICRO)
+                .color(muted())
+                .wrap()
+                .px(2.0),
+        );
     let behavior = col()
         .w_full()
         .gap(8.0)
+        .child(window_mode_section)
         .child(section_label("扫描与运行"))
         .child(
             col()

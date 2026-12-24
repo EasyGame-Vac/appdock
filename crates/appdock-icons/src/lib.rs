@@ -37,8 +37,35 @@ pub fn clear_own_topmost_windows() -> usize {
     win::clear_own_topmost_windows()
 }
 
+/// Applies the Windows shell and z-order presentation for this process's Rune main windows.
+///
+/// - `hide_from_taskbar`: sets `WS_EX_TOOLWINDOW` and clears `WS_EX_APPWINDOW` so the window is
+///   hidden from both the taskbar and Alt+Tab.
+/// - `bottom_most`: demotes the window to `HWND_BOTTOM` whenever `force_bottom` is true or no
+///   window owned by this process is currently foreground.
+///
+/// Always clears `WS_EX_TOPMOST` so normal / tool / desktop windows never stay pinned above apps.
+/// Returns the number of windows whose style or z-order was updated.
+#[cfg(windows)]
+pub fn apply_own_window_mode(
+    hide_from_taskbar: bool,
+    bottom_most: bool,
+    force_bottom: bool,
+) -> usize {
+    win::apply_own_window_mode(hide_from_taskbar, bottom_most, force_bottom)
+}
+
 #[cfg(not(windows))]
 pub fn clear_own_topmost_windows() -> usize {
+    0
+}
+
+#[cfg(not(windows))]
+pub fn apply_own_window_mode(
+    _hide_from_taskbar: bool,
+    _bottom_most: bool,
+    _force_bottom: bool,
+) -> usize {
     0
 }
 
@@ -72,14 +99,20 @@ mod win {
     };
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetIconInfo, GetWindowLongW,
-        GetWindowThreadProcessId, HICON, HWND_NOTOPMOST, ICONINFO, PrivateExtractIconsW,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+        DestroyIcon, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetIconInfo,
+        GetWindowLongW, GetWindowThreadProcessId, HICON, HWND_BOTTOM, HWND_NOTOPMOST, ICONINFO,
+        IsWindowVisible, PrivateExtractIconsW, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowLongW, SetWindowPos,
+        ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
     use windows_sys::core::GUID;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     static CLEARED_TOP_MOST: AtomicUsize = AtomicUsize::new(0);
+    static APPLY_HIDE_TASKBAR: AtomicBool = AtomicBool::new(false);
+    static APPLY_BOTTOM_MOST: AtomicBool = AtomicBool::new(false);
+    static APPLY_FORCE_BOTTOM: AtomicBool = AtomicBool::new(false);
+    static APPLIED_WINDOW_MODE: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "system" fn clear_topmost_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
         let own_pid = lparam as u32;
@@ -129,6 +162,151 @@ mod win {
         // demotes z-order for windows owned by the current process.
         unsafe { EnumWindows(Some(clear_topmost_proc), own_pid) };
         CLEARED_TOP_MOST.load(Ordering::Relaxed)
+    }
+
+    unsafe extern "system" fn apply_window_mode_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let own_pid = lparam as u32;
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` is provided by EnumWindows; `pid` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != own_pid {
+            return 1;
+        }
+        let mut class_buf = [0u16; 64];
+        // SAFETY: writes at most class_buf.len() UTF-16 units into the stack buffer.
+        let len = unsafe { GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32) };
+        if len <= 0 {
+            return 1;
+        }
+        let class = String::from_utf16_lossy(&class_buf[..len as usize]);
+        if class != "RuneWindow" {
+            return 1;
+        }
+
+        let hide_from_taskbar = APPLY_HIDE_TASKBAR.load(Ordering::Relaxed);
+        let bottom_most = APPLY_BOTTOM_MOST.load(Ordering::Relaxed);
+        let force_bottom = APPLY_FORCE_BOTTOM.load(Ordering::Relaxed);
+
+        // SAFETY: read-only query on a live top-level window owned by this process.
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        let mut desired_ex = ex_style;
+        if hide_from_taskbar {
+            desired_ex |= WS_EX_TOOLWINDOW;
+            desired_ex &= !WS_EX_APPWINDOW;
+        } else {
+            desired_ex |= WS_EX_APPWINDOW;
+            desired_ex &= !WS_EX_TOOLWINDOW;
+        }
+
+        let style_changed = desired_ex != ex_style;
+        let was_topmost = ex_style & WS_EX_TOPMOST != 0;
+        let mut touched = false;
+
+        if style_changed {
+            // SAFETY: queries visibility and foreground state of our own top-level window.
+            let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+            let fg = unsafe { GetForegroundWindow() };
+            let was_fg = fg == hwnd;
+
+            // On Windows 10/11, toggling WS_EX_TOOLWINDOW / WS_EX_APPWINDOW on an already visible
+            // window does not reliably update the taskbar button and Alt+Tab entry unless the
+            // window is briefly hidden and shown again.
+            if visible {
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+            }
+            unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, desired_ex as i32) };
+            let insert_after = if bottom_most {
+                HWND_BOTTOM
+            } else {
+                HWND_NOTOPMOST
+            };
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOACTIVATE
+                        | SWP_NOOWNERZORDER
+                        | SWP_FRAMECHANGED,
+                );
+            }
+            if visible {
+                let show_cmd = if bottom_most || !was_fg {
+                    SW_SHOWNA
+                } else {
+                    SW_SHOW
+                };
+                unsafe { ShowWindow(hwnd, show_cmd) };
+            }
+            touched = true;
+        } else if was_topmost {
+            let insert_after = if bottom_most {
+                HWND_BOTTOM
+            } else {
+                HWND_NOTOPMOST
+            };
+            let ok = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+            };
+            touched |= ok != 0;
+        }
+
+        if bottom_most {
+            // SAFETY: read-only check whether the current foreground window belongs to our PID.
+            let fg = unsafe { GetForegroundWindow() };
+            let mut fg_pid = 0u32;
+            if !fg.is_null() {
+                unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
+            }
+            if force_bottom || fg_pid != own_pid {
+                let ok = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    )
+                };
+                touched |= ok != 0;
+            }
+        }
+
+        if touched {
+            APPLIED_WINDOW_MODE.fetch_add(1, Ordering::Relaxed);
+        }
+        1
+    }
+
+    pub fn apply_own_window_mode(
+        hide_from_taskbar: bool,
+        bottom_most: bool,
+        force_bottom: bool,
+    ) -> usize {
+        APPLY_HIDE_TASKBAR.store(hide_from_taskbar, Ordering::Relaxed);
+        APPLY_BOTTOM_MOST.store(bottom_most, Ordering::Relaxed);
+        APPLY_FORCE_BOTTOM.store(force_bottom, Ordering::Relaxed);
+        APPLIED_WINDOW_MODE.store(0, Ordering::Relaxed);
+        let own_pid = std::process::id() as LPARAM;
+        // SAFETY: enumerates top-level windows on this desktop; callback only mutates extended
+        // window style / z-order for RuneWindow instances owned by the current process.
+        unsafe { EnumWindows(Some(apply_window_mode_proc), own_pid) };
+        APPLIED_WINDOW_MODE.load(Ordering::Relaxed)
     }
 
     const SHIL_JUMBO: i32 = 4;

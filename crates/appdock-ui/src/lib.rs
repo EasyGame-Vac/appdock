@@ -396,6 +396,77 @@ impl MotionPref {
     }
 }
 
+/// 窗口展示模式（Windows 任务栏 / Alt+Tab / 桌面层级）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WindowMode {
+    /// 普通窗口：在任务栏与 Alt+Tab 中正常显示。
+    #[default]
+    Normal,
+    /// 工具窗口：隐藏任务栏与 Alt+Tab，仅通过托盘菜单退出（方案 A）。
+    ToolWindow,
+    /// 桌面底置：隐藏任务栏与 Alt+Tab，且失焦时自动置底（方案 B）。
+    DesktopBottom,
+}
+
+impl WindowMode {
+    pub const ALL: [WindowMode; 3] = [
+        WindowMode::Normal,
+        WindowMode::ToolWindow,
+        WindowMode::DesktopBottom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowMode::Normal => "普通窗口",
+            WindowMode::ToolWindow => "隐藏任务栏",
+            WindowMode::DesktopBottom => "桌面底置",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            WindowMode::Normal => "在任务栏与 Alt+Tab 中正常显示。",
+            WindowMode::ToolWindow => "不在任务栏和 Alt+Tab 中显示，仅从右下角托盘菜单退出。",
+            WindowMode::DesktopBottom => {
+                "隐藏任务栏与 Alt+Tab，失焦时自动置底，仅从右下角托盘菜单退出。"
+            }
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            WindowMode::Normal => "normal",
+            WindowMode::ToolWindow => "tool",
+            WindowMode::DesktopBottom => "desktop",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "normal" | "default" => Some(WindowMode::Normal),
+            "tool" | "toolwindow" | "hide_taskbar" => Some(WindowMode::ToolWindow),
+            "desktop" | "bottom" | "desktop_bottom" => Some(WindowMode::DesktopBottom),
+            _ => None,
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            WindowMode::Normal => 0,
+            WindowMode::ToolWindow => 1,
+            WindowMode::DesktopBottom => 2,
+        }
+    }
+
+    pub fn hide_from_taskbar(self) -> bool {
+        matches!(self, WindowMode::ToolWindow | WindowMode::DesktopBottom)
+    }
+
+    pub fn bottom_most(self) -> bool {
+        matches!(self, WindowMode::DesktopBottom)
+    }
+}
+
 /// 设置面板左侧分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SettingsSection {
@@ -450,6 +521,8 @@ pub struct Preferences {
     pub layout_tidy_animation: bool,
     /// 整理桌面动画的速度倍率（越小越慢，默认 0.85×）。
     pub layout_tidy_speed: f32,
+    /// 窗口展示模式：普通窗口 / 隐藏任务栏 / 桌面底置。
+    pub window_mode: WindowMode,
 }
 
 impl Default for Preferences {
@@ -468,6 +541,7 @@ impl Default for Preferences {
             assistant_model: String::new(),
             layout_tidy_animation: true,
             layout_tidy_speed: 0.85,
+            window_mode: WindowMode::Normal,
         }
     }
 }
@@ -516,7 +590,7 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         format!(
-            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\n",
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nwindow_mode={}\n",
             self.theme.key(),
             self.color_theme.key(),
             self.plugin_theme
@@ -533,6 +607,7 @@ impl Preferences {
             self.assistant_model,
             u8::from(self.layout_tidy_animation),
             self.layout_tidy_speed,
+            self.window_mode.key(),
         )
     }
 
@@ -622,6 +697,11 @@ impl Preferences {
                         && v.is_finite()
                     {
                         prefs.layout_tidy_speed = v.clamp(0.3, 2.5);
+                    }
+                }
+                "window_mode" => {
+                    if let Some(mode) = WindowMode::from_key(value) {
+                        prefs.window_mode = mode;
                     }
                 }
                 _ => {}
@@ -2079,6 +2159,14 @@ impl AppState {
         if pref == MotionPref::Reduce {
             self.layout_tidy = None;
         }
+        self.save_prefs();
+    }
+
+    pub fn set_window_mode(&mut self, mode: WindowMode) {
+        if self.prefs.window_mode == mode {
+            return;
+        }
+        self.prefs.window_mode = mode;
         self.save_prefs();
     }
 
@@ -8848,9 +8936,18 @@ mod preference_tests {
             assistant_model: String::new(),
             layout_tidy_animation: true,
             layout_tidy_speed: 0.7,
+            window_mode: WindowMode::DesktopBottom,
         };
         let text = p.serialize();
         assert_eq!(Preferences::parse(&text), p);
+        assert_eq!(
+            Preferences::parse("window_mode=tool\n").window_mode,
+            WindowMode::ToolWindow
+        );
+        assert_eq!(
+            Preferences::parse("window_mode=unknown\n").window_mode,
+            WindowMode::Normal
+        );
 
         let messy = "# comment\nunknown=1\ntheme=light\ncolor_theme=rose\nwatch_running=no\nshow_store_apps=maybe\nauto_check_updates=1\n";
         let parsed = Preferences::parse(messy);

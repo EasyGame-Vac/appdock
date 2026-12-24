@@ -11,9 +11,10 @@ use appdock_ui::{AppState, Page, update as app_update};
 use rune::{
     App, AppHandle, AppSpec, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 static LAST_WINDOW_LEVEL_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_WINDOW_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static WAS_BIG_PICTURE: AtomicBool = AtomicBool::new(false);
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
@@ -32,15 +33,21 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
     if !rune::is_headless() {
         changed |= s.sync_scan_cache();
-        // The normal AppDock window must follow the desktop z-order. Clearing a stale top-most
-        // bit periodically (and immediately after leaving full screen) prevents an external
-        // always-on-top toggle or a missed fullscreen restore from pinning it above all apps.
+        // Apply the configured window mode (Normal / ToolWindow / DesktopBottom) and always
+        // keep normal-mode windows out of a stale WS_EX_TOPMOST state.
         let big_picture = s.big_picture;
         let was_big_picture = WAS_BIG_PICTURE.swap(big_picture, Ordering::Relaxed);
+        let window_mode = s.prefs.window_mode;
+        let mode_code = window_mode.code();
+        let mode_changed = LAST_WINDOW_MODE.swap(mode_code, Ordering::Relaxed) != mode_code;
         let slot = (now.max(0.0) * 4.0) as u64;
         let due = LAST_WINDOW_LEVEL_CHECK.swap(slot, Ordering::Relaxed) != slot;
-        if !big_picture && (was_big_picture || due) {
-            let _ = appdock_icons::clear_own_topmost_windows();
+        if !big_picture && (was_big_picture || mode_changed || due) {
+            let _ = appdock_icons::apply_own_window_mode(
+                window_mode.hide_from_taskbar(),
+                window_mode.bottom_most(),
+                mode_changed && window_mode.bottom_most(),
+            );
         }
     }
     changed |= s.sync_console_desktop();

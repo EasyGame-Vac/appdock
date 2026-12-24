@@ -445,6 +445,14 @@
     "移出 Dock（放回桌面）": "Move out of Dock (back to desktop)",
     "移回桌面": "Move back to desktop",
     "拖到此处移到 Dock": "Drag here to move to Dock",
-    "松开移到 Dock": "Release to move to Dock"
+    "松开移到 Dock": "Release to move to Dock",
+    "窗口模式": "Window mode",
+    "普通窗口": "Normal window",
+    "隐藏任务栏": "Hide taskbar",
+    "桌面底置": "Desktop bottom",
+    "窗口模式：{}": "Window mode: {}",
+    "在任务栏与 Alt+Tab 中正常显示。": "Shown normally in the taskbar and Alt+Tab.",
+    "不在任务栏和 Alt+Tab 中显示，仅从右下角托盘菜单退出。": "Hidden from the taskbar and Alt+Tab; quit only from the system tray menu.",
+    "隐藏任务栏与 Alt+Tab，失焦时自动置底，仅从右下角托盘菜单退出。": "Hidden from the taskbar and Alt+Tab, sent to bottom when unfocused; quit only from the system tray menu."
   }
 }
