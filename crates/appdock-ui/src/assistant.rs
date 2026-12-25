@@ -597,6 +597,64 @@ impl AssistantState {
         out
     }
 
+    /// 录制专用（仅开发版）：模拟「用户发送一句话」——写入可选模型、记录用户消息、
+    /// 显示“正在思考…”占位，但不启动 `opencode acp` 子进程、不调用任何模型。
+    /// 供 `--scene console-tidy` 的宣传片实机录制脚本按时间线调用（`assistant_submit` 是
+    /// 真入口；这里只把 UI 状态摆到同一帧上，后续预览/确认/整理动画仍走真实 AppState 逻辑）。
+    pub fn submit_scripted(&mut self, model: Option<String>) {
+        if self.busy {
+            return;
+        }
+        let prompt = self.input.text.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        self.input.replace_text("");
+        self.error = None;
+        self.permission = None;
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            self.model = Some(m);
+        }
+        self.busy = true;
+        self.messages.push(AssistantMessage {
+            role: AssistantRole::User,
+            text: prompt,
+        });
+        self.messages.push(AssistantMessage {
+            role: AssistantRole::Assistant,
+            text: String::new(),
+        });
+    }
+
+    /// 录制专用（仅开发版）：设置助手面板当前显示的模型名（不调用任何模型）。
+    pub fn set_scripted_model(&mut self, model: &str) {
+        self.model = Some(model.to_string());
+    }
+
+    /// 录制专用（仅开发版）：把“正在思考”的占位替换为一句助手回复并结束忙碌状态。
+    pub fn finish_scripted_reply(&mut self, reply: &str) {
+        if let Some(last) = self.messages.last_mut()
+            && last.role == AssistantRole::Assistant
+        {
+            last.text = reply.to_string();
+        } else {
+            self.messages.push(AssistantMessage {
+                role: AssistantRole::Assistant,
+                text: reply.to_string(),
+            });
+        }
+        self.busy = false;
+        self.permission = None;
+    }
+
+    /// 录制专用（仅开发版）：助手把流程文字设为“整理排序预览完成”。
+    pub fn scripted_tool_label(&mut self, label: &str) {
+        self.messages.push(AssistantMessage {
+            role: AssistantRole::Tool,
+            text: label.to_string(),
+        });
+    }
+
     pub fn submit(&mut self) {
         if self.busy {
             return;

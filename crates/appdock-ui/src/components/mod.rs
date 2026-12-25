@@ -76,6 +76,10 @@ fn console_page(s: &AppState, reduced_motion: bool) -> El {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // 记录界面实际观察到的窗口尺寸（设置页显示与「保存布局与窗口大小」使用）。
+    // 该字段只在保存/恢复与窗口几何事件中显式更新，渲染只读。
+    let (observed_w, observed_h) = cx.window_size();
+    s.console.observed_window.set([observed_w, observed_h]);
     // 动效偏好三态：默认跟随系统「减少动画」；用户可在设置里强制开启/关闭。
     match s.prefs.motion {
         crate::MotionPref::System => {}

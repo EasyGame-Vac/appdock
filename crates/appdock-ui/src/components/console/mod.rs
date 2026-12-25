@@ -28,17 +28,21 @@ pub use overlays::{
 pub use picker::{widget_picker, widget_picker_backdrop};
 
 /// 录制用调试场景 `console-tidy`（仅开发版）：在 `on_layout` 写入真实 `root_rect` 后
-/// 触发一次确定性“乱 → 整”桌面 + 真实整理动画。没有该场景标记时是空操作。
+/// 初始化确定性「乱序」桌面（不自动播放整理动画；由场景时间线驱动）。
+/// 没有该场景标记时是空操作。
 #[cfg(debug_assertions)]
 pub fn maybe_init_console_tidy_scene(s: &mut AppState) {
     if !crate::take_console_tidy_scene_pending() {
         return;
     }
     init_console_tidy_scene(s);
+    crate::mark_console_tidy_scene_ready();
 }
 
+/// 录制场景 `console-tidy` 的确定性乱序桌面：6 张「系统功能」卡（无隐私、不依赖本机
+/// 软件），小网格下分散在 3 列 × 2 行；只改内存状态，不写配置、不改偏好。
 #[cfg(debug_assertions)]
-fn init_console_tidy_scene(s: &mut AppState) {
+pub fn init_console_tidy_scene(s: &mut AppState) {
     use crate::console::{DeskItem, DeskItemKind, GridSize, GridSlot};
     if !appdock_core::profile::is_dev() {
         return;
@@ -49,7 +53,6 @@ fn init_console_tidy_scene(s: &mut AppState) {
     s.console.page = 0;
     s.console.grid_size = GridSize::Small;
 
-    // 6 张同款「系统功能」卡（2×2 真实桌面组件），放在小网格的乱序槽位。
     let mut items: Vec<DeskItem> = Vec::new();
     for id in 0..6u64 {
         items.push(DeskItem {
@@ -68,8 +71,6 @@ fn init_console_tidy_scene(s: &mut AppState) {
     s.console.items = items;
     s.console.slots = slots;
     s.console.clamp_page();
-    // 反转 items + 按当前布局重新落位 → 触发一次真实整理动画（不挂撤销条）。
-    s.debug_play_layout_tidy();
 }
 
 fn accent_color() -> Color {

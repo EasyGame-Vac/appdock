@@ -246,6 +246,7 @@ my-plugin/
 
 - 插件搜索目录：`APPDOCK_PLUGIN_DIRS` → 默认插件目录 `%APPDATA%\AppDock\plugins`（开发版为 `%APPDATA%\AppDockDev\plugins`）。添加插件统一在「插件管理 → 添加插件」中输入本地目录或 GitHub 地址扫描，扫描出的插件进入待添加列表并按本机版本显示状态；所有输入过的来源（包括扫描失败或无效的输入）都会保存为扫描记录（`%APPDATA%\AppDock\plugin-add-sources.json`，开发版对应 `AppDockDev`），下次打开添加插件时按原顺序逐个重新扫描并展示结果，但不会加入本地插件目录或自动加载未添加插件。本地来源确认添加后复制到受管插件目录。
 - 官方目录：默认读取 `https://raw.githubusercontent.com/EasyGame-Vac/appdock-plugins/main/index.json`（可用 `APPDOCK_PLUGIN_INDEX_URL` 覆盖）；多插件仓库根目录用 `appdock-plugins.json`，单插件仓库根目录直接放 `plugin.json`。
+- 本仓库 `plugins/` 的插件（`weather.forecast`、`crypto.ticker`、`stock.ticker`、`system.monitor`、`finance.tools`、`portfolio.tracker`、`price.alerts`）同步收录在官方仓库 `EasyGame-Vac/appdock-plugins` 的 `plugins/` 下，并在 `appdock-plugins.json` 与 `index.json` 登记；客户端仓库保留源码，官方仓库为可安装/可更新副本（两处 `main.mjs` / `plugin.json` 需保持一致）。
 - 官方笔记插件 `notes.notes` 与极光主题插件 `theme.aurora` 位于 `EasyGame-Vac/appdock-plugins` 仓库的 `plugins/notes`、`plugins/theme-aurora`。客户端仓库根目录的 `preinstall-plugins.json` 是预安装插件列表，每项只记录 `id` 与 GitHub 插件地址（如 `https://github.com/EasyGame-Vac/appdock-plugins/tree/main/plugins/notes`、`https://github.com/EasyGame-Vac/appdock-plugins/tree/main/plugins/theme-aurora`），不内嵌插件源码；启动时后台拉取并安装尚未安装的条目，成功后写入 `plugin-preinstalled.json`，用户之后卸载不会在每次启动时被重新安装。安装来源记录进 `plugin-sources.json`，后续可正常检查更新；预装的主题仍需在设置 → 配色主题中选择。
 
 ## 示例速查
@@ -255,6 +256,9 @@ my-plugin/
   - `EasyGame-Vac/appdock-plugins` 仓库 `plugins/demo`：计数、按钮、活动中心消息、流式导出任务
 - **页面型（插件页）**：
   - `EasyGame-Vac/appdock-plugins` 仓库 `plugins/git`：Git 工作台，顶栏工具栏、多仓库、`dialog` 弹窗、`select` 下拉、乐观 checkbox、输入防抖
+  - `EasyGame-Vac/appdock-plugins` 仓库 `plugins/finance.tools`：定投/复利/汇率/日历计算器，`changeAction` 实时防抖、`variant: "tab"`、`progress`
+  - `EasyGame-Vac/appdock-plugins` 仓库 `plugins/portfolio.tracker`：持仓记账、CSV 导入、多币种折算与只读钱包余额
+  - `EasyGame-Vac/appdock-plugins` 仓库 `plugins/price.alerts`：价格上限/下限/涨跌幅阈值提醒，`messages` + `task` 批量检查
 - **主题型**：
   - `EasyGame-Vac/appdock-plugins` 仓库 `plugins/theme-aurora`：纯主题清单，无入口进程
 - **语言包型**：

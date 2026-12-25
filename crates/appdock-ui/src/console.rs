@@ -861,6 +861,86 @@ pub enum PickerFilter {
     Widgets,
 }
 
+/// 保存下来的桌面布局 + 窗口大小：用于让“按窗口大小自适应”的桌面布局可跨窗口/跨设备恢复。
+/// 布局包含：当前页、网格尺寸档位、每个桌面项的尺寸与槽位、固定到 Dock 的软件列表；
+/// 窗口大小包含：窗口内容区逻辑宽高（px）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedLayout {
+    pub window_width: u32,
+    pub window_height: u32,
+    pub page: usize,
+    pub grid_size: GridSize,
+    pub items: Vec<DeskItem>,
+    pub slots: HashMap<u64, GridSlot>,
+    pub pinned_apps: Vec<String>,
+}
+
+impl SavedLayout {
+    /// 从控制台状态 + 当前窗口尺寸生成一份可长期保存的快照。
+    pub fn capture(&self, window_w: f32, window_h: f32) -> Self {
+        let window_width = window_w.round().clamp(1.0, 100_000.0) as u32;
+        let window_height = window_h.round().clamp(1.0, 100_000.0) as u32;
+        Self {
+            window_width,
+            window_height,
+            page: self.page,
+            grid_size: self.grid_size,
+            items: self.items.clone(),
+            slots: self.slots.clone(),
+            pinned_apps: self.pinned_apps.clone(),
+        }
+    }
+}
+
+impl ConsoleState {
+    /// 生成当前布局 + 窗口大小的可保存快照。
+    pub fn to_saved_layout(&self, window_w: f32, window_h: f32) -> SavedLayout {
+        let window_width = window_w.round().clamp(1.0, 100_000.0) as u32;
+        let window_height = window_h.round().clamp(1.0, 100_000.0) as u32;
+        SavedLayout {
+            window_width,
+            window_height,
+            page: self.page,
+            grid_size: self.grid_size,
+            items: self.items.clone(),
+            slots: self.slots.clone(),
+            pinned_apps: self.pinned_apps.clone(),
+        }
+    }
+}
+
+/// 把保存的布局与窗口大小写回控制台状态（只改内存，由调用方负责持久化与通知窗口）。
+impl ConsoleState {
+    pub fn apply_saved_layout(&mut self, saved: &SavedLayout) {
+        let mut items = saved.items.clone();
+        if items.is_empty() {
+            items = default_items(None);
+        }
+        self.items = sanitize_items(items);
+        let ids: HashSet<u64> = self.items.iter().map(|i| i.id).collect();
+        self.slots = saved.slots.clone();
+        self.slots.retain(|id, _| ids.contains(id));
+        self.grid_size = saved.grid_size;
+        self.pinned_apps = saved.pinned_apps.clone();
+        self.page = saved.page.min(MAX_DESKTOP_PAGES);
+        self.clamp_page();
+        self.next_item_id = self
+            .items
+            .iter()
+            .map(|i| i.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        self.drag = None;
+        self.folder_drag = None;
+        self.resize = None;
+        self.app_menu = None;
+        self.desktop_menu = None;
+        self.undo = None;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MusicTrack {
     pub path: String,
@@ -942,6 +1022,12 @@ pub struct ConsoleState {
     pub music_volume: f32,
     pub music_muted: bool,
     pub music_error: Option<String>,
+    /// 最近一次保存的「桌面布局 + 窗口大小」，用于恢复或跨窗口还原。
+    pub saved_layout: Option<SavedLayout>,
+    /// 最近一次从界面观察到的窗口内容区逻辑尺寸 `[w, h]`（`view` 写入）。
+    pub observed_window: std::cell::Cell<[f32; 2]>,
+    /// 正在等待应用窗口大小的目标值；`on_window_geometry` 对齐后清空。
+    pub pending_window_size: Option<[f32; 2]>,
 }
 
 fn config_path() -> PathBuf {
@@ -983,6 +1069,11 @@ fn is_retired_widget(plugin_id: &str, widget_id: &str) -> bool {
 }
 
 /// 默认桌面项：内置小组件 + 预安装官方笔记插件；旧配置迁移的笔记组件保留原 id。
+/// 默认桌面项（服务初始化与「恢复默认布局」共用）。
+pub fn default_desktop_items() -> Vec<DeskItem> {
+    default_items(None)
+}
+
 fn default_items(note_id: Option<u64>) -> Vec<DeskItem> {
     let note_id = note_id.unwrap_or(3);
     vec![
@@ -1134,6 +1225,9 @@ impl ConsoleState {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         };
 
         let mut loaded = false;
@@ -1152,6 +1246,7 @@ impl ConsoleState {
             state.pinned_apps = parsed.pinned_apps;
             state.music_volume = parsed.music_volume.clamp(0.0, 1.0);
             state.music_muted = parsed.music_muted;
+            state.saved_layout = parsed.saved_layout;
             loaded = true;
         }
         if !loaded {
@@ -1255,6 +1350,7 @@ impl ConsoleState {
             pinned_apps: pinned,
             music_volume,
             music_muted,
+            saved_layout: None,
         })
     }
 
@@ -1271,6 +1367,7 @@ impl ConsoleState {
         let mut pinned_apps: Vec<String> = Vec::new();
         let mut music_volume = 0.8f32;
         let mut music_muted = false;
+        let mut saved_layout: Option<SavedLayout> = None;
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1513,6 +1610,9 @@ impl ConsoleState {
                 "music_muted" => {
                     music_muted = matches!(value.trim(), "1" | "true" | "yes" | "on");
                 }
+                "saved_layout" => {
+                    saved_layout = parse_saved_layout(value.trim());
+                }
                 _ => {}
             }
         }
@@ -1560,6 +1660,7 @@ impl ConsoleState {
             pinned_apps,
             music_volume,
             music_muted,
+            saved_layout,
         })
     }
 
@@ -1632,6 +1733,9 @@ impl ConsoleState {
         }
         out.push_str(&format!("music_volume={:.2}\n", self.music_volume));
         out.push_str(&format!("music_muted={}\n", u8::from(self.music_muted)));
+        if let Some(saved) = &self.saved_layout {
+            out.push_str(&format!("saved_layout={}\n", encode_saved_layout(saved)));
+        }
         out
     }
 
@@ -1719,9 +1823,19 @@ impl ConsoleState {
         self.layout_for_items(&self.items)
     }
 
+    /// 按给定槽位映射计算布局（不修改 `self.slots`；录制/动画规划用）。
+    pub fn layout_for_slots(&self, slots: &HashMap<u64, GridSlot>) -> DeskLayout {
+        self.layout_inner(&self.items, Some(slots))
+    }
+
     /// 按给定 items 计算网格布局：记录在 `slots` 的项严格落在指定整数格位；
     /// 未记录槽位的新项 / 旧配置只做一次性兜底排布，绝不移动已有槽位的项。
     pub fn layout_for_items(&self, items: &[DeskItem]) -> DeskLayout {
+        self.layout_inner(items, None)
+    }
+
+    fn layout_inner(&self, items: &[DeskItem], slots_override: Option<&HashMap<u64, GridSlot>>) -> DeskLayout {
+        let slots_ref = slots_override.unwrap_or(&self.slots);
         let metrics = self.metrics();
         let root = self.root_rect;
         let cols = metrics.cols;
@@ -1736,7 +1850,7 @@ impl ConsoleState {
 
         // 第一遍：显式网格槽位（夹回当前窗口可用范围；冲突时退回兜底）。
         for (index, item) in items.iter().enumerate() {
-            let Some(slot) = self.slots.get(&item.id).copied() else {
+            let Some(slot) = slots_ref.get(&item.id).copied() else {
                 continue;
             };
             let w = (item.w as usize).clamp(1, cols);
@@ -2730,6 +2844,171 @@ struct ParsedConfig {
     pinned_apps: Vec<String>,
     music_volume: f32,
     music_muted: bool,
+    saved_layout: Option<SavedLayout>,
+}
+
+/// 把保存的布局编码成一行紧凑文本写入 `console.ini`（`saved_layout=...`），
+/// 字段用 `|` 分隔，桌面项用 `;` 分隔，槽位用 `,` 分隔。
+fn encode_saved_layout(saved: &SavedLayout) -> String {
+    let items = saved
+        .items
+        .iter()
+        .map(|item| match &item.kind {
+            DeskItemKind::System => format!("s:{}:{}:{}", item.id, item.w, item.h),
+            DeskItemKind::App { app_id } => format!("a:{}:{}:{}:{}", item.id, item.w, item.h, app_id),
+            DeskItemKind::Plugin { plugin_id, widget_id } => {
+                format!("p:{}:{}:{}:{}:{}", item.id, item.w, item.h, plugin_id, widget_id)
+            }
+            DeskItemKind::Folder { name, apps } => format!(
+                "f:{}:{}:{}:{}:{}",
+                item.id,
+                item.w,
+                item.h,
+                name,
+                apps.join(",")
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    let slots = saved
+        .slots
+        .iter()
+        .map(|(id, slot)| format!("{id}:{}:{}:{}", slot.page, slot.col, slot.row))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        saved.window_width,
+        saved.window_height,
+        saved.page,
+        saved.grid_size.key(),
+        items,
+        slots,
+        saved.pinned_apps.join(",")
+    )
+}
+
+fn parse_saved_layout(text: &str) -> Option<SavedLayout> {
+    let mut parts = text.splitn(7, '|');
+    let window_width = parts.next()?.trim().parse::<u32>().ok()?;
+    let window_height = parts.next()?.trim().parse::<u32>().ok()?;
+    let page = parts.next()?.trim().parse::<usize>().ok()?;
+    let grid_size = GridSize::from_key(parts.next()?.trim()).unwrap_or(GridSize::Medium);
+    let items_text = parts.next().unwrap_or("");
+    let slots_text = parts.next().unwrap_or("");
+    let pins_text = parts.next().unwrap_or("");
+    if window_width == 0 || window_height == 0 {
+        return None;
+    }
+    let mut items: Vec<DeskItem> = Vec::new();
+    for raw in items_text.split(';').filter(|s| !s.is_empty()) {
+        let fields: Vec<&str> = raw.split(':').collect();
+        let (Some(kind), Some(id), Some(w), Some(h)) = (
+            fields.first().copied(),
+            fields.get(1).and_then(|s| s.trim().parse::<u64>().ok()),
+            fields.get(2).and_then(|s| s.trim().parse::<u8>().ok()),
+            fields.get(3).and_then(|s| s.trim().parse::<u8>().ok()),
+        ) else {
+            continue;
+        };
+        let item = match kind {
+            "s" => DeskItem {
+                id,
+                kind: DeskItemKind::System,
+                w,
+                h,
+            },
+            "a" => {
+                let Some(app_id) = fields.get(4).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                DeskItem {
+                    id,
+                    kind: DeskItemKind::App {
+                        app_id: app_id.to_string(),
+                    },
+                    w,
+                    h,
+                }
+            }
+            "p" => {
+                let Some(plugin_id) = fields.get(4).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let Some(widget_id) = fields.get(5).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                DeskItem {
+                    id,
+                    kind: DeskItemKind::Plugin {
+                        plugin_id: plugin_id.to_string(),
+                        widget_id: widget_id.to_string(),
+                    },
+                    w,
+                    h,
+                }
+            }
+            "f" => {
+                let name = fields.get(4).map(|s| s.trim()).unwrap_or("文件夹");
+                let apps = fields
+                    .get(5)
+                    .map(|s| {
+                        s.split(',')
+                            .map(str::trim)
+                            .filter(|a| !a.is_empty())
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                DeskItem {
+                    id,
+                    kind: DeskItemKind::Folder {
+                        name: name.to_string(),
+                        apps,
+                    },
+                    w,
+                    h,
+                }
+            }
+            _ => continue,
+        };
+        items.push(item);
+    }
+    let mut slots: HashMap<u64, GridSlot> = HashMap::new();
+    for raw in slots_text.split(',').filter(|s| !s.is_empty()) {
+        let fields: Vec<&str> = raw.split(':').collect();
+        let (Some(id), Some(page), Some(col), Some(row)) = (
+            fields.first().and_then(|s| s.trim().parse::<u64>().ok()),
+            fields.get(1).and_then(|s| s.trim().parse::<usize>().ok()),
+            fields.get(2).and_then(|s| s.trim().parse::<usize>().ok()),
+            fields.get(3).and_then(|s| s.trim().parse::<usize>().ok()),
+        ) else {
+            continue;
+        };
+        slots.insert(
+            id,
+            GridSlot {
+                page: page.min(64),
+                col: col.min(256),
+                row: row.min(256),
+            },
+        );
+    }
+    let pinned_apps = pins_text
+        .split(',')
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    Some(SavedLayout {
+        window_width,
+        window_height,
+        page,
+        grid_size,
+        items,
+        slots,
+        pinned_apps,
+    })
 }
 
 #[cfg(test)]
@@ -2876,6 +3155,95 @@ mod tests {
     }
 
     #[test]
+    fn saved_layout_roundtrips_through_config_text() {
+        let mut source = ConsoleState {
+            items: Vec::new(),
+            slots: HashMap::new(),
+            grid_size: GridSize::Large,
+            folder_direct_icons: true,
+            next_item_id: 1,
+            picker_open: false,
+            picker_filter: PickerFilter::All,
+            picker_search: TextEdit::default(),
+            page: 1,
+            edit_mode: false,
+            wallpaper_source: WallpaperSource::System,
+            wallpaper_brightness: WallpaperBrightness::Standard,
+            wallpaper_custom: None,
+            background_open: false,
+            undo: None,
+            root_rect: [0.0, 66.0, 1440.0, 834.0],
+            pinned_apps: vec!["chrome".into(), "vscode".into()],
+            drag: None,
+            folder_drag: None,
+            dock_drag: None,
+            dock_drag_suppress: None,
+            resize: None,
+            app_menu: None,
+            desktop_menu: None,
+            menu_dismiss_item: None,
+            folder_panel: None,
+            rename_folder: None,
+            rename_input: TextEdit::default(),
+            rename_error: None,
+            music_tracks: Vec::new(),
+            current_track: None,
+            music_player: None,
+            music_volume: 0.8,
+            music_muted: false,
+            music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1280.0, 720.0]),
+            pending_window_size: None,
+        };
+        source.items = sanitize_items(vec![
+            DeskItem {
+                id: 10,
+                kind: DeskItemKind::App {
+                    app_id: "chrome".into(),
+                },
+                w: 1,
+                h: 1,
+            },
+            DeskItem {
+                id: 11,
+                kind: DeskItemKind::Folder {
+                    name: "开发".into(),
+                    apps: vec!["wechat".into(), "vscode".into()],
+                },
+                w: 2,
+                h: 2,
+            },
+        ]);
+        source.slots.insert(
+            10,
+            GridSlot {
+                page: 0,
+                col: 3,
+                row: 2,
+            },
+        );
+        source.slots.insert(
+            11,
+            GridSlot {
+                page: 1,
+                col: 1,
+                row: 4,
+            },
+        );
+        let saved = source.to_saved_layout(1280.0, 720.0);
+        source.saved_layout = Some(saved.clone());
+        let text = source.config_text();
+        assert!(text.contains("saved_layout="), "config text keeps saved layout");
+        let parsed = ConsoleState::parse_config(&text).expect("saved layout config parses");
+        assert_eq!(parsed.saved_layout, Some(saved));
+        let restored = parsed.saved_layout.unwrap();
+        assert_eq!(restored.window_width, 1280);
+        assert_eq!(restored.window_height, 720);
+        assert_eq!(restored.grid_size, GridSize::Large);
+    }
+
+    #[test]
     fn sanitize_converts_small_folders_without_forcing_system() {
         let items = sanitize_items(vec![
             DeskItem {
@@ -2944,6 +3312,9 @@ mod tests {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         };
         assert!(state.add_system().is_some());
         assert!(state.has_system());
@@ -2988,6 +3359,9 @@ mod tests {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         };
         let layout = state.layout();
         assert_eq!(layout.metrics.cols, 12);
@@ -3055,6 +3429,9 @@ mod tests {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         };
         state.restore_app("wechat");
         state.restore_app("vscode");
@@ -3118,6 +3495,9 @@ mod tests {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         };
         let layout = state.layout();
         let pitch = layout.metrics.cell + layout.metrics.gap;
@@ -3251,6 +3631,9 @@ mod tests {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         };
         let medium = state.layout();
         assert_eq!((medium.metrics.cols, medium.metrics.rows), (12, 7));
@@ -3370,6 +3753,9 @@ mod plugin_size_tests {
             music_volume: 0.8,
             music_muted: false,
             music_error: None,
+            saved_layout: None,
+            observed_window: std::cell::Cell::new([1440.0, 900.0]),
+            pending_window_size: None,
         }
     }
 

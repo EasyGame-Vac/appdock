@@ -213,6 +213,29 @@ for (const name of dirs) {
   scanDir(dir);
 }
 
+// 版本兼容清单与真实插件目录必须一致：表中声明的每个插件（模板 _template 用清单 id example.template）都要存在。
+const compatPath = path.join(root, 'COMPATIBILITY.md');
+if (fs.existsSync(compatPath)) {
+  const compatText = fs.readFileSync(compatPath, 'utf8');
+  const compatIds = [];
+  for (const line of compatText.split('\n')) {
+    const m = /^\|\s*`([^`]+)`/.exec(line);
+    if (m) compatIds.push(m[1]);
+  }
+  const byManifestId = new Set(seenIds);
+  // 模板目录的清单 id 允许以 example. 开头（_template 自身也是示例，不参与发布）
+  for (const id of compatIds) {
+    if (!byManifestId.has(id)) {
+      fail(`COMPATIBILITY.md 声明了不存在的插件：${id}`);
+    }
+  }
+  for (const id of byManifestId) {
+    if (!compatIds.includes(id)) {
+      fail(`插件 ${id} 已存在但 COMPATIBILITY.md 未登记`);
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error(`校验失败（${errors.length} 项）：`);
   for (const e of errors) console.error(` - ${e}`);
