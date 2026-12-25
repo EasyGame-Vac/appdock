@@ -12,13 +12,74 @@ use rune::{
     App, AppHandle, AppSpec, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
 };
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+static TELEMETRY: OnceLock<Mutex<appdock_core::TelemetryStore>> = OnceLock::new();
+fn telemetry_endpoint() -> Option<String> {
+    std::env::var("APPDOCK_TELEMETRY_ENDPOINT").ok().filter(|value| value.starts_with("https://"))
+}
+
+fn telemetry_event(event_type: &str, properties: serde_json::Value) {
+    let prefs = appdock_ui::Preferences::load();
+    let store = TELEMETRY.get_or_init(|| {
+        Mutex::new(appdock_core::TelemetryStore::open(appdock_core::profile::roaming_data_dir()).expect("open telemetry store"))
+    });
+    let Ok(mut store) = store.lock() else { return; };
+    if store.set_enabled(prefs.telemetry_enabled).is_err() { return; }
+    if !prefs.telemetry_enabled { return; }
+    let _ = store.enqueue(appdock_core::TelemetryEvent {
+        event_type: event_type.to_string(),
+        occurred_at: chrono::Utc::now().to_rfc3339(),
+        properties,
+    });
+}
+
+fn telemetry_installation() {
+    let prefs = appdock_ui::Preferences::load();
+    let store = TELEMETRY.get_or_init(|| {
+        Mutex::new(appdock_core::TelemetryStore::open(appdock_core::profile::roaming_data_dir()).expect("open telemetry store"))
+    });
+    let Ok(mut store) = store.lock() else { return; };
+    if !prefs.telemetry_enabled { let _ = store.set_enabled(false); return; }
+    let _ = store.record_installation(appdock_core::TelemetryEvent {
+        event_type: "installation.completed".into(),
+        occurred_at: chrono::Utc::now().to_rfc3339(),
+        properties: serde_json::json!({"install_source":"direct"}),
+    });
+}
+
+fn telemetry_flush() {
+    let prefs = appdock_ui::Preferences::load();
+    let Some(store) = TELEMETRY.get() else { return; };
+    let Ok(mut store) = store.lock() else { return; };
+    if !prefs.telemetry_enabled { let _ = store.set_enabled(false); return; }
+    let Some(endpoint) = telemetry_endpoint() else { return; };
+    let _ = store.upload(&endpoint, app_update::CURRENT_VERSION, "windows", "x86_64", chrono::Utc::now().timestamp());
+}
 
 static LAST_WINDOW_LEVEL_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_WINDOW_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static WAS_BIG_PICTURE: AtomicBool = AtomicBool::new(false);
+static RESTORED_SAVED_LAYOUT: AtomicBool = AtomicBool::new(false);
+static LAST_UPDATE_TELEMETRY: OnceLock<Mutex<String>> = OnceLock::new();
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 const APP_ICON_DEV_PNG: &[u8] = include_bytes!("../../../assets/icon-dev.png");
+
+fn poll_update_telemetry(s: &AppState) {
+    let status = format!("{:?}", s.update.status);
+    let previous = LAST_UPDATE_TELEMETRY.get_or_init(|| Mutex::new(String::new()));
+    let Ok(mut previous) = previous.lock() else { return; };
+    if *previous == status { return; }
+    *previous = status;
+    match &s.update.status {
+        app_update::AppUpdateStatus::Installed { version } => telemetry_event(
+            "update.completed", serde_json::json!({"from_version": app_update::CURRENT_VERSION, "to_version": version})),
+        app_update::AppUpdateStatus::Error(message) => telemetry_event(
+            "update.failed", serde_json::json!({"error_code": message.chars().take(64).collect::<String>()})),
+        _ => {}
+    }
+}
 
 /// 发布版使用原始图标，开发版使用带 DEV 角标的图标（任务栏 / 托盘 / 窗口）。
 fn app_icon_png() -> &'static [u8] {
@@ -31,6 +92,7 @@ fn app_icon_png() -> &'static [u8] {
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
+    changed |= restored_saved_layout_once(s, tx);
     if !rune::is_headless() {
         changed |= s.sync_scan_cache();
         // Apply the configured window mode (Normal / ToolWindow / DesktopBottom) and always
@@ -51,7 +113,9 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.sync_console_desktop();
+    changed |= poll_console_tidy_scene(s, now, tx);
     changed |= s.poll_updater(tx);
+    poll_update_telemetry(s);
     changed |= s.poll_host_activity();
     changed |= s.prune_navigation();
     changed |= s.poll_console(tx);
@@ -102,9 +166,25 @@ fn setup(s: &mut AppState, waker: rune::Waker) {
         s.prefetch_plugin_pages(0.0);
     }
     s.dock.start_initial_scan();
+    telemetry_installation();
+    telemetry_event("app.started", serde_json::json!({"source":"normal"}));
+}
+
+/// 启动后首次进入 poll 时，按已保存的「布局 + 窗口大小」还原（一次性）。
+fn restored_saved_layout_once(s: &mut AppState, tx: &mut Tx) -> bool {
+    if rune::is_headless() {
+        return false;
+    }
+    if RESTORED_SAVED_LAYOUT.load(Ordering::Relaxed) {
+        return false;
+    }
+    RESTORED_SAVED_LAYOUT.store(true, Ordering::Relaxed);
+    s.apply_saved_layout_on_startup(tx)
 }
 
 fn app_on_quit(s: &mut AppState, _tx: &mut Tx) {
+    telemetry_event("app.closed", serde_json::json!({}));
+    telemetry_flush();
     s.on_app_quit();
 }
 
@@ -668,20 +748,107 @@ fn scene_toast(s: &mut AppState) {
     );
 }
 
-/// 录制用调试场景（仅开发版 Debug 构建；无头录制宣传素材时使用）。
-///
-/// 这里只登记「下一帧 console 布局完成后构建确定性乱序桌面」；真正初始化在
-/// `components::console::mod::maybe_init_console_tidy_scene`（`on_layout` 回调，
-/// 此时真实窗口尺寸已写入 `console.root_rect`）。6 张「系统功能」卡（无隐私、
-/// 不依赖本机软件）由 `debug_play_layout_tidy()` 播放一次真实整理动画
-/// （真实 TIDY_* 节奏、真实小坞头像帧与气泡），不挂调试撤销条、不改偏好，
-/// 全部状态只在内存里，不写 console.ini。
+/* ---------------- 录制用调试场景 `console-tidy`（仅开发版） ----------------
+ *
+ * 为宣传片录制「乱桌面 → 小坞对话框输入 → 预览/确认 → 小坞真实整理动画」的
+ * 实机时间线。全部状态只在内存里（不写 console.ini / settings.ini）；不连模型、
+ * 不调用 OpenCode（`debug_script_assistant_*` 只是把 UI 摆到同一帧上），
+ * 但预览条 / 确认 / 应用 / 整理动画走的都是生产代码：
+ *   debug_script_ai_console_preview → ai_layout_preview + 内联确认条
+ *   ai_preview_apply → ai_apply_console_order → start_layout_tidy_animation
+ *
+ * 时间线（场景时钟 t，秒）：
+ *   0.0  乱序桌面（6 张系统卡散落）
+ *   1.2  小坞浮窗打开（初始空状态）
+ *   1.9  输入框逐字出现「以「工作/娱乐分区」风格整理桌面」
+ *   3.6  发送 → 用户消息 + “正在思考…”
+ *   4.4  助手回复 + 排序预览（虚线落位框）+ 顶部内联确认条
+ *   6.9  用户点确认条「应用排序」→ 真实 ai_apply_console_order → 小坞搬运动画
+ *   7.0  … 动画 6.0s，
+ *  12.9  片尾前留白（整理完成）
+ */
+const TIDY_SCENE_DEMO_TEXT: &str = "以「工作 / 娱乐分区」风格整理桌面";
+const TIDY_SCENE_REPLY: &str = "好的，已按「工作 / 娱乐分区」排好顺序：左侧工作区、右侧娱乐区。确认后小坞会逐个帮你搬过去。";
+const TIDY_SCENE_MODEL: &str = "opencode-go/deepseek-v4.1-flash";
+/// 录制场景当前进度（0=未开始 1=面板已开 2=输入中 3=已发送 4=预览/确认条已出 5=已点应用）。
+static TIDY_SCENE_STAGE: AtomicU8 = AtomicU8::new(0);
+/// 虚拟时钟起点（首个 poll 帧的 `now`）。
+static TIDY_SCENE_T0: AtomicU64 = AtomicU64::new(0);
+static TIDY_SCENE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 fn scene_console_tidy(s: &mut AppState) {
     prime_console(s);
     if !appdock_core::profile::is_dev() {
         return;
     }
+    // 录制用：临时确保界面语言为简体中文（不写 settings.ini；仅内存）。
+    if let Err(e) = appdock_ui::i18n::apply_language_pref("zh-CN") {
+        eprintln!("AppDock 录制场景：切换中文失败：{e}");
+    }
+    // 录制用：助手面板初始模型显示为「已配置」（仅 UI 状态，不调用模型、不写配置）。
+    s.assistant.set_scripted_model(TIDY_SCENE_MODEL);
     appdock_ui::queue_console_tidy_scene();
+    TIDY_SCENE_ACTIVE.store(true, Ordering::Relaxed);
+    TIDY_SCENE_STAGE.store(0, Ordering::Relaxed);
+    TIDY_SCENE_T0.store(0, Ordering::Relaxed);
+}
+
+/// 场景时钟（虚拟秒，从场景第一帧起算）：无头录制里 Rune 以 1/fps 的虚拟步长推进 `now`。
+/// 录制场景的时间线（秒）：1.20 打开小坞 → 1.90 输入 → 3.60 发送 → 4.40 预览/确认条 →
+/// 6.90 点应用 → 真实整理动画（6 张卡，0.85× 约 9.5s）→ 约 16.5s 结束，留 20s 录制。
+fn tidy_scene_clock(now: f64) -> f32 {
+    let t0_bits = TIDY_SCENE_T0.load(Ordering::Relaxed);
+    let t0 = if t0_bits == 0 {
+        TIDY_SCENE_T0.store(now.to_bits(), Ordering::Relaxed);
+        now
+    } else {
+        f64::from_bits(t0_bits)
+    };
+    (now - t0).max(0.0) as f32
+}
+
+fn poll_console_tidy_scene(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    if !TIDY_SCENE_ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    // 等确定性乱序桌面初始化完成（on_layout 回调里设置）。
+    if !appdock_ui::console_tidy_scene_ready() {
+        return false;
+    }
+    let t = tidy_scene_clock(now);
+    let stage = TIDY_SCENE_STAGE.load(Ordering::Relaxed);
+    let mut changed = false;
+    if stage == 0 && t >= 1.20 {
+        s.assistant_open();
+        TIDY_SCENE_STAGE.store(1, Ordering::Relaxed);
+        changed = true;
+    } else if stage == 1 && t >= 1.90 {
+        s.debug_script_assistant_input(TIDY_SCENE_DEMO_TEXT);
+        TIDY_SCENE_STAGE.store(2, Ordering::Relaxed);
+        changed = true;
+    } else if stage == 2 && t >= 3.60 {
+        s.debug_script_assistant_submit(Some(TIDY_SCENE_MODEL.to_string()), TIDY_SCENE_DEMO_TEXT);
+        TIDY_SCENE_STAGE.store(3, Ordering::Relaxed);
+        changed = true;
+    } else if stage == 3 && t >= 4.40 {
+        s.debug_script_ai_reply(TIDY_SCENE_REPLY);
+        s.debug_script_ai_console_preview("工作 / 娱乐分区");
+        TIDY_SCENE_STAGE.store(4, Ordering::Relaxed);
+        changed = true;
+    } else if stage == 4 && t >= 6.90 {
+        // 用户点内联确认条「应用排序」：真实 ai_preview_apply → ai_apply_console_order
+        // → start_layout_tidy_animation（真实 TIDY_* 节奏 + 小坞头像帧 + 气泡）。
+        s.ai_preview_apply();
+        s.assistant_close();
+        TIDY_SCENE_STAGE.store(5, Ordering::Relaxed);
+        changed = true;
+    }
+    if changed {
+        tx.wake_after(std::time::Duration::from_millis(16));
+    } else if stage < 5 {
+        tx.wake_after(std::time::Duration::from_millis(16));
+    }
+    changed
 }
 
 fn tray_menu() -> Vec<TrayItem> {
@@ -816,6 +983,10 @@ fn main() {
     let app = App::new(spec)
         .strict_keys(true)
         .keep_running()
+        .on_window_geometry(|s: &mut AppState, geometry, tx| {
+            s.on_window_geometry(geometry, tx);
+            false
+        })
         .titlebar(rune::Titlebar::new(
             appdock_ui::components::topbar::TOPBAR_HEIGHT,
         ));

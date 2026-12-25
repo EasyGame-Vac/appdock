@@ -12,6 +12,8 @@ appdock-ui.workspace = true
 rune.workspace = true
 rune-notify.workspace = true
 rune-update.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

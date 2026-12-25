@@ -54,6 +54,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "0e5f8f964e8aec95c4381
     "windows-media",
     "wgsl-compiler",
 ] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["clock"] }
+serde_json = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

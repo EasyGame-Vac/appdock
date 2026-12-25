@@ -65,6 +65,18 @@ pub fn take_console_tidy_scene_pending() -> bool {
     CONSOLE_TIDY_SCENE_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 录制场景的确定性桌面是否已经初始化完成（`on_layout` 初始化后置位）。
+static CONSOLE_TIDY_SCENE_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn mark_console_tidy_scene_ready() {
+    CONSOLE_TIDY_SCENE_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn console_tidy_scene_ready() -> bool {
+    CONSOLE_TIDY_SCENE_READY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 thread_local! {
     static BRAND_PIXELS: RefCell<Option<Pixels>> = const { RefCell::new(None) };
     static XIAOWU_WAVE_PIXELS: RefCell<[Option<Pixels>; 4]> = const { RefCell::new([None, None, None, None]) };
@@ -544,6 +556,8 @@ pub struct Preferences {
     pub mcp_permission_mode: ai::McpPermissionMode,
     /// 按工具覆盖：工具名 -> "direct" | "confirm"；为空表示跟随全局策略。
     pub mcp_tool_overrides: std::collections::HashMap<String, String>,
+    /// 是否允许发送匿名产品统计；默认开启，可随时关闭。
+    pub telemetry_enabled: bool,
 }
 
 impl Default for Preferences {
@@ -565,6 +579,7 @@ impl Default for Preferences {
             window_mode: WindowMode::Normal,
             mcp_permission_mode: ai::McpPermissionMode::Ask,
             mcp_tool_overrides: std::collections::HashMap::new(),
+            telemetry_enabled: true,
         }
     }
 }
@@ -613,7 +628,7 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         let mut out = format!(
-            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nwindow_mode={}\nmcp_permission_mode={}\n",
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nwindow_mode={}\nmcp_permission_mode={}\ntelemetry_enabled={}\n",
             self.theme.key(),
             self.color_theme.key(),
             self.plugin_theme
@@ -632,6 +647,7 @@ impl Preferences {
             self.layout_tidy_speed,
             self.window_mode.key(),
             self.mcp_permission_mode.key(),
+            u8::from(self.telemetry_enabled),
         );
         let mut names: Vec<&String> = self.mcp_tool_overrides.keys().collect();
         names.sort();
@@ -692,6 +708,11 @@ impl Preferences {
                 "show_store_apps" => {
                     if let Some(v) = flag {
                         prefs.show_store_apps = v;
+                    }
+                }
+                "telemetry_enabled" => {
+                    if let Some(v) = flag {
+                        prefs.telemetry_enabled = v;
                     }
                 }
                 "motion" => {
@@ -966,6 +987,8 @@ pub struct AppState {
     pub layout_tidy: Option<LayoutTidyAnim>,
     /// 每次整理动画的递增编号，用于让帧动画元素 key 重新挂载以从头播放。
     pub(crate) layout_tidy_seq: u64,
+    /// 录制场景：整理动画结束时要恢复的「应用后」槽位（动画期间保持旧布局）。
+    deferred_tidy_applied_slots: Option<HashMap<u64, GridSlot>>,
     /// 每个桌面项的动画版本号：仅移动过的项递增，用于触发该项重新入场播放动画。
     pub(crate) layout_tidy_versions: HashMap<u64, u32>,
     /// 内置 AI 助手（OpenCode ACP）。
@@ -1133,6 +1156,7 @@ impl Default for AppState {
             ai_turn_undo_registered: false,
             layout_tidy: None,
             layout_tidy_seq: 0,
+            deferred_tidy_applied_slots: None,
             layout_tidy_versions: HashMap::new(),
             assistant: assistant_state,
             scan_cache_saved_at: None,
@@ -1373,6 +1397,105 @@ impl AppState {
         self.start_layout_tidy_animation(&before, &after);
         self.prefs.layout_tidy_animation = was_on;
         self.prefs.motion = motion;
+    }
+
+    /// 录制专用（仅开发版）：模拟 AI 助手对 `apply_console_order`（dry_run=true）的一次调用，
+    /// 走真实的 `ai_layout_preview + ai_layout_diff` 生成虚线落位预览与内联确认条；
+    /// 不连模型、不写 AIPlan。预览的“整齐”目标布局由脚本按当前网格自动排成紧凑行
+    /// （不看槽位；`order` 顺序不变、但 `item_positions` 与当前槽位不同，因此「应用排序」
+    /// 会像真实 AI 整理一样触发 `ai_apply_console_order` 的 `changed` 与真实整理动画）。
+    /// 内联确认条按钮 → `ai_preview_apply` → `ai_apply_console_order` → `start_layout_tidy_animation`
+    /// 全部是生产路径。
+    pub fn debug_script_ai_console_preview(&mut self, style_title: &str) -> bool {
+        if !appdock_core::profile::is_dev() {
+            return false;
+        }
+        self.go_page(Page::Console);
+        let ids: Vec<u64> = self.console.items.iter().map(|i| i.id).collect();
+        if ids.is_empty() {
+            return false;
+        }
+        // 目标“整齐”槽位：按 items 顺序从左到右、从上到下紧凑排列（每件 w×h）。
+        let before = self.console.layout();
+        let cols = before.metrics.cols.max(1);
+        let rows = before.metrics.rows.max(1);
+        let mut occupied = vec![vec![false; cols]; rows];
+        let mut placements = Vec::new();
+        for id in &ids {
+            let Some(item) = self.console.item(*id).cloned() else {
+                continue;
+            };
+            let w = (item.w as usize).clamp(1, cols);
+            let h = (item.h as usize).clamp(1, rows);
+            let mut spot = None;
+            'search: for y in 0..=rows.saturating_sub(h) {
+                for x in 0..=cols.saturating_sub(w) {
+                    if (0..h).all(|dy| (0..w).all(|dx| !occupied[y + dy][x + dx])) {
+                        spot = Some((x, y));
+                        break 'search;
+                    }
+                }
+            }
+            if let Some((x, y)) = spot {
+                for dy in 0..h {
+                    for dx in 0..w {
+                        occupied[y + dy][x + dx] = true;
+                    }
+                }
+                placements.push(console::AiPreviewPlacement {
+                    item_id: *id,
+                    page: 0,
+                    x,
+                    y,
+                    w,
+                    h,
+                });
+            }
+        }
+        if placements.is_empty() {
+            return false;
+        }
+        let mut preview = AiLayoutPreview::from_layout("小坞排序预览 · 第 1 页".to_string(), &before);
+        preview.placements = placements;
+        // 录制脚本用 placements 驱动应用（不走 order 排序的 id 顺序比较）。
+        preview.order = Vec::new();
+        preview.page = Some(0);
+        preview.allow_cross_page = Some(false);
+        preview.lock_items = Vec::new();
+        preview.diff = Some(ai::AiInlineDiff {
+            title: "仅整理第 1 页".to_string(),
+            summary: format!(
+                "桌面项 {} 个 · 页数 1 → 1 · 空槽按「{}」紧凑排列",
+                preview.order.len(),
+                style_title
+            ),
+            lines: Vec::new(),
+            note: "确认前不更改桌面；确认后可按本轮 AI 操作一次撤销".into(),
+            apply_label: "应用排序".into(),
+            quick_page: None,
+        });
+        self.ai_layout_preview = Some(preview);
+        self.ai_confirm = None;
+        self.assistant_open();
+        self.assistant
+            .scripted_tool_label(&format!("预览桌面排序 · {style_title}"));
+        true
+    }
+
+    /// 录制专用（仅开发版）：把最后一条助手“思考”占位替换为一句整理说明并结束忙碌状态。
+    pub fn debug_script_ai_reply(&mut self, reply: &str) {
+        self.assistant.finish_scripted_reply(reply);
+    }
+
+    /// 录制专用（仅开发版）：用给定模型与输入框文本模拟「用户发送给助手」的 UI 状态（不调用模型）。
+    pub fn debug_script_assistant_submit(&mut self, model: Option<String>, text: &str) {
+        self.assistant.input.replace_text(text);
+        self.assistant.submit_scripted(model);
+    }
+
+    /// 录制专用（仅开发版）：仅替换输入框文本（模拟「输入中」）。
+    pub fn debug_script_assistant_input(&mut self, text: &str) {
+        self.assistant.input.replace_text(text);
     }
 
     /* ---------------- 全屏模式（保留完整现有界面，仅隐藏窗口边框并整页缩放） ---------------- */
@@ -2201,6 +2324,11 @@ impl AppState {
     pub fn set_show_store_apps(&mut self, on: bool) {
         self.prefs.show_store_apps = on;
         self.dock.set_show_store_apps(on);
+        self.save_prefs();
+    }
+
+    pub fn set_telemetry_enabled(&mut self, on: bool) {
+        self.prefs.telemetry_enabled = on;
         self.save_prefs();
     }
 
@@ -3055,6 +3183,127 @@ impl AppState {
     pub fn console_close_picker(&mut self) {
         self.console.picker_open = false;
         self.console.picker_search.replace_text("");
+    }
+
+    /* ---------------- 布局与窗口大小保存 ---------------- */
+
+    /// 当前界面观察到的窗口内容区尺寸（逻辑像素）；用于展示与「保存布局」。
+    pub fn current_window_size(&self) -> (u32, u32) {
+        let [w, h] = self.console.observed_window.get();
+        (
+            w.round().clamp(1.0, 100_000.0) as u32,
+            h.round().clamp(1.0, 100_000.0) as u32,
+        )
+    }
+
+    /// 保存当前桌面布局 + 窗口大小：写入 `console.ini` 的 `saved_layout=`，并给出成功 Toast。
+    pub fn save_layout_with_window(&mut self, _tx: &mut Tx) {
+        let [w, h] = self.console.observed_window.get();
+        let saved = self.console.to_saved_layout(w, h);
+        self.console.saved_layout = Some(saved);
+        self.persist_console();
+        self.dock.push_toast(
+            ToastKind::Ok,
+            ToastIcon::Check,
+            format!(
+                "已保存当前布局与窗口大小（{}×{}）",
+                self.current_window_size().0,
+                self.current_window_size().1
+            ),
+        );
+    }
+
+    /// 恢复最近一次保存的布局与窗口大小；没有保存记录时给出明确提示。
+    pub fn restore_saved_layout_and_window(&mut self, tx: &mut Tx) {
+        let Some(saved) = self.console.saved_layout.clone() else {
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                "还没有保存过布局与窗口大小，请先保存当前布局",
+            );
+            return;
+        };
+        self.console.apply_saved_layout(&saved);
+        let target = [
+            saved.window_width.max(1) as f32,
+            saved.window_height.max(1) as f32,
+        ];
+        self.console.pending_window_size = Some(target);
+        tx.resize_window_instant((target[0], target[1]));
+        self.persist_console();
+        self.dock.push_toast(
+            ToastKind::Ok,
+            ToastIcon::Check,
+            format!("已恢复保存的布局与窗口大小（{}×{}）", saved.window_width, saved.window_height),
+        );
+    }
+
+    /// 恢复为默认布局与窗口大小（清理保存的布局并重置当前桌面项与窗口大小）。
+    pub fn restore_default_layout_and_window(&mut self, tx: &mut Tx) {
+        self.console.saved_layout = None;
+        let mut items = console::default_desktop_items();
+        self.console.items = std::mem::take(&mut items);
+        self.console.clear_slots();
+        self.console.pinned_apps.clear();
+        self.console.grid_size = console::GridSize::Medium;
+        self.console.page = 0;
+        self.console.next_item_id = self
+            .console
+            .items
+            .iter()
+            .map(|i| i.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        let target = [1440.0, 900.0];
+        self.console.pending_window_size = Some(target);
+        tx.resize_window_instant((target[0], target[1]));
+        self.persist_console();
+        self.dock.push_toast(
+            ToastKind::Ok,
+            ToastIcon::Check,
+            "已恢复默认布局与窗口大小（1440×900）",
+        );
+    }
+
+    /// 用保存的布局 + 窗口大小初始化本次会话（启动时自动调用）：
+    /// 仅还原当时保存的「布局 + 窗口尺寸」，不影响之后的自由调整；窗口尺寸由 `restore` 统一应用。
+    pub fn apply_saved_layout_on_startup(&mut self, tx: &mut Tx) -> bool {
+        let Some(saved) = self.console.saved_layout.clone() else {
+            return false;
+        };
+        self.console.apply_saved_layout(&saved);
+        let target = [
+            saved.window_width.max(1) as f32,
+            saved.window_height.max(1) as f32,
+        ];
+        self.console.pending_window_size = Some(target);
+        tx.resize_window_instant((target[0], target[1]));
+        true
+    }
+
+    /// 窗口几何回调入口：同步内容区尺寸，并记录 `observed_window` 供「保存布局」使用。
+    pub fn on_window_geometry(&mut self, geometry: rune::WindowGeometry, _tx: &mut Tx) {
+        let scale = geometry.scale_factor;
+        if scale.is_finite() && scale > 0.0 {
+            let width = geometry.physical_size.0 as f32 / scale as f32;
+            let height = geometry.physical_size.1 as f32 / scale as f32;
+            self.console_sync_window_geometry(width, height);
+        }
+    }
+
+    /// 从窗口几何事件同步内容区大小；用于记录 `observed_window` 与清除 pending 目标。
+    pub fn console_sync_window_geometry(&mut self, width: f32, height: f32) {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        self.console.observed_window.set([width, height]);
+        if let Some(target) = self.console.pending_window_size {
+            if (target[0] - width).abs() <= 2.0 && (target[1] - height).abs() <= 2.0 {
+                self.console.pending_window_size = None;
+            }
+        }
     }
 
     pub fn console_open_background(&mut self) {
@@ -4551,6 +4800,10 @@ impl AppState {
             let now = self.dock.clock;
             if now >= anim.until {
                 self.layout_tidy = None;
+                // 录制场景：整理动画播完后恢复「应用后」的槽位（动画期间保持旧的 before 布局以便搬运中）。
+                if let Some(slots) = self.deferred_tidy_applied_slots.take() {
+                    self.console.slots = slots;
+                }
                 changed = true;
             } else {
                 let wait = (anim.until - now).max(0.016);
@@ -7092,6 +7345,31 @@ impl AppState {
                     self.ai_record_activity("console-preview-error", "添加桌面组件失败", err);
                 }
             }
+            return;
+        }
+        // 录制用预览：只带 placements（紧凑目标槽位）时不走 order 排序，而是按 placements
+        // 写入槽位并播放真实整理动画（与 ai_apply_console_order 的应用语义一致）。
+        if preview.order.is_empty() && !preview.placements.is_empty() {
+            let before_layout = self.console.layout();
+            let snapshot_items = self.console.items.clone();
+            let snapshot_slots = self.console.slots.clone();
+            let mut applied_slots = HashMap::new();
+            for p in &preview.placements {
+                applied_slots.insert(
+                    p.item_id,
+                    GridSlot {
+                        page: p.page,
+                        col: p.x,
+                        row: p.y,
+                    },
+                );
+            }
+            // 动画期间保持「整理前」槽位，让每个组件从旧位置出发；动画结束时恢复应用后的槽位。
+            self.console.slots = snapshot_slots.clone();
+            self.console.clamp_page();
+            let after_layout = self.console.layout_for_slots(&applied_slots);
+            self.start_layout_tidy_animation(&before_layout, &after_layout);
+            self.deferred_tidy_applied_slots = Some(applied_slots);
             return;
         }
         match self.ai_apply_console_order(

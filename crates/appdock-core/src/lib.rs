@@ -13,6 +13,8 @@ pub mod scan;
 pub mod scan_cache;
 pub mod wallpaper;
 pub mod winget;
+pub mod offline;
+pub mod telemetry;
 
 pub use data::{
     AppItem, AppSource, CATEGORIES, Category, IconImage, Launch, Palette, Pattern, category_color,
@@ -23,3 +25,5 @@ pub use dock::{
     UninstallOutcome, UninstallRecord, UpdatedEntry,
 };
 pub use winget::UpdateInfo;
+pub use offline::{ClientState, IdentityState, NetworkState, SyncState, LocalCapability, SyncTelemetry};
+pub use telemetry::{TelemetryEvent, TelemetryQueue, TelemetrySettings, TelemetryStore};

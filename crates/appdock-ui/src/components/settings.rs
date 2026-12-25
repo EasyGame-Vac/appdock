@@ -1005,10 +1005,55 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .wrap()
                 .px(2.0),
         );
+    // 布局与窗口大小：桌面布局会随窗口尺寸变化，这里可把当前布局 + 窗口大小一起保存/恢复。
+    let (cur_w, cur_h) = s.current_window_size();
+    let saved_summary = s.console.saved_layout.as_ref().map(|saved| {
+        format!("已保存布局：{}×{}（{} 项）", saved.window_width, saved.window_height, saved.items.len())
+    });
+    let layout_desc = match &saved_summary {
+        Some(summary) => format!("当前窗口 {}×{} · {summary}", cur_w, cur_h),
+        None => format!("当前窗口 {}×{} · 尚未保存布局", cur_w, cur_h),
+    };
+    let save_layout_btn = surface_button("settings-save-layout", "保存布局与窗口大小", true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.save_layout_with_window(tx));
+    let save_layout_section = col()
+        .w_full()
+        .gap(6.0)
+        .child(section_label("布局与窗口"))
+        .child(
+            text(layout_desc)
+                .font(T_MICRO)
+                .color(muted())
+                .wrap()
+                .px(2.0),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(8.0)
+                .child(save_layout_btn)
+                .child(
+                    surface_button("settings-restore-layout", "恢复已保存布局", saved_summary.is_some())
+                        .on_press(|s: &mut AppState, tx: &mut Tx| s.restore_saved_layout_and_window(tx)),
+                )
+                .child(
+                    surface_button("settings-restore-default-layout", "恢复默认布局", true)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| s.restore_default_layout_and_window(tx)),
+                ),
+        )
+        .child(
+            text("保存布局会把当前桌面项的尺寸/槽位、网格档位、固定项与窗口大小一起记下；恢复时同时还原布局并调整窗口大小。")
+                .font(T_MICRO)
+                .color(muted())
+                .wrap()
+                .px(2.0),
+        );
     let behavior = col()
         .w_full()
         .gap(8.0)
         .child(window_mode_section)
+        .child(save_layout_section)
         .child(section_label("扫描与运行"))
         .child(
             col()
@@ -1389,6 +1434,21 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         .gap(8.0)
                         .child(github_btn)
                         .child(folder_btn),
+                )
+                .child(
+                    toggle_row(
+                        "settings-telemetry-enabled",
+                        "帮助改进 AppDock",
+                        s.prefs.telemetry_enabled,
+                        accent,
+                        |s| s.set_telemetry_enabled(!s.prefs.telemetry_enabled),
+                    ),
+                )
+                .child(
+                    text("仅收集版本、平台和功能事件，不收集桌面内容、软件列表、路径、笔记或密钥。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap(),
                 )
                 .child(
                     text(format!("配置目录：{config_dir_label}"))
