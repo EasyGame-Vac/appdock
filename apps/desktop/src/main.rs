@@ -668,6 +668,22 @@ fn scene_toast(s: &mut AppState) {
     );
 }
 
+/// 录制用调试场景（仅开发版 Debug 构建；无头录制宣传素材时使用）。
+///
+/// 这里只登记「下一帧 console 布局完成后构建确定性乱序桌面」；真正初始化在
+/// `components::console::mod::maybe_init_console_tidy_scene`（`on_layout` 回调，
+/// 此时真实窗口尺寸已写入 `console.root_rect`）。6 张「系统功能」卡（无隐私、
+/// 不依赖本机软件）由 `debug_play_layout_tidy()` 播放一次真实整理动画
+/// （真实 TIDY_* 节奏、真实小坞头像帧与气泡），不挂调试撤销条、不改偏好，
+/// 全部状态只在内存里，不写 console.ini。
+fn scene_console_tidy(s: &mut AppState) {
+    prime_console(s);
+    if !appdock_core::profile::is_dev() {
+        return;
+    }
+    appdock_ui::queue_console_tidy_scene();
+}
+
 fn tray_menu() -> Vec<TrayItem> {
     vec![
         TrayItem::action("toggle-window", appdock_i18n::tr("显示/隐藏窗口")),
@@ -761,6 +777,8 @@ fn main() {
             ("console-picker", scene_console_picker),
             ("console-menu", scene_console_menu),
             ("console-folder", scene_console_folder),
+            // 录制用：确定性“乱 → 整”桌面 + 真实整理动画（仅开发版；见 scene_console_tidy 注释）。
+            ("console-tidy", scene_console_tidy),
             ("console-modal", scene_detail_modal),
             ("library", scene_library),
             ("detail", scene_detail),

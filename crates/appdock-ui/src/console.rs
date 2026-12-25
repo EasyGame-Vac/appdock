@@ -210,6 +210,18 @@ impl DeskItem {
         (self.is_app() || self.is_folder()) && self.w == self.h
     }
 
+    /// 该元素允许的最小网格尺寸（与原地缩放的下限一致）：
+    /// 系统功能 `SYSTEM_MIN_SIZE`，内置 / 外部插件组件取其最小尺寸（兜底 `PLUGIN_MIN_SIZE`），
+    /// 文件夹可缩到 1×1，App 图标固定 1×1。
+    pub fn min_size(&self, plugin_min: Option<(u8, u8)>) -> (u8, u8) {
+        match &self.kind {
+            DeskItemKind::App { .. } => (1, 1),
+            DeskItemKind::Folder { .. } => (1, 1),
+            DeskItemKind::System => SYSTEM_MIN_SIZE,
+            DeskItemKind::Plugin { .. } => plugin_min.unwrap_or(PLUGIN_MIN_SIZE),
+        }
+    }
+
     pub fn size_level(&self) -> u8 {
         self.w.clamp(1, MAX_ICON_LEVEL)
     }
@@ -538,8 +550,117 @@ impl AiLayoutPreview {
     }
 }
 
+/// 拖拽期望落点：按指针位置换算出的整数网格坐标，再夹到网格可用范围。
+pub fn desired_slot_for(
+    metrics: &DeskMetrics,
+    grid_x: f32,
+    grid_y: f32,
+    w: u8,
+    h: u8,
+    left: f32,
+    top: f32,
+) -> (usize, usize) {
+    let pitch = (metrics.cell + metrics.gap).max(1.0);
+    let w = w as usize;
+    let h = h as usize;
+    let max_col = metrics.cols.saturating_sub(w);
+    let max_row = metrics.rows.saturating_sub(h);
+    let col = ((left - grid_x) / pitch)
+        .round()
+        .clamp(0.0, max_col as f32) as usize;
+    let row = ((top - grid_y) / pitch)
+        .round()
+        .clamp(0.0, max_row as f32) as usize;
+    (col, row)
+}
+
 impl DeskLayout {
-    pub fn item_rect(&self, p: &PlacedItem) -> [f32; 4] {
+    /// 指定页上被其他项占用的格子（排除 `exclude`）。
+    pub fn occupied_cells(&self, page: usize, exclude: Option<u64>) -> HashSet<(usize, usize)> {
+        let mut occ: HashSet<(usize, usize)> = HashSet::new();
+        if let Some(entries) = self.pages.get(page) {
+            for p in entries {
+                if Some(p.item_id) == exclude {
+                    continue;
+                }
+                for dy in 0..p.h {
+                    for dx in 0..p.w {
+                        occ.insert((p.x + dx, p.y + dy));
+                    }
+                }
+            }
+        }
+        occ
+    }
+
+    /// 期望位置能否放下指定尺寸。
+    pub fn slot_fits(&self, slot: GridSlot, w: usize, h: usize, exclude: Option<u64>) -> bool {
+        let m = &self.metrics;
+        if slot.col + w > m.cols || slot.row + h > m.rows {
+            return false;
+        }
+        let occ = self.occupied_cells(slot.page, exclude);
+        (0..h).all(|dy| (0..w).all(|dx| !occ.contains(&(slot.col + dx, slot.row + dy))))
+    }
+
+    /// 在指定页上、从期望尺寸开始逐步缩小，找能放进“期望位置”的最小逐级可行尺寸。
+    /// 从原尺寸往最小尺寸逐级压缩（先压高 h-1，再压宽 w-1，交替到下限），
+    /// 返回第一个能在期望格放下的尺寸；连最小尺寸都放不下时返回 `None`。
+    pub fn shrink_fit_slot(
+        &self,
+        page: usize,
+        item_id: u64,
+        start_w: u8,
+        start_h: u8,
+        min_w: u8,
+        min_h: u8,
+        desired_col: usize,
+        desired_row: usize,
+    ) -> Option<(u8, u8, GridSlot)> {
+        let m = &self.metrics;
+        let occ = self.occupied_cells(page, Some(item_id));
+        let max_w = m.cols.clamp(1, u8::MAX as usize) as u8;
+        let max_h = m.rows.clamp(1, u8::MAX as usize) as u8;
+        let w0 = start_w.clamp(1, max_w);
+        let h0 = start_h.clamp(1, max_h);
+        let min_w = min_w.clamp(1, w0);
+        let min_h = min_h.clamp(1, h0);
+        let mut w = w0;
+        let mut h = h0;
+        let mut next_w = false;
+        loop {
+            let max_col = m.cols.saturating_sub(w as usize);
+            let max_row = m.rows.saturating_sub(h as usize);
+            let col = desired_col.min(max_col);
+            let row = desired_row.min(max_row);
+            let mut fits = true;
+            for yy in 0..h as usize {
+                for xx in 0..w as usize {
+                    if occ.contains(&(col + xx, row + yy)) {
+                        fits = false;
+                    }
+                }
+                if !fits { break; }
+            }
+            if fits {
+                return Some((w, h, GridSlot { page, col, row }));
+            }
+            if w == min_w && h == min_h {
+                return None;
+            }
+            if h > min_h && !next_w {
+                h -= 1;
+                next_w = true;
+            } else if w > min_w {
+                w -= 1;
+                next_w = false;
+            } else if h > min_h {
+                h -= 1;
+                next_w = false;
+            }
+        }
+    }
+pub fn item_rect(&self, p: &PlacedItem) -> [f32; 4] {
         let pitch = self.metrics.cell + self.metrics.gap;
         let x = self.grid_x + p.x as f32 * pitch;
         let y = self.grid_y + p.y as f32 * pitch;
@@ -640,6 +761,10 @@ pub fn dock_layout(avail_w: f32, count: usize) -> DockLayout {
 /// 跨页拖拽：指针进入控制台左右边缘热区并停留该秒数后翻页。
 pub const DRAG_EDGE_ZONE: f32 = 48.0;
 pub const DRAG_PAGE_DWELL: f64 = 0.32;
+/// 拖拽缩小放置：指针在原尺寸放不下的区域停住该秒数后，才缩小到能放下的尺寸。
+pub const DRAG_SHRINK_DWELL: f64 = 0.32;
+/// 停留判定容差（像素）：指针抖动不超过该范围仍算停住，不重置缩小计时。
+pub const DRAG_SHRINK_SLOP: f32 = 6.0;
 /// 分页槽位上限（与 `console.ini` `slot=` 解析一致）。
 pub const MAX_DESKTOP_PAGES: usize = 64;
 
@@ -667,6 +792,18 @@ pub struct DeskDrag {
     pub dock_target: bool,
     /// 本次进入边缘热区的时间；翻页后置 `None`，需离开热区再进入才重新计时。
     pub edge_since: Option<f64>,
+    /// 缩小放置停留计时起点：指针在原尺寸放不下的区域停住时开始计时，
+    /// 到点后若仍在该处才把落点高亮 / ghost 缩小到能放进该位置的尺寸。
+    pub shrink_since: Option<f64>,
+    /// 最近一次记录缩小计时的指针位置（用于判断是否仍在同一处停留）。
+    pub shrink_anchor: [f32; 2],
+    /// 当前停留目标能否通过缩小放置；已缩小时为 `Some((缩小后宽, 缩小后高, 落点槽位))`，
+    /// 尺寸与槽位存同一份，避免分开存导致不同步。
+    pub shrink_fit: Option<(u8, u8, GridSlot)>,
+    /// 缩小停留已到点：落点预览按缩小后的尺寸显示，松手按缩小后尺寸放下。
+    pub shrink_applied: bool,
+    /// 指针所在位置连该组件的最小尺寸都放不下（仅作提示，不改变落点行为）。
+    pub shrink_full: bool,
 }
 
 /// 从文件夹面板直接拖出 App 到桌面的拖拽状态。
@@ -716,6 +853,14 @@ pub enum PickerTab {
     Apps,
 }
 
+/// 统一「添加」面板的筛选类型：全部（软件 + 小组件）、只软件、只小组件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerFilter {
+    All,
+    Apps,
+    Widgets,
+}
+
 #[derive(Clone, Debug)]
 pub struct MusicTrack {
     pub path: String,
@@ -758,8 +903,8 @@ pub struct ConsoleState {
     pub folder_direct_icons: bool,
     pub next_item_id: u64,
     pub picker_open: bool,
-    pub picker_tab: PickerTab,
-    /// 统一「添加」面板「应用」页的搜索框（输入即过滤，不丢焦点）。
+    pub picker_filter: PickerFilter,
+    /// 统一「添加」面板的搜索框（同时过滤软件与小组件，输入即过滤，不丢焦点）。
     pub picker_search: TextEdit,
     pub page: usize,
     pub edit_mode: bool,
@@ -960,7 +1105,7 @@ impl ConsoleState {
             folder_direct_icons: true,
             next_item_id: 1,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
@@ -1818,29 +1963,51 @@ impl ConsoleState {
         self.slots.clear();
     }
 
-    /// 把桌面项放到指定整数网格槽位（越界自动夹回），返回槽位是否变化。
+    /// 把桌面项放到指定整数网格槽位（越界自动夹回），返回槽位或尺寸是否变化。
+    /// `size` 为 `Some((w, h))` 时同时应用缩小放置后的新尺寸（由调用方保证不小于最小尺寸）。
     pub fn place_item_at_slot(
         &mut self,
         layout: &DeskLayout,
         item_id: u64,
         slot: GridSlot,
     ) -> bool {
+        self.place_item_at_slot_with_size(layout, item_id, slot, None)
+    }
+
+    pub fn place_item_at_slot_with_size(
+        &mut self,
+        layout: &DeskLayout,
+        item_id: u64,
+        slot: GridSlot,
+        size: Option<(u8, u8)>,
+    ) -> bool {
         let Some(item) = self.item(item_id).cloned() else {
             return false;
         };
         let m = &layout.metrics;
-        let w = (item.w as usize).clamp(1, m.cols);
-        let h = (item.h as usize).clamp(1, m.rows);
+        let (w, h) = match size {
+            Some((w, h)) => (w as usize, h as usize),
+            None => (item.w as usize, item.h as usize),
+        };
+        let w = w.clamp(1, m.cols);
+        let h = h.clamp(1, m.rows);
         let normalized = GridSlot {
             page: slot.page.min(64),
             col: slot.col.min(m.cols.saturating_sub(w)),
             row: slot.row.min(m.rows.saturating_sub(h)),
         };
-        let changed = self.slots.get(&item_id).copied() != Some(normalized);
-        if changed {
+        let slot_changed = self.slots.get(&item_id).copied() != Some(normalized);
+        let size_changed = size.is_some_and(|(nw, nh)| nw != item.w || nh != item.h);
+        if slot_changed {
             self.slots.insert(item_id, normalized);
         }
-        changed
+        if size_changed
+            && let Some(item) = self.item_mut(item_id)
+        {
+            item.w = w as u8;
+            item.h = h as u8;
+        }
+        slot_changed || size_changed
     }
 
     /// 在指定页为给定尺寸找到离期望格最近的空闲整数槽位（不移动任何其他项）。
@@ -2748,7 +2915,7 @@ mod tests {
             folder_direct_icons: true,
             next_item_id: 9,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
@@ -2792,7 +2959,7 @@ mod tests {
             folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
@@ -2859,7 +3026,7 @@ mod tests {
             folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
@@ -2922,7 +3089,7 @@ mod tests {
             folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
@@ -3055,7 +3222,7 @@ mod tests {
             folder_direct_icons: true,
             next_item_id: 12,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,
@@ -3174,7 +3341,7 @@ mod plugin_size_tests {
             folder_direct_icons: true,
             next_item_id: 5,
             picker_open: false,
-            picker_tab: PickerTab::Widgets,
+            picker_filter: PickerFilter::All,
             picker_search: TextEdit::default(),
             page: 0,
             edit_mode: false,

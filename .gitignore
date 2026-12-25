@@ -1,4 +1,6 @@
 target/
+/preview/promo-tidy/**/real/env/
+/preview/promo-tidy/**/__pycache__/
 .idea/
 .vscode/
 *.log

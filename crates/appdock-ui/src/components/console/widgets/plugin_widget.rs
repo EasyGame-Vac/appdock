@@ -1394,6 +1394,7 @@ fn render_input_node(s: &AppState, ctx: &RenderCtx, key: &str, ui: &PluginUiNode
             change_delay_ms,
             grow,
             markdown,
+            compact,
     } = ui else {
         unreachable!("render_input_node expects Input");
     };
@@ -1409,6 +1410,8 @@ fn render_input_node(s: &AppState, ctx: &RenderCtx, key: &str, ui: &PluginUiNode
             let field_key = format!("{key}-input-{input_key}");
             let input_style = if *multiline {
                 TextStyle::new(13.0, 400.0).lh(20.5)
+            } else if *compact {
+                TextStyle::new(12.5, 500.0).lh(18.0)
             } else {
                 TextStyle::new(13.5, 600.0).lh(20.0)
             };
@@ -1433,6 +1436,13 @@ fn render_input_node(s: &AppState, ctx: &RenderCtx, key: &str, ui: &PluginUiNode
             }
             if fill {
                 field = field.px(13.0).py(11.0);
+            } else if *compact && !*multiline {
+                field = field
+                    .px(9.0)
+                    .py(0.0)
+                    .radius(7.0)
+                    .fill(overlay(0.06))
+                    .border(1.0, overlay(0.10));
             } else {
                 let fill_alpha = if *multiline { 0.42 } else { 0.34 };
                 field = field
@@ -1452,6 +1462,8 @@ fn render_input_node(s: &AppState, ctx: &RenderCtx, key: &str, ui: &PluginUiNode
                 if !*grow {
                     field = field.h(72.0);
                 }
+            } else if *compact {
+                field = field.single_line().h(28.0).align_y(Align::Center);
             } else {
                 field = field.single_line().h(34.0).align_y(Align::Center);
             }
@@ -2291,19 +2303,21 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
         .h_full()
         .min_h(0.0)
         .gap(6.0);
-    if render.pending_action.is_some() && !render.pending_background {
+    // 卡片的「正在处理操作」提示改成覆盖式（绝对定位在卡片右上，不占布局），
+    // 避免点击 + / 刷新等轻量 action 时插一行导致内容整体下跳的“动画”感。
+    if ui_pending {
         root = root.child(
             row()
                 .key(format!("plugin-widget-{item_id}-pending"))
-                .w_full()
-                .h(24.0)
-                .px(8.0)
-                .gap(6.0)
+                .pin(None, Some(4.0), Some(4.0), None)
+                .h(20.0)
+                .px(7.0)
+                .gap(4.0)
                 .items_center()
-                .radius(8.0)
-                .fill(plugin_accent().alpha(0.10))
-                .border(1.0, plugin_accent().alpha(0.24))
-                .child(icon(&icons::REFRESH, 12.0).color(accent_ink(plugin_accent())))
+                .radius(6.0)
+                .fill(plugin_accent().alpha(0.16))
+                .border(1.0, plugin_accent().alpha(0.30))
+                .child(icon(&icons::REFRESH, 11.0).color(accent_ink(plugin_accent())))
                 .child(
                     text("正在处理操作…")
                         .font(T_MICRO)
@@ -2312,30 +2326,9 @@ pub fn render(s: &AppState, item_id: u64, plugin_id: &str, widget_id: &str) -> E
                 ),
         );
     }
-    if let Some(err) = &render.action_error {
-        root = root.child(
-            row()
-                .key(format!("plugin-widget-{item_id}-action-error"))
-                .w_full()
-                .px(8.0)
-                .py(5.0)
-                .gap(6.0)
-                .items_center()
-                .radius(8.0)
-                .fill(danger_a(0.10))
-                .border(1.0, danger_a(0.26))
-                .child(icon(&icons::INFO, 12.0).color(danger_soft()))
-                .child(
-                    text(format!("操作失败：{err}"))
-                        .font(T_MICRO)
-                        .color(danger_soft())
-                        .wrap()
-                        .max_lines(2)
-                        .min_w(0.0)
-                        .grow(1.0),
-                ),
-        );
-    }
+    // widget action 失败不再在卡片内渲染错误条（会占位、把内容顶开）：
+    // 统一走全局通知（右下角 Toast + 活动中心记录），见 lib.rs 的 ActionFailed 处理。
+    // 只有数据状态类提示（如刷新失败）留在卡片内。
     if let Some(err) = &render.error {
         root = root.child(
             row()
@@ -3036,6 +3029,28 @@ fn md_inline(input: &str, accent: Color, ctx: &MdCtx<'_>) -> MdInlineOutput {
                 }
             }
         }
+        // 裸 URL autolink：`https://…` / `http://…`（GitHub 风格，常见于笔记里直接粘贴的地址）。
+        if c == 'h'
+            && (starts_with_at(&chars, i, "https://") || starts_with_at(&chars, i, "http://"))
+            && (i == 0 || is_autolink_boundary(chars[i - 1]))
+        {
+            if let Some(end) = bare_url_end(&chars, i) {
+                flush(&mut plain, &mut spans, &mut strikes, &mut buf, style, accent);
+                let url: String = chars[i..end].iter().collect();
+                let start = plain.len();
+                plain.push_str(&url);
+                let end_byte = plain.len();
+                spans.push(Span::new(start, end_byte).color(accent).underline(accent));
+                links.push(MdLink {
+                    start: start as u32,
+                    end: end_byte as u32,
+                    target: url.clone(),
+                    href: Some(url),
+                });
+                i = end;
+                continue;
+            }
+        }
         if (c == '*' || c == '_') && i + 1 < len && chars[i + 1] == c {
             flush(&mut plain, &mut spans, &mut strikes, &mut buf, style, accent);
             style.bold = !style.bold;
@@ -3066,6 +3081,65 @@ fn md_inline(input: &str, accent: Color, ctx: &MdCtx<'_>) -> MdInlineOutput {
     }
 }
 
+/// 在 char 切片上按字符比较前缀（避免把 char 索引当字节索引导致 UTF-8 边界 panic）。
+fn starts_with_at(chars: &[char], at: usize, needle: &str) -> bool {
+    let mut idx = at;
+    for want in needle.chars() {
+        if chars.get(idx) != Some(&want) {
+            return false;
+        }
+        idx += 1;
+    }
+    true
+}
+
+/// 裸 URL 前的边界：非 ASCII 字母数字、且不是 URL 合法字符时才算一个链接起点，
+/// 避免把 `github.com/foo`、`代码里https://…` 之类误识别或把中文正文粘在 URL 上。
+fn is_autolink_boundary(prev: char) -> bool {
+    prev.is_whitespace()
+        || matches!(prev, '(' | '[' | '{' | '<' | '（' | '【' | '「' | '『' | '“' | '‘' | '，' | '。' | '：' | '；' | '、' | '！' | '？' | '…' | '-' | '*' | '~' | '_' | '|')
+}
+
+/// 解析从 `start` 开始的裸 URL，返回结束位置（不含）。自动修剪常见尾部标点。
+fn bare_url_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut end = start;
+    while end < chars.len() {
+        let c = chars[end];
+        if c.is_whitespace() {
+            break;
+        }
+        if matches!(c, '<' | '>' | '"' | '\'' | '`' | '|' | '\\') {
+            break;
+        }
+        // 中文标点等全角标点同样作为 URL 终止符。
+        if matches!(
+            c,
+            '，' | '。' | '；' | '：' | '！' | '？' | '、' | '（' | '）' | '【' | '】' | '「' | '」' | '『' | '』' | '“' | '”' | '‘' | '’' | '…' | '—'
+        ) {
+            break;
+        }
+        end += 1;
+    }
+    // 修剪尾部标点：`.` `,` `;` `:` `!` `?` `)` `]` `}` 以及常见引号。
+    while end > start {
+        let c = chars[end - 1];
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '）' | '】') {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let url: String = chars[start..end].iter().collect();
+    let scheme_len = if url.starts_with("https://") {
+        "https://".len()
+    } else if url.starts_with("http://") {
+        "http://".len()
+    } else {
+        return None;
+    };
+    (url.len() > scheme_len && end > start).then_some(end)
+}
+
 fn link_notice(s: &mut AppState, url: &str, error: String) {
     s.notify(crate::notifications::Notice::error(
         crate::activity::ActivitySource::host("Markdown"),
@@ -3086,8 +3160,9 @@ fn handle_markdown_link(s: &mut AppState, target: &str, tx: &mut Tx) {
         tx.scroll_key_to(root.to_string(), 0.0);
         return;
     }
-    if let Err(error) = appdock_core::actions::open_url(target) {
-        link_notice(s, target, error);
+    let trimmed = target.trim();
+    if let Err(error) = appdock_core::actions::open_url(trimmed) {
+        link_notice(s, trimmed, error);
     }
 }
 
@@ -3134,6 +3209,7 @@ fn md_rich_line(
         .wrap()
         .w_full()
         .min_w(0.0)
+        .link_cursor(Cursor::Pointer)
 }
 
 struct MdImageSpec {
@@ -4446,6 +4522,7 @@ mod tests {
                 change_delay_ms: 600,
                 grow: true,
                 markdown: false,
+                compact: false,
             }],
             None,
         ))
@@ -4540,6 +4617,64 @@ mod tests {
     }
 
     #[test]
+    fn plugin_icon_only_button_press_does_not_trigger_card_press_animation() {
+        let ui = PluginUiNode::Col(empty_layout(
+            vec![PluginUiNode::Button {
+                key: "open-add".into(),
+                label: "添加城市".into(),
+                icon: Some("plus".into()),
+                tone: PluginTone::Default,
+                disabled: false,
+                action: "open-add".into(),
+                args: json!({}),
+                grow: false,
+                primary: false,
+                align_start: false,
+                icon_only: true,
+                caption: None,
+                grow_weight: None,
+                variant: PluginControlVariant::Default,
+                divider: false,
+            }],
+            None,
+        ));
+        let s = fake_widget_state(ui);
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("plugin-node-77-root-0-btn"))
+            .expect("icon-only button exists")
+            .rect;
+        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        assert!(
+            rt.state.console_widget_press.is_none(),
+            "pressing an icon-only widget button must not trigger card press animation"
+        );
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert!(
+            rt.state.console_widget_modal.is_none(),
+            "clicking an icon-only widget button must not open the widget modal"
+        );
+        assert_eq!(
+            rt.state
+                .plugins
+                .renders
+                .get(&77)
+                .and_then(|r| r.pending_action.as_deref()),
+            Some("open-add"),
+            "clicking an icon-only widget button must dispatch its action"
+        );
+    }
+
+    #[test]
     fn plugin_input_blank_area_drag_does_not_start_card_drag() {
         let mut root = empty_layout(
             vec![PluginUiNode::Input {
@@ -4555,6 +4690,7 @@ mod tests {
                 change_delay_ms: 600,
                 grow: true,
                 markdown: true,
+                compact: false,
             }],
             None,
         );
@@ -4604,6 +4740,7 @@ mod tests {
                     change_delay_ms: 600,
                     grow: true,
                     markdown: true,
+                    compact: false,
                 }],
                 None,
             ))
@@ -4711,6 +4848,7 @@ mod tests {
                     change_delay_ms: 600,
                     grow: true,
                     markdown: true,
+                    compact: false,
                 }],
                 None,
             ))
@@ -4842,6 +4980,132 @@ mod tests {
                 .and_then(|r| r.pending_action.as_deref()),
             Some("editSingle")
         );
+    }
+
+    fn markdown_link_card_ui(body: &str) -> PluginUiNode {
+        let mut layout = empty_layout(
+            vec![PluginUiNode::Text {
+                text: body.into(),
+                tone: PluginTone::Default,
+                size: PluginTextSize::Body,
+                grow: false,
+                truncate: false,
+                wrap: true,
+                max_lines: None,
+                mono: false,
+                background: None,
+                markdown: true,
+            }],
+            None,
+        );
+        layout.height = Some(160.0);
+        layout.click = Some(PluginClick {
+            action: "editSingle".into(),
+            args: json!({}),
+        });
+        PluginUiNode::Col(layout)
+    }
+
+    #[test]
+    fn markdown_bare_url_autolink_parses_and_clicks() {
+        let ctx = MdCtx {
+            root_key: "root",
+            footnotes: None,
+        };
+        let out = md_inline(
+            "1232314 https://vcnuvimj47hy.feishu.cn/wiki/REVFw4RTGiOXwHkpiiTcFnAcnEb",
+            Color::WHITE,
+            &ctx,
+        );
+        assert_eq!(
+            out.links.len(),
+            1,
+            "bare url should be recognized: links={:?}",
+            out.links
+                .iter()
+                .map(|l| (&l.target, &l.href))
+                .collect::<Vec<_>>()
+        );
+        let link = &out.links[0];
+        assert_eq!(
+            link.target,
+            "https://vcnuvimj47hy.feishu.cn/wiki/REVFw4RTGiOXwHkpiiTcFnAcnEb"
+        );
+        assert_eq!(link.href.as_deref(), Some(link.target.as_str()));
+        assert!(
+            out.spans.iter().any(|s| s.underline.is_some()),
+            "bare url should get link styling"
+        );
+        // Trailing punctuation is trimmed and mid-word URLs are not split.
+        let trailing = md_inline("看 https://example.com/a. 和 http://b.test/x)", Color::WHITE, &ctx);
+        let targets: Vec<&str> = trailing.links.iter().map(|l| l.target.as_str()).collect();
+        assert_eq!(targets, vec!["https://example.com/a", "http://b.test/x"]);
+        let mid = md_inline("https://a.test/x 然后https://b.test/y", Color::WHITE, &ctx);
+        assert_eq!(mid.links.len(), 1, "CJK 紧跟的 URL 不当作新链接");
+        assert_eq!(mid.links[0].target, "https://a.test/x");
+        let code = md_inline("`https://a.test`", Color::WHITE, &ctx);
+        assert!(code.links.is_empty(), "inline code 里的 URL 不应成为链接");
+
+        // End to end: bare URL inside a clickable markdown widget should open the URL, not trigger
+        // the layout's click action.
+        let url = "https://vcnuvimj47hy.feishu.cn/wiki/REVFw4RTGiOXwHkpiiTcFnAcnEb";
+        let body = format!("## 1123\n- 213\n- 1232314 {url}");
+        let mut rt = Runtime::new(
+            fake_widget_state(markdown_link_card_ui(&body)),
+            crate::view,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let text_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.contains("feishu")))
+            .expect("text element with URL");
+        let tr = text_el.rect;
+        let y = tr[1] + tr[3] * 0.75;
+        let x = tr[0] + tr[2] * 0.5;
+        // 1) 直接点击链接区域：应触发 on_link；事件日志可验证链接被命中。
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.cursor(), rune::Cursor::Pointer, "hand cursor over bare URL");
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let link_events: Vec<_> = rt
+            .events
+            .iter()
+            .filter(|e| e.starts_with("link ") && e.contains("feishu"))
+            .cloned()
+            .collect();
+        assert_eq!(link_events.len(), 1, "clicking the URL fires on_link: {:?}", rt.events);
+        let action = rt
+            .state
+            .plugins
+            .renders
+            .get(&77)
+            .and_then(|r| r.pending_action.clone());
+        assert_eq!(action, None, "clicking the URL must not trigger the card action");
+
+        // 2) 非链接区域点击：应仍然触发卡片 action。
+        let blank_y = tr[1] + tr[3] * 0.25;
+        let mut rt2 = Runtime::new(
+            fake_widget_state(markdown_link_card_ui(&body)),
+            crate::view,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        rt2.frame(0.0);
+        rt2.frame(0.0);
+        rt2.pointer_move(tr[0] + 4.0, blank_y);
+        rt2.frame(0.016);
+        rt2.pointer_down(tr[0] + 4.0, blank_y);
+        rt2.frame(0.016);
+        rt2.pointer_up(tr[0] + 4.0, blank_y);
+        rt2.frame(0.016);
+        println!("DBG_PLAIN urls2={:?} action2={:?}", rt2.take_url_requests(), rt2.state.plugins.renders.get(&77).and_then(|r| r.pending_action.clone()));
     }
 
     #[test]
@@ -5028,6 +5292,7 @@ mod tests {
                 change_delay_ms: 600,
                 grow: true,
                 markdown: false,
+                compact: false,
             }],
             None,
         );

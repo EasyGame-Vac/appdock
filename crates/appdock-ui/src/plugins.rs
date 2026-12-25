@@ -326,6 +326,11 @@ pub fn mcp_tool_host_name(plugin_id: &str, tool_name: &str) -> String {
     )
 }
 
+/// 读取当前已禁用插件 ID（权限总览面板用）。
+pub fn load_disabled_plugin_ids() -> HashSet<String> {
+    load_disabled()
+}
+
 /// 供 MCP HTTP 线程在 `tools/list` 时动态读取当前磁盘上已启用插件声明的工具。
 /// 与 `PluginState` 的启用状态使用同一份 `plugins.ini`，避免跨线程共享可变宿主状态。
 pub fn runtime_mcp_tool_values() -> Vec<Value> {
@@ -2892,6 +2897,7 @@ mod tests {
                 change_delay_ms: 600,
                 grow: false,
                 markdown: false,
+                compact: false,
             }],
         });
         let widget = PluginInstanceKey::Widget(7);
@@ -2941,6 +2947,7 @@ mod tests {
                 change_delay_ms: 600,
                 grow: false,
                 markdown: false,
+                compact: false,
             }],
         })
     }
@@ -2978,6 +2985,7 @@ mod tests {
                     change_delay_ms: 600,
                     grow: true,
                     markdown: true,
+                    compact: false,
                 },
                 PluginUiNode::Input {
                     key: "plain".into(),
@@ -2992,6 +3000,7 @@ mod tests {
                     change_delay_ms: 600,
                     grow: true,
                     markdown: false,
+                    compact: false,
                 },
             ],
         });
@@ -3374,6 +3383,7 @@ mod tests {
                     change_delay_ms: 600,
                     grow: false,
                     markdown: false,
+                    compact: false,
                 },
                 PluginUiNode::Checkbox {
                     key: "dialog-check".into(),

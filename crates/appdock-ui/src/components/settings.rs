@@ -1150,6 +1150,142 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         );
     }
 
+    // MCP 权限策略选择：询问（默认）/ 谨慎 / 全权负责。
+    let current_mode = crate::ai::McpPermissionMode::parse(Some(s.prefs.mcp_permission_mode.key()));
+    let mut mode_buttons = row().w_full().flex_wrap().gap(8.0);
+    for mode in [
+        crate::ai::McpPermissionMode::Ask,
+        crate::ai::McpPermissionMode::Cautious,
+        crate::ai::McpPermissionMode::Full,
+    ] {
+        let selected = mode == current_mode;
+        let label = mode.label().to_string();
+        mode_buttons = mode_buttons.child(
+            el().key(format!("settings-mcp-mode-{}", mode.key()))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(32.0)
+                .px(12.0)
+                .radius(8.0)
+                .fill(if selected { accent } else { overlay(0.05) })
+                .border(1.0, if selected { accent } else { overlay(0.10) })
+                .hover_brightness(1.06)
+                .press_scale(0.98)
+                .center()
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_mcp_permission_mode(mode))
+                .child(text(label).font(T_SMALL).color(if selected { Color::WHITE } else { foreground() })),
+        );
+    }
+    ai_section = ai_section.child(
+        col().w_full().gap(6.0).py(2.0)
+            .child(
+                text("MCP 权限策略")
+                    .font(T_SMALL)
+                    .color(text2()),
+            )
+            .child(mode_buttons)
+            .child(
+                text(current_mode.description())
+                    .font(T_MICRO)
+                    .color(muted())
+                    .wrap(),
+            ),
+    );
+
+    let overrides = &s.prefs.mcp_tool_overrides;
+    let mut ai_perm_table = col().w_full().gap(4.0);
+    for entry in crate::ai::tool_permission_overview(current_mode, overrides) {
+        let (tone, tone_soft) = match entry.effective {
+            crate::ai::EffectivePermission::Direct => (ok_soft(), overlay(0.05)),
+            crate::ai::EffectivePermission::Confirm => (warn_soft(), overlay(0.05)),
+        };
+        let name = entry.name.clone();
+        let is_readonly = entry.permission == crate::ai::ToolPermission::ReadOnly;
+        let default_text = if entry.permission == crate::ai::ToolPermission::ReadOnly {
+            "只读（始终直接执行）".to_string()
+        } else {
+            format!("默认：{}", entry.permission.label())
+        };
+        let effective_text = format!("当前： {}", entry.effective.label());
+        let override_label = if entry.overridden { "恢复默认" } else if entry.effective == crate::ai::EffectivePermission::Direct { "改为需确认" } else { "改为直接执行" };
+        let override_value = match entry.effective {
+            crate::ai::EffectivePermission::Direct => "confirm",
+            crate::ai::EffectivePermission::Confirm => "direct",
+        };
+        let mut row_controls = row().w_full().items_center().gap(6.0)
+            .child(
+                text(entry.title.clone())
+                    .font(T_SMALL)
+                    .color(foreground())
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(
+                text(effective_text)
+                    .font(T_MICRO)
+                    .color(tone),
+            );
+        if !is_readonly {
+            row_controls = row_controls.child(
+                el().key(format!("settings-mcp-override-{}", entry.name))
+                    .role("button")
+                    .label(format!("{override_label}：{}", entry.name))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .h(26.0)
+                    .px(8.0)
+                    .radius(7.0)
+                    .fill(overlay(0.05))
+                    .border(1.0, overlay(0.10))
+                    .hover_fill(overlay(0.10))
+                    .center()
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        if s.prefs.mcp_tool_overrides.contains_key(&name) {
+                            s.set_mcp_tool_override(&name, None);
+                        } else {
+                            s.set_mcp_tool_override(&name, Some(override_value));
+                        }
+                    })
+                    .child(text(override_label).font(T_MICRO).color(foreground())),
+            );
+        }
+        ai_perm_table = ai_perm_table.child(
+            col().w_full().gap(2.0).padding(8.0).radius(8.0).fill(tone_soft)
+                .child(row_controls)
+                .child(
+                    text(format!(
+                        "{} · {} · {}{}",
+                        entry.name,
+                        default_text,
+                        entry.detail,
+                        if entry.overridden { " · 已手动覆盖" } else { "" }
+                    ))
+                    .font(T_MICRO)
+                    .color(muted())
+                    .wrap(),
+                ),
+        );
+    }
+    ai_section = ai_section.child(
+        col().w_full().gap(6.0).py(2.0)
+            .child(
+                text("MCP 工具权限总览（只读 / 直接执行 / 需要确认，可逐项覆盖）")
+                    .font(T_SMALL)
+                    .color(text2()),
+            )
+            .child(
+                text("点击每行右侧按钮可把该工具单独改为「直接执行」或「需要确认」，再次点击恢复跟随全局策略。")
+                    .font(T_MICRO)
+                    .color(muted())
+                    .wrap(),
+            )
+            .child(ai_perm_table),
+    );
+
     /* ---------- AppDock 自身更新 ---------- */
     /* ---------- 插件 ---------- */
     let plugins = plugins_section(s, accent);

@@ -1043,7 +1043,7 @@ pub fn desktop_context_menu(s: &AppState) -> El {
         return el().size(0.0, 0.0);
     };
     let menu_w = 268.0f32;
-    let row_count = 4.0f32;
+    let row_count = 3.0f32;
     let menu_h = 20.0 + row_count * 54.0 + 6.0;
     let root_rect = s.console.root_rect;
     let win_l = root_rect[0];
@@ -1086,20 +1086,10 @@ pub fn desktop_context_menu(s: &AppState) -> El {
             },
         ))
         .child(function_menu_row(
-            "desktop-fn-add-apps",
+            "desktop-fn-add",
             &icons::PLUS,
             hex(0xfb7185),
-            "添加软件…",
-            |s, tx| {
-                s.console_close_desktop_menu();
-                s.console_open_picker_apps(tx);
-            },
-        ))
-        .child(function_menu_row(
-            "desktop-fn-add-widgets",
-            &icons::SPARKLE,
-            hex(0xf59e0b),
-            "添加小组件…",
+            "添加…",
             |s, _tx| {
                 s.console_close_desktop_menu();
                 s.console_open_picker();

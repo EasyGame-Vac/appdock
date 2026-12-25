@@ -36,7 +36,7 @@ use appdock_core::plugins::{PluginManifest, PluginThemeDef, PluginThemeRef};
 use appdock_core::{AppItem, Dock, ToastIcon, ToastKind, UninstallOutcome};
 use console::{
     AiLayoutPreview, AiWidgetTarget, AppMenuState, ConsoleState, ConsoleUndo, DeskDrag, DeskItem, DeskItemKind,
-    DeskLayout, DeskResize, GridSlot, PickerTab, WallpaperBrightness, WallpaperSource, WidgetKind,
+    DeskLayout, DeskResize, GridSlot, PickerFilter, WallpaperBrightness, WallpaperSource, WidgetKind,
 };
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
@@ -47,6 +47,23 @@ use rune::{Pixels, TextEdit, Tx, Waker};
 use serde_json::{Value, json};
 
 pub use components::view;
+
+/// 录制用 `console-tidy` 场景的延迟初始化标记（仅开发构建使用）：
+/// `--scene console-tidy` 的设置回调只负责置位，真正的桌面构建推迟到
+/// `console` 的 `on_layout` 回调里（此时真实窗口尺寸已写入 `root_rect`）。
+static CONSOLE_TIDY_SCENE_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 标记下一次 `console` 布局写入后初始化录制场景。
+pub fn queue_console_tidy_scene() {
+    CONSOLE_TIDY_SCENE_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 取走并清空录制场景标记（`on_layout` 每帧调用；未置位时只读一次原子量）。
+#[cfg(debug_assertions)]
+pub fn take_console_tidy_scene_pending() -> bool {
+    CONSOLE_TIDY_SCENE_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
 
 thread_local! {
     static BRAND_PIXELS: RefCell<Option<Pixels>> = const { RefCell::new(None) };
@@ -523,6 +540,10 @@ pub struct Preferences {
     pub layout_tidy_speed: f32,
     /// 窗口展示模式：普通窗口 / 隐藏任务栏 / 桌面底置。
     pub window_mode: WindowMode,
+    /// MCP 全局权限策略：询问（默认）/ 谨慎 / 全权负责。
+    pub mcp_permission_mode: ai::McpPermissionMode,
+    /// 按工具覆盖：工具名 -> "direct" | "confirm"；为空表示跟随全局策略。
+    pub mcp_tool_overrides: std::collections::HashMap<String, String>,
 }
 
 impl Default for Preferences {
@@ -542,6 +563,8 @@ impl Default for Preferences {
             layout_tidy_animation: true,
             layout_tidy_speed: 0.85,
             window_mode: WindowMode::Normal,
+            mcp_permission_mode: ai::McpPermissionMode::Ask,
+            mcp_tool_overrides: std::collections::HashMap::new(),
         }
     }
 }
@@ -589,8 +612,8 @@ impl Preferences {
     }
 
     fn serialize(&self) -> String {
-        format!(
-            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nwindow_mode={}\n",
+        let mut out = format!(
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nwindow_mode={}\nmcp_permission_mode={}\n",
             self.theme.key(),
             self.color_theme.key(),
             self.plugin_theme
@@ -608,7 +631,17 @@ impl Preferences {
             u8::from(self.layout_tidy_animation),
             self.layout_tidy_speed,
             self.window_mode.key(),
-        )
+            self.mcp_permission_mode.key(),
+        );
+        let mut names: Vec<&String> = self.mcp_tool_overrides.keys().collect();
+        names.sort();
+        for name in names {
+            let value = &self.mcp_tool_overrides[name];
+            if value == "direct" || value == "confirm" {
+                out.push_str(&format!("mcp_tool_override_{name}={value}\n"));
+            }
+        }
+        out
     }
 
     fn parse(text: &str) -> Self {
@@ -704,7 +737,17 @@ impl Preferences {
                         prefs.window_mode = mode;
                     }
                 }
-                _ => {}
+                "mcp_permission_mode" => {
+                    prefs.mcp_permission_mode = ai::McpPermissionMode::parse(Some(value));
+                }
+                other => {
+                    if let Some(name) = other.strip_prefix("mcp_tool_override_")
+                        && !name.is_empty()
+                        && (value == "direct" || value == "confirm")
+                    {
+                        prefs.mcp_tool_overrides.insert(name.to_string(), value.to_string());
+                    }
+                }
             }
         }
         prefs
@@ -1294,6 +1337,18 @@ impl AppState {
     /// Debug 面板「测试整理桌面动画」：反转当前桌面项顺序并立刻播放一次整理动画。
     /// 仅改内存状态、不写入 console.ini，并挂到撤销条方便恢复原布局。
     pub fn debug_test_layout_tidy(&mut self) {
+        self.debug_play_layout_tidy();
+        let snapshot_items = self.console.items.clone();
+        let snapshot_slots = self.console.slots.clone();
+        self.set_console_undo("调试：测试整理动画", snapshot_items, snapshot_slots);
+        if let Some(undo) = self.console.undo.as_mut() {
+            undo.expires_at = self.dock.clock + 20.0;
+        }
+    }
+
+    /// 录制用调试场景（`--scene console-tidy`）：按当前 `items` + `slots` 作为「整理前」
+    /// 布局，反转 `items` 并按布局重新落位，播放一次真实整理动画；不挂撤销条、不改偏好。
+    pub fn debug_play_layout_tidy(&mut self) {
         self.debug_open = false;
         self.debug_error = None;
         self.go_page(Page::Console);
@@ -1301,7 +1356,6 @@ impl AppState {
             return;
         }
         let snapshot_items = self.console.items.clone();
-        let snapshot_slots = self.console.slots.clone();
         let before = self.console.layout();
         let mut next_items = snapshot_items.clone();
         next_items.reverse();
@@ -1319,10 +1373,6 @@ impl AppState {
         self.start_layout_tidy_animation(&before, &after);
         self.prefs.layout_tidy_animation = was_on;
         self.prefs.motion = motion;
-        self.set_console_undo("调试：测试整理动画", snapshot_items, snapshot_slots);
-        if let Some(undo) = self.console.undo.as_mut() {
-            undo.expires_at = self.dock.clock + 20.0;
-        }
     }
 
     /* ---------------- 全屏模式（保留完整现有界面，仅隐藏窗口边框并整页缩放） ---------------- */
@@ -2985,9 +3035,10 @@ impl AppState {
 
     /* ---------------- 添加面板 / 背景面板 / 编辑态 ---------------- */
 
+    /// 打开统一「添加」面板：软件与小组件在同一个面板里，默认「全部」筛选，搜索框为空。
     pub fn console_open_picker(&mut self) {
         self.console.picker_open = true;
-        self.console.picker_tab = PickerTab::Widgets;
+        self.console.picker_filter = PickerFilter::All;
         self.console.picker_search.replace_text("");
         self.console.app_menu = None;
         self.console.desktop_menu = None;
@@ -2996,26 +3047,14 @@ impl AppState {
         self.console.rename_error = None;
     }
 
-    pub fn console_open_picker_apps(&mut self, tx: &mut Tx) {
-        self.console.picker_open = true;
-        self.console.picker_tab = PickerTab::Apps;
-        self.console.picker_search.replace_text("");
-        self.console.app_menu = None;
-        self.console.desktop_menu = None;
-        self.console.background_open = false;
-        tx.focus("picker-app-search", true);
+    /// 切换统一「添加」面板的筛选（全部 / 软件 / 小组件）；同一面板内只替换结果区。
+    pub fn console_set_picker_filter(&mut self, filter: PickerFilter, _tx: &mut Tx) {
+        self.console.picker_filter = filter;
     }
 
     pub fn console_close_picker(&mut self) {
         self.console.picker_open = false;
         self.console.picker_search.replace_text("");
-    }
-
-    pub fn console_set_picker_tab(&mut self, tab: PickerTab, tx: &mut Tx) {
-        self.console.picker_tab = tab;
-        if tab == PickerTab::Apps {
-            tx.focus("picker-app-search", true);
-        }
     }
 
     pub fn console_open_background(&mut self) {
@@ -3150,7 +3189,7 @@ impl AppState {
     }
 
     /// 右键桌面（空白处 / 任意项）：由控制台根视图统一命中判断。
-    /// 空白处打开桌面功能菜单（整理桌面 / 添加软件… / 添加小组件… / 更换背景…）；
+    /// 空白处打开桌面功能菜单（整理桌面 / 添加… / 更换背景…）；
     /// 命中 App / 文件夹 / 小组件打开对应操作菜单。
     pub fn console_desktop_secondary_press(&mut self, window_x: f32, window_y: f32, _tx: &mut Tx) {
         if self.console.edit_mode
@@ -3381,9 +3420,151 @@ impl AppState {
 
     /// 每帧推进拖拽贴边计时；即使指针不动，也能通过 `wake_after` 到点触发翻页。
     pub fn poll_console_drag_edge(&mut self, tx: &mut Tx) -> bool {
-        let changed = self.console_drag_step_edge_page(tx);
+        let mut changed = self.console_drag_step_edge_page(tx);
+        changed |= self.console_drag_step_shrink();
         self.console_drag_schedule_edge_wake(tx);
+        self.console_drag_schedule_shrink_wake(tx);
         changed
+    }
+
+    /// 拖拽项允许的最小网格尺寸（与原地缩放下限一致，供缩小放置判定使用）。
+    fn console_drag_min_size(&self, item: &DeskItem) -> (u8, u8) {
+        if let Some(kind) = item.kind.widget_plugin() {
+            return kind.min_size();
+        }
+        match &item.kind {
+            DeskItemKind::Plugin { .. } => {
+                let plugin_min = match &item.kind {
+                    DeskItemKind::Plugin {
+                        plugin_id,
+                        widget_id,
+                    } => self.widget_min_size(plugin_id, widget_id),
+                    _ => None,
+                };
+                plugin_min.unwrap_or(console::PLUGIN_MIN_SIZE)
+            }
+            DeskItemKind::System => console::SYSTEM_MIN_SIZE,
+            _ => (1, 1),
+        }
+    }
+
+    /// 计算拖拽落点槽位：停留到点缩小后直接用缩小候选的槽位（尺寸与槽位同源）；
+    /// 其余情况按原尺寸找最近空闲槽位（原有行为）。
+    fn console_drag_resolve_slot(
+        &self,
+        layout: &DeskLayout,
+        item: &DeskItem,
+        target_page: usize,
+        pointer: [f32; 2],
+        grab_offset: [f32; 2],
+        shrink_fit: Option<(u8, u8, console::GridSlot)>,
+    ) -> Option<console::GridSlot> {
+        if let Some((_, _, slot)) = shrink_fit {
+            return Some(slot);
+        }
+        let left = pointer[0] - grab_offset[0];
+        let top = pointer[1] - grab_offset[1];
+        let (desired_col, desired_row) = console::desired_slot_for(
+            &layout.metrics,
+            layout.grid_x,
+            layout.grid_y,
+            item.w,
+            item.h,
+            left,
+            top,
+        );
+        self.console.nearest_free_slot_for(
+            layout,
+            target_page,
+            item.w,
+            item.h,
+            desired_col,
+            desired_row,
+            Some(item.id),
+        )
+    }
+
+    /// 指针是否停在「原尺寸放不下、缩小后能放进该处」的区域。
+    /// 返回缩小放置的候选 `Some((w, h, slot))`：尺寸与落点槽位存同一份，
+    /// 调用方（预览 / 计时 / 松手）都从这里取，避免尺寸与槽位各存一份不同步。
+    /// 能放下、或在合并 / Dock 目标上时返回 `None`。
+    fn console_drag_shrink_candidate(
+        &self,
+        layout: &DeskLayout,
+        item: &DeskItem,
+        target_page: usize,
+        pointer: [f32; 2],
+        grab_offset: [f32; 2],
+        merge_target: Option<u64>,
+    ) -> Option<(u8, u8, console::GridSlot)> {
+        if merge_target.is_some() {
+            return None;
+        }
+        let left = pointer[0] - grab_offset[0];
+        let top = pointer[1] - grab_offset[1];
+        let (desired_col, desired_row) = console::desired_slot_for(
+            &layout.metrics,
+            layout.grid_x,
+            layout.grid_y,
+            item.w,
+            item.h,
+            left,
+            top,
+        );
+        let desired = console::GridSlot {
+            page: target_page,
+            col: desired_col,
+            row: desired_row,
+        };
+        if layout.slot_fits(desired, item.w as usize, item.h as usize, Some(item.id)) {
+            return None;
+        }
+        let (min_w, min_h) = self.console_drag_min_size(item);
+        layout.shrink_fit_slot(
+            target_page,
+            item.id,
+            item.w,
+            item.h,
+            min_w,
+            min_h,
+            desired_col,
+            desired_row,
+        )
+    }
+
+    /// 指针所在位置连该组件的最小尺寸都放不下（用于“此处放不下”的提示）。
+    fn console_drag_area_full(
+        &self,
+        layout: &DeskLayout,
+        item: &DeskItem,
+        target_page: usize,
+        pointer: [f32; 2],
+        grab_offset: [f32; 2],
+    ) -> bool {
+        let left = pointer[0] - grab_offset[0];
+        let top = pointer[1] - grab_offset[1];
+        let (desired_col, desired_row) = console::desired_slot_for(
+            &layout.metrics,
+            layout.grid_x,
+            layout.grid_y,
+            item.w,
+            item.h,
+            left,
+            top,
+        );
+        let (min_w, min_h) = self.console_drag_min_size(item);
+        layout
+            .shrink_fit_slot(
+                target_page,
+                item.id,
+                item.w,
+                item.h,
+                min_w,
+                min_h,
+                desired_col,
+                desired_row,
+            )
+            .is_none()
     }
 
     fn refresh_console_drag_preview(&mut self) {
@@ -3397,63 +3578,50 @@ impl AppState {
         let pointer = drag.pointer;
         let grab_offset = drag.grab_offset;
         let target_page = drag.target_page;
-        let from_page = drag.from_page;
+        let shrink_applied = drag.shrink_applied;
+        let shrink_fit = drag.shrink_fit;
         let Some(item) = self.console.item(item_id).cloned() else {
             return;
         };
         let layout = self.console.layout();
         let dock_target = matches!(item.kind, DeskItemKind::App { .. })
             && self.console_dock_drop_hit(pointer);
-        let mut merge_target: Option<u64> = None;
-        // 合并 / 移入文件夹只保留在起始页内，跨页只做槽位移动。
-        if !dock_target && target_page == from_page {
-            let target = layout
-                .hit_test(target_page, pointer[0], pointer[1], Some(item_id))
-                .cloned();
-            let target_kind = target.as_ref().and_then(|t| {
-                self.console
-                    .items
-                    .get(t.item_index)
-                    .map(|i| i.kind.clone())
-            });
-            if matches!(item.kind, DeskItemKind::App { .. })
-                && matches!(
-                    target_kind,
-                    Some(DeskItemKind::App { .. }) | Some(DeskItemKind::Folder { .. })
-                )
-                && let Some(target) = target
-            {
-                merge_target = Some(target.item_id);
+        // Dock 目标优先于缩小放置：命中 Dock 时清掉缩小停留状态。
+        if dock_target {
+            if let Some(drag) = self.console.drag.as_mut() {
+                drag.shrink_since = None;
+                drag.shrink_fit = None;
+                drag.shrink_applied = false;
             }
         }
+        let merge_target = self.console_drag_merge_target(pointer);
+        // 停留到点后且仍在可缩小区域内才缩小落点；其余情况按原尺寸找最近空闲槽位。
+        let active_fit = if shrink_applied && merge_target.is_none() {
+            shrink_fit
+        } else {
+            None
+        };
         let snap_slot = if dock_target || merge_target.is_some() {
             None
         } else {
-            let pitch = (layout.metrics.cell + layout.metrics.gap).max(1.0);
-            let left = pointer[0] - grab_offset[0];
-            let top = pointer[1] - grab_offset[1];
-            let max_col = layout.metrics.cols.saturating_sub(item.w as usize);
-            let max_row = layout.metrics.rows.saturating_sub(item.h as usize);
-            let desired_col = ((left - layout.grid_x) / pitch)
-                .round()
-                .clamp(0.0, max_col as f32) as usize;
-            let desired_row = ((top - layout.grid_y) / pitch)
-                .round()
-                .clamp(0.0, max_row as f32) as usize;
-            self.console.nearest_free_slot_for(
+            self.console_drag_resolve_slot(
                 &layout,
+                &item,
                 target_page,
-                item.w,
-                item.h,
-                desired_col,
-                desired_row,
-                Some(item_id),
+                pointer,
+                grab_offset,
+                active_fit,
             )
         };
+        let shrink_full = !dock_target
+            && merge_target.is_none()
+            && !shrink_applied
+            && self.console_drag_area_full(&layout, &item, target_page, pointer, grab_offset);
         if let Some(drag) = self.console.drag.as_mut() {
             drag.merge_target = merge_target;
             drag.snap_slot = snap_slot;
             drag.dock_target = dock_target;
+            drag.shrink_full = shrink_full;
         }
     }
 
@@ -3490,6 +3658,11 @@ impl AppState {
             edge_dir: 0,
             edge_since: None,
             dock_target: false,
+            shrink_since: None,
+            shrink_anchor: pointer,
+            shrink_fit: None,
+            shrink_applied: false,
+            shrink_full: false,
         });
     }
 
@@ -3540,9 +3713,153 @@ impl AppState {
                 drag.edge_since = None;
             }
         }
+        // 合并目标 / Dock 目标先算出来：它们优先于缩小放置（拖到 App 上是合并手势）。
+        let merge_target = self.console_drag_merge_target(pointer);
+        if let Some(drag) = self.console.drag.as_mut() {
+            drag.merge_target = merge_target;
+        }
+        self.console_drag_update_shrink_timer(pointer, dir, merge_target);
         self.console_drag_step_edge_page(tx);
+        self.console_drag_step_shrink();
         self.refresh_console_drag_preview();
         self.console_drag_schedule_edge_wake(tx);
+        self.console_drag_schedule_shrink_wake(tx);
+    }
+
+    /// 当前指针是否落在可合并 / 可移入文件夹的目标上（仅起始页内）。
+    fn console_drag_merge_target(&self, pointer: [f32; 2]) -> Option<u64> {
+        let drag = self.console.drag.as_ref()?;
+        if !drag.active {
+            return None;
+        }
+        let item = self.console.item(drag.item_id)?;
+        if !matches!(item.kind, DeskItemKind::App { .. }) {
+            return None;
+        }
+        if drag.target_page != drag.from_page {
+            return None;
+        }
+        if self.console_dock_drop_hit(pointer) {
+            return None;
+        }
+        let layout = self.console.layout();
+        let target = layout
+            .hit_test(drag.target_page, pointer[0], pointer[1], Some(drag.item_id))
+            .cloned()?;
+        let target_kind = self
+            .console
+            .items
+            .get(target.item_index)
+            .map(|i| i.kind.clone())?;
+        matches!(
+            target_kind,
+            DeskItemKind::App { .. } | DeskItemKind::Folder { .. }
+        )
+        .then_some(target.item_id)
+    }
+
+    /// 指针进入 / 停留 / 离开“原尺寸放不下、缩小后能放下”的区域时维护缩小停留计时。
+    /// 边缘翻页热区内不启动缩小计时（翻页优先）；指针移动超过容差即重置计时并取消已缩小的落点预览。
+    fn console_drag_update_shrink_timer(
+        &mut self,
+        pointer: [f32; 2],
+        edge_dir: i8,
+        merge_target: Option<u64>,
+    ) {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return;
+        };
+        if !drag.active {
+            return;
+        }
+        let item_id = drag.item_id;
+        let grab_offset = drag.grab_offset;
+        let target_page = drag.target_page;
+        let shrink_since = drag.shrink_since;
+        let shrink_anchor = drag.shrink_anchor;
+        let shrink_fit = drag.shrink_fit;
+        let shrink_applied = drag.shrink_applied;
+        let Some(item) = self.console.item(item_id).cloned() else {
+            return;
+        };
+        let layout = self.console.layout();
+        let now = self.dock.clock;
+        let candidate = if edge_dir != 0 {
+            None
+        } else {
+            self.console_drag_shrink_candidate(
+                &layout,
+                &item,
+                target_page,
+                pointer,
+                grab_offset,
+                merge_target,
+            )
+        };
+        let moved = (pointer[0] - shrink_anchor[0]).abs() > console::DRAG_SHRINK_SLOP
+            || (pointer[1] - shrink_anchor[1]).abs() > console::DRAG_SHRINK_SLOP;
+        let same_target = shrink_fit == candidate && candidate.is_some();
+        let (next_since, next_anchor, next_fit, next_applied) = match candidate {
+            Some(fit) => {
+                if shrink_applied && same_target {
+                    // 已缩小且仍在同一可缩小区域内：保持缩小状态。
+                    (shrink_since, shrink_anchor, Some(fit), true)
+                } else if shrink_since.is_some() && same_target && !moved {
+                    // 继续在同一处停留：保留计时。
+                    (shrink_since, shrink_anchor, Some(fit), false)
+                } else {
+                    // 刚进入可缩小区域，或目标尺寸变化 / 移动超过容差：重新计时。
+                    (Some(now), pointer, Some(fit), false)
+                }
+            }
+            None => (None, pointer, None, false),
+        };
+        if let Some(drag) = self.console.drag.as_mut() {
+            drag.shrink_since = next_since;
+            drag.shrink_anchor = next_anchor;
+            drag.shrink_fit = next_fit;
+            drag.shrink_applied = next_applied;
+        }
+    }
+
+    /// 缩小停留到点：仍在可缩小区域且已停够时间时，允许落点按缩小后尺寸显示。
+    fn console_drag_step_shrink(&mut self) -> bool {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return false;
+        };
+        if !drag.active || drag.shrink_applied {
+            return false;
+        }
+        let Some(since) = drag.shrink_since else {
+            return false;
+        };
+        if drag.shrink_fit.is_none() {
+            return false;
+        }
+        let diff = self.dock.clock - since;
+        if diff < console::DRAG_SHRINK_DWELL {
+            return false;
+        }
+
+        if let Some(drag) = self.console.drag.as_mut() {
+            drag.shrink_applied = true;
+        }
+        self.refresh_console_drag_preview();
+        true
+    }
+
+    fn console_drag_schedule_shrink_wake(&self, tx: &mut Tx) {
+        let Some(drag) = self.console.drag.as_ref() else {
+            return;
+        };
+        if !drag.active || drag.shrink_applied || drag.shrink_fit.is_none() {
+            return;
+        }
+        let Some(since) = drag.shrink_since else {
+            return;
+        };
+        let remaining = (since + console::DRAG_SHRINK_DWELL - self.dock.clock).max(0.016);
+        tx.wake_after(std::time::Duration::from_secs_f64(remaining.min(0.25)));
     }
 
     pub fn console_end_drag(&mut self, cancelled: bool, tx: &mut Tx) {
@@ -3614,8 +3931,16 @@ impl AppState {
             }
         } else if let Some(slot) = drag.snap_slot {
             // 只把被拖项吸附到目标网格槽位；其他项槽位在拖动开始时已固化，保持原位。
+            // 缩小停留到点后的落点按缩小后的尺寸放置（落点解析时已保证不小于最小尺寸且能放进该槽位）。
             let layout = self.console.layout();
-            changed = self.console.place_item_at_slot(&layout, drag.item_id, slot);
+            let shrink_size = if drag.shrink_applied {
+                drag.shrink_fit.map(|(w, h, _)| (w, h))
+            } else {
+                None
+            };
+            changed = self
+                .console
+                .place_item_at_slot_with_size(&layout, drag.item_id, slot, shrink_size);
             if changed {
                 landed_page = Some(slot.page);
             }
@@ -4618,11 +4943,10 @@ impl AppState {
                         Notice::error(
                             ActivitySource::plugin(&plugin_id, &plugin_name, false),
                             format!("插件操作失败：{plugin_name}"),
-                            "插件操作失败，详情见活动中心",
+                            format!("{plugin_name} 操作失败：{error}"),
                             format!("操作：{action}\n错误：{error}"),
                         )
-                        .key(format!("plugin-action-error-{plugin_id}-{action}"))
-                        .toast(false),
+                        .key(format!("plugin-action-error-{plugin_id}-{action}")),
                     );
                 }
                 PluginActivityEvent::PreinstallFinished {
@@ -5761,6 +6085,129 @@ impl AppState {
         });
     }
 
+    /// 当前生效的 MCP 全局权限策略（来自设置页）。
+    pub fn ai_permission_mode(&self) -> ai::McpPermissionMode {
+        self.prefs.mcp_permission_mode
+    }
+
+    /// 设置页：切换 MCP 全局权限策略并持久化。
+    pub fn set_mcp_permission_mode(&mut self, mode: ai::McpPermissionMode) {
+        self.prefs.mcp_permission_mode = mode;
+        self.save_prefs();
+    }
+
+    /// 设置页：设置/清除某个工具的覆盖（`Some("direct"|"confirm")` 或 `None` = 跟随全局）。
+    pub fn set_mcp_tool_override(&mut self, tool: &str, value: Option<&str>) {
+        let tool = tool.trim();
+        if tool.is_empty() {
+            return;
+        }
+        match value.map(str::trim) {
+            Some(v @ ("direct" | "confirm")) => {
+                self.prefs.mcp_tool_overrides.insert(tool.to_string(), v.to_string());
+            }
+            _ => {
+                self.prefs.mcp_tool_overrides.remove(tool);
+            }
+        }
+        self.save_prefs();
+    }
+
+    /// 某工具在当前策略与覆盖下的生效结果；`args` 用于处理按参数才需要确认的工具（如 apply_console_order 的 dry_run）。
+    pub fn ai_tool_effective_permission(&self, name: &str, args: &Value) -> ai::EffectivePermission {
+        let default_permission = if name == "apply_console_order" {
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(true);
+            if dry_run {
+                ai::ToolPermission::ReadOnly
+            } else {
+                ai::ToolPermission::DirectHigh
+            }
+        } else if let Some((plugin_id, tool_name)) = self.plugins.mcp_tool_target(name) {
+            let read_only = self.plugins.enabled_mcp_tools().iter().any(|(m, t)| {
+                m.id == plugin_id && t.name == tool_name && t.read_only
+            });
+            if read_only {
+                ai::ToolPermission::ReadOnly
+            } else {
+                ai::ToolPermission::DirectLow
+            }
+        } else {
+            ai::builtin_tool_permission(name)
+        };
+        let raw = self.prefs.mcp_tool_overrides.get(name).map(String::as_str);
+        ai::resolve_effective(name, default_permission, self.ai_permission_mode(), raw)
+    }
+
+    /// 是否无需确认直接执行（只读或生效权限为 Direct）。
+    pub fn ai_is_direct(&self, name: &str, args: &Value) -> bool {
+        self.ai_tool_effective_permission(name, args) == ai::EffectivePermission::Direct
+    }
+
+    /// 需要确认却直接调用了：返回给调用方的明确原因（应改用 plan_* + confirm_plan 或由用户在设置里放开）。
+    fn ai_confirm_required_reason(&self, name: &str, args: &Value) -> Option<String> {
+        match self.ai_tool_effective_permission(name, args) {
+            ai::EffectivePermission::Direct => None,
+            ai::EffectivePermission::Confirm => Some(format!(
+                "工具「{name}」当前需要用户确认（MCP 权限策略：{}）；请改用对应的 plan_* 工具生成计划，或在 AppDock 设置 → AI 接入 → MCP 工具权限总览中调整",
+                self.ai_permission_mode().label()
+            )),
+        }
+    }
+
+    /// 全权模式下对 plan_* / confirm_plan 直接执行而不弹确认。
+    fn ai_execute_full_mode(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "confirm_plan" => {
+                let plan_id = args
+                    .get("plan_id")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "缺少 plan_id".to_string())?;
+                let Some(plan) = self.ai_plans.iter().find(|p| p.id == plan_id).cloned() else {
+                    return Err("找不到该计划（可能已过期或已被使用）；请重新生成计划".into());
+                };
+                if plan.expires_at <= self.dock.clock {
+                    self.ai_plans.retain(|p| p.id != plan_id);
+                    return Err("该计划已过期，请重新生成计划".into());
+                }
+                if matches!(plan.kind, ai::AiPlanKind::Uninstall { .. }) && self.dock.modal_app.is_some() {
+                    return Err("AppDock 当前有未处理的卸载确认窗口，请先处理".into());
+                }
+                self.ai_plans.retain(|p| p.id != plan_id);
+                self.ai_layout_preview = None;
+                self.ai_execute_plan(&plan, true);
+                Ok(json!({
+                    "status": "executed",
+                    "plan_id": plan_id,
+                    "title": plan.title,
+                    "note": "全权负责模式：计划已自动执行（未弹确认），可在 AppDock 撤销并已记录活动。"
+                }))
+            }
+            other => {
+                let plan = self.ai_execute_tool(other, args)?;
+                // plan_* 返回的是 plan 对象：在全权模式下立即执行并返回 executed 结果
+                let plan_id = plan.get("plan_id").and_then(Value::as_str).unwrap_or("").to_string();
+                if plan_id.is_empty() {
+                    return Ok(plan);
+                }
+                let Some(p) = self.ai_plans.iter().find(|p| p.id == plan_id).cloned() else {
+                    return Ok(plan);
+                };
+                self.ai_plans.retain(|p| p.id != plan_id);
+                self.ai_layout_preview = None;
+                self.ai_execute_plan(&p, true);
+                Ok(json!({
+                    "status": "executed",
+                    "plan_id": plan_id,
+                    "title": p.title,
+                    "actions": p.lines,
+                    "note": "全权负责模式：计划已自动执行（未弹确认），可在 AppDock 撤销并已记录活动。"
+                }))
+            }
+        }
+    }
+
     /// 主线程轮询本地 MCP 请求并执行领域工具（由宿主 poll 调用）。
     pub fn poll_ai(&mut self) -> bool {
         let mut changed = false;
@@ -5788,7 +6235,16 @@ impl AppState {
         for req in requests {
             let before_items = self.console.items.clone();
             let before_slots = self.console.slots.clone();
-            let result = self.ai_execute_tool(&req.name, &req.arguments);
+            let mode = self.ai_permission_mode();
+            let confirm_required = self.ai_confirm_required_reason(&req.name, &req.arguments);
+            let result = if confirm_required.is_some() && mode == ai::McpPermissionMode::Full {
+                // 全权负责：需要确认的工具在策略里自动确认直接执行
+                self.ai_execute_full_mode(&req.name, &req.arguments)
+            } else if let Some(blocked) = confirm_required {
+                Err(blocked)
+            } else {
+                self.ai_execute_tool(&req.name, &req.arguments)
+            };
             // 同一轮 AI 提问内的多次桌面修改合并为一条撤销记录，一次撤回到该轮开始前。
             if let Some(undo) = &self.console.undo
                 && (undo.items != before_items || undo.slots != before_slots)
@@ -5833,6 +6289,18 @@ impl AppState {
             return;
         };
         self.ai_plans.retain(|p| p.id != id);
+        self.ai_execute_plan(&plan, false);
+    }
+
+    /// 执行一份已确认的计划；`auto` 为 true 表示在全权模式下未经用户确认自动执行。
+    fn ai_execute_plan(&mut self, plan: &ai::AiPlan, auto: bool) {
+        if auto {
+            self.ai_record_activity(
+                &format!("auto-plan-{}", plan.id),
+                "全权负责：自动执行 AI 计划",
+                format!("{}（未弹确认，可撤销）", plan.title),
+            );
+        }
         match &plan.kind {
             ai::AiPlanKind::Update { winget_ids } => {
                 let mut started = Vec::new();
@@ -7642,6 +8110,21 @@ impl AppState {
                 Ok(json!({"ok": true, "changed": true, "app_id": app_id, "pinned": pinned}))
             }
             "list_widgets" => Ok(json!({ "widgets": self.ai_widget_catalog() })),
+            "add_widget" => {
+                let Some(key) = str_arg("widget") else {
+                    return Err("缺少 widget 参数（来自 list_widgets 的 widget key）".into());
+                };
+                let target = self.ai_resolve_widget_target(&key)?;
+                let item_id = self.ai_apply_add_widget(&target)?;
+                Ok(json!({
+                    "ok": true,
+                    "changed": true,
+                    "item_id": item_id,
+                    "widget": key,
+                    "title": target.title(),
+                    "undoable": true,
+                }))
+            }
             "plan_add_widget" => {
                 let Some(key) = str_arg("widget") else {
                     return Err("缺少 widget 参数（来自 list_widgets 的 widget key）".into());
@@ -8799,6 +9282,40 @@ mod preference_tests {
     }
 
     #[test]
+    fn plugin_action_failed_goes_to_global_toast_and_activity_center() {
+        use crate::plugins::PluginActivityEvent;
+        let mut s = AppState::default();
+        s.activity.disable_persist();
+        s.activity.messages.clear();
+        s.dock.toasts.clear();
+        let events = vec![PluginActivityEvent::ActionFailed {
+            plugin_id: "weather.forecast".into(),
+            plugin_name: "天气".into(),
+            action: "add".into(),
+            error: "[invalid_city] 请输入城市名，例如 上海".into(),
+        }];
+        assert!(s.apply_plugin_activity_events(events));
+        // 全局 Toast：一条 warn 提示，带原因摘要
+        assert!(
+            s.dock
+                .toasts
+                .iter()
+                .any(|t| t.kind == ToastKind::Warn
+                    && t.text.contains("天气")
+                    && t.text.contains("请输入城市名")),
+            "action failure must push a global toast, got {:?}",
+            s.dock.toasts
+        );
+        // 活动中心记录仍保留
+        assert!(s
+            .activity
+            .messages
+            .iter()
+            .any(|m| m.key.as_deref() == Some("plugin-action-error-weather.forecast-add")
+                && m.level == ActivityLevel::Error));
+    }
+
+    #[test]
     fn uninstall_flow_syncs_task_and_messages_to_activity_center() {
         let mut s = AppState::default();
         s.activity.disable_persist();
@@ -8937,6 +9454,11 @@ mod preference_tests {
             layout_tidy_animation: true,
             layout_tidy_speed: 0.7,
             window_mode: WindowMode::DesktopBottom,
+            mcp_permission_mode: ai::McpPermissionMode::Full,
+            mcp_tool_overrides: std::collections::HashMap::from([
+                ("plan_updates".to_string(), "direct".to_string()),
+                ("add_widget".to_string(), "confirm".to_string()),
+            ]),
         };
         let text = p.serialize();
         assert_eq!(Preferences::parse(&text), p);
@@ -9141,6 +9663,292 @@ mod preference_tests {
         s.console_end_drag(true, &mut tx);
         assert!(s.console.drag.is_none());
         assert!(!s.console.edit_mode);
+    }
+
+    /// 缩小放置测试环境：大档网格 10 列（宽度由调用方 root_rect 决定），行数按窗口高度推导。
+    fn shrink_place_state() -> (AppState, rune::Tx, (), console::DeskLayout) {
+        crate::theme::set_view_zoom(1.0);
+        let mut s = AppState::default();
+        s.console.root_rect = [0.0, 66.0, 2300.0, 1600.0];
+        s.console.pinned_apps.clear();
+        s.console.edit_mode = false;
+        s.console.slots.clear();
+        s.console.grid_size = console::GridSize::Large;
+        s.console.page = 0;
+        s.console.items = vec![
+            console::DeskItem {
+                id: 99,
+                kind: console::WidgetKind::Music.item_kind(),
+                w: 4,
+                h: 3,
+            },
+            console::DeskItem {
+                id: 100,
+                kind: console::DeskItemKind::Folder {
+                    name: "右侧".into(),
+                    apps: vec!["a".into(), "b".into()],
+                },
+                w: 4,
+                h: 2,
+            },
+        ];
+        s.console.freeze_slots();
+        let layout = s.console.layout();
+        (s, rune::Tx::default(), (), layout)
+    }
+
+    #[test]
+    fn shrink_place_requires_dwell_in_blocked_area_then_applies_smaller_size() {
+        // 测试网格列数不低（≥4）：由窗口宽度推导。用大窗口确保能放下 4×3 的测试项。
+        // 99 = 4x3 组件（最小 3x2）；100 = 4x3 文件夹固定在 (6,0)。
+        // 期望落点 (2,0)：4x3 占 (2..6, 0..3) 压到 100 的 col 6（0..3 行），放不下；
+        // 逐级缩小后的 3x2 占 (2..5, 0..2) 不压 → 可缩为 3x2。
+        let (mut s, mut tx, _, _) = shrink_place_state();
+        s.console.items[0].w = 4;
+        s.console.items[0].h = 3;
+        s.console.items[1].w = 4;
+        s.console.items[1].h = 3;
+        s.console.items[1].kind = console::DeskItemKind::Folder {
+            name: "占位".into(),
+            apps: vec!["a".into(), "b".into()],
+        };
+        let m = s.console.layout().metrics;
+        assert!(m.cols >= 10 && m.rows >= 6, "实际 {}×{}", m.cols, m.rows);
+        s.console.slots.clear();
+        s.console.slots.insert(99, console::GridSlot { page: 0, col: 0, row: 0 });
+        s.console.slots.insert(100, console::GridSlot { page: 0, col: 6, row: 0 });
+        let layout = s.console.layout();
+        let placed100 = layout.placed(100).expect("100 已落位").clone();
+        assert_eq!((placed100.x, placed100.y, placed100.w, placed100.h), (6, 0, 4, 3));
+        assert!(layout.placed(99).is_some());
+        let pitch = layout.metrics.cell + layout.metrics.gap;
+        // 期望格取第 4 列：4×3 占 (4..8) 压到 (6,0) 的 100 放不下；逐级缩到 3×2 占 (4..7)… 仍压到，
+        // 所以取第 2 列：4×3 占 (2..6) 不压 100（6 起），原尺寸能放 → 不能触发缩小。
+        // 正确选点：期望格 (3,0) 时 4×3 占 (3..7) 压到 100；3×3 占 (3..6) 不压 → 缩为 3×3。
+        let pointer = [
+            layout.grid_x + 3.0 * pitch + 12.0,
+            layout.grid_y + 12.0,
+        ];
+        let start = [layout.grid_x + 12.0, layout.grid_y + 12.0];
+        s.dock.clock = 10.0;
+        s.console_begin_drag(99, start, true);
+        s.console_update_drag(pointer, &mut tx);
+        let drag = s.console.drag.as_ref().unwrap();
+        // 期望格 (3,0)：4×3 占 (3..7) 压到 (6,0) 的 100，放不下；逐级缩一档 3×2 占 (3..6) 不压 → 3×2。
+        let f = drag.shrink_fit.expect("期望格 (3,0) 处 4×3 放不下、3×2 可放");
+        assert_eq!((f.0, f.1), (3, 2));
+        assert_eq!((f.2.col, f.2.row), (3, 0));
+        s.console_end_drag(true, &mut tx);
+
+        // 期望格 (6,0)：落在 (6..10) 的 100 上，4×3、3×3、3×2 都会压到，
+        // 连最小尺寸 3×2 都放不下 → shrink_fit = None、shrink_full。
+        let (mut s, mut tx, _, _) = shrink_place_state();
+        s.console.items[0].w = 4;
+        s.console.items[0].h = 3;
+        s.console.items[1].w = 4;
+        s.console.items[1].h = 3;
+        s.console.items[1].kind = console::DeskItemKind::Folder {
+            name: "占位".into(),
+            apps: vec!["a".into(), "b".into()],
+        };
+        s.console.slots.clear();
+        s.console.slots.insert(99, console::GridSlot { page: 0, col: 0, row: 0 });
+        s.console.slots.insert(100, console::GridSlot { page: 0, col: 6, row: 0 });
+        let layout = s.console.layout();
+        let pitch = layout.metrics.cell + layout.metrics.gap;
+        // 期望格 (6,0)：取 12px 抓取偏移，保证换算稳定落在第 6 列（100 的正上方）。
+        let pointer = [
+            layout.grid_x + 6.0 * pitch + 12.0,
+            layout.grid_y + 12.0,
+        ];
+        let start = [layout.grid_x + 12.0, layout.grid_y + 12.0];
+        s.dock.clock = 10.0;
+        s.console_begin_drag(99, start, true);
+        s.console_update_drag(pointer, &mut tx);
+        let drag = s.console.drag.as_ref().unwrap();
+        assert!(
+            drag.shrink_fit.is_none(),
+            "期望格 (6,0) 连最小尺寸 3×2 都放不下，不应识别为可缩小，实际 {:?}",
+            drag.shrink_fit
+        );
+        assert!(drag.shrink_full, "连最小尺寸也放不下应给出提示");
+        s.console_end_drag(true, &mut tx);
+
+        // 再验证可缩小的情形：期望格 (2,0)，4×3 放不下但 3×2 可放。
+        let (mut s, mut tx, _, _) = shrink_place_state();
+        s.console.items[0].w = 4;
+        s.console.items[0].h = 3;
+        s.console.items[1].w = 4;
+        s.console.items[1].h = 3;
+        s.console.items[1].kind = console::DeskItemKind::Folder {
+            name: "占位".into(),
+            apps: vec!["a".into(), "b".into()],
+        };
+        s.console.slots.clear();
+        s.console.slots.insert(99, console::GridSlot { page: 0, col: 0, row: 0 });
+        s.console.slots.insert(100, console::GridSlot { page: 0, col: 6, row: 0 });
+        let layout = s.console.layout();
+        let pitch = layout.metrics.cell + layout.metrics.gap;
+        // 期望格 (3,0)：4×3 占 (3..7) 压到 100 的 col6，放不下；缩一档 3×2 占 (3..6) 不压。
+        let pointer = [
+            layout.grid_x + 3.0 * pitch + 12.0,
+            layout.grid_y + 12.0,
+        ];
+        let start = [layout.grid_x + 12.0, layout.grid_y + 12.0];
+        s.dock.clock = 10.0;
+        s.console_begin_drag(99, start, true);
+        s.console_update_drag(pointer, &mut tx);
+        let drag = s.console.drag.as_ref().unwrap();
+        let fit = drag.shrink_fit.unwrap_or_else(|| {
+            panic!(
+                "应识别为可缩小放置（期望格约 ({},{})，100 在 ({},{},{},{})）",
+                (((pointer[0] - drag.grab_offset[0]) - layout.grid_x) / pitch).round(),
+                (((pointer[1] - drag.grab_offset[1]) - layout.grid_y) / pitch).round(),
+                layout.placed(100).unwrap().x,
+                layout.placed(100).unwrap().y,
+                layout.placed(100).unwrap().w,
+                layout.placed(100).unwrap().h,
+            )
+        });
+        assert_eq!((fit.0, fit.1), (3, 2), "期望格 (3,0) 处 4×3 放不下，3×2 可放");
+        assert!(!drag.shrink_applied, "缩小放置必须等停留计时到点");
+
+        // 未到停留时间：仍按原尺寸就近找空位，且不缩小。
+        s.dock.clock = 10.0 + console::DRAG_SHRINK_DWELL * 0.5;
+        assert!(!s.poll_console_drag_edge(&mut tx));
+        let drag = s.console.drag.as_ref().unwrap();
+        assert!(!drag.shrink_applied);
+        let unsnapped = drag.snap_slot.expect("原尺寸就近空位");
+        assert_ne!((unsnapped.col, unsnapped.row), (3, 0));
+
+        // 停够时间：按缩小后的尺寸落在期望格 (3,0)。
+        s.dock.clock = 10.0 + console::DRAG_SHRINK_DWELL + 0.01;
+        assert!(s.poll_console_drag_edge(&mut tx));
+        let drag = s.console.drag.as_ref().unwrap();
+        assert!(drag.shrink_applied);
+        let fit = drag.shrink_fit.unwrap();
+        let slot = drag.snap_slot.expect("缩小落点预览");
+        assert_eq!((slot.col, slot.row), (3, 0));
+        assert!(
+            layout.slot_fits(slot, fit.0 as usize, fit.1 as usize, Some(99)),
+            "缩小落点必须放得下且不压到其他项"
+        );
+
+        // 松手后按缩小尺寸放置并持久化为 fit，其余项位置不变。
+        let other_before = layout.placed(100).unwrap().clone();
+        s.console_end_drag_inner(false, false, &mut tx);
+        let item = s.console.item(99).unwrap();
+        assert_eq!((item.w, item.h), (fit.0, fit.1));
+        let after = s.console.layout();
+        let landed = after.placed(99).unwrap().clone();
+        assert_eq!(
+            (landed.x, landed.y, landed.w, landed.h),
+            (slot.col, slot.row, fit.0 as usize, fit.1 as usize)
+        );
+        let other_after = after.placed(100).unwrap();
+        assert_eq!(
+            (other_after.x, other_after.y, other_after.w, other_after.h),
+            (other_before.x, other_before.y, other_before.w, other_before.h),
+            "缩略放置不得移动其他项"
+        );
+    }
+
+    #[test]
+                fn shrink_place_moves_and_resets_timer() {
+        // 10×7 网格：99 是音乐组件 3×3（最小 3×2），在 (0,0)；100 是 3×2 文件夹固定在第 4 列第 2 行起（占 4..6 列、2..3 行）。
+        // 期望落点 (4,0)：3×3 占 (4..6, 0..2) 压到 100 的 (4..6, 2)，放不下；
+        // 逐级压高成 3×2 占 (4..6, 0..1) 不压 100 → 可缩为 3×2。
+        let (mut s, mut tx, _, _) = shrink_place_state();
+        s.console.items[0].w = 3;
+        s.console.items[0].h = 3;
+        s.console.items[1].w = 3;
+        s.console.items[1].h = 2;
+        s.console.items[1].kind = console::DeskItemKind::Folder {
+            name: "下侧".into(),
+            apps: vec!["a".into(), "b".into()],
+        };
+        s.console.slots.clear();
+        s.console.slots.insert(99, console::GridSlot { page: 0, col: 0, row: 0 });
+        s.console.slots.insert(100, console::GridSlot { page: 0, col: 4, row: 2 });
+        let layout = s.console.layout();
+        let placed100 = layout.placed(100).expect("100 已落位").clone();
+        assert_eq!((placed100.x, placed100.y, placed100.w, placed100.h), (4, 2, 3, 2));
+        assert!(layout.placed(99).is_some());
+        let m = layout.metrics;
+        let pitch = m.cell + m.gap;
+        let start = [layout.grid_x + 12.0, layout.grid_y + 12.0];
+        let pointer = [layout.grid_x + 4.0 * pitch + 12.0, layout.grid_y + 12.0];
+        s.dock.clock = 5.0;
+        s.console_begin_drag(99, start, true);
+        s.console_update_drag(pointer, &mut tx);
+        let drag = s.console.drag.as_ref().unwrap();
+        let fit = drag
+            .shrink_fit
+            .expect("期望格 (4,0) 处 3×3 放不下、3×2 可放");
+        assert_eq!((fit.0, fit.1), (3, 2));
+        assert_eq!((fit.2.col, fit.2.row), (4, 0));
+        // 未到停留时间：仍按原尺寸就近找空位，不缩小。
+        s.dock.clock = 5.0 + console::DRAG_SHRINK_DWELL * 0.5;
+        assert!(!s.poll_console_drag_edge(&mut tx));
+        assert!(!s.console.drag.as_ref().unwrap().shrink_applied);
+        // 移动超过容差：缩小计时重置为移动时刻。
+        s.console_update_drag([pointer[0] + 8.0, pointer[1]], &mut tx);
+        let drag = s.console.drag.as_ref().unwrap();
+        assert!(!drag.shrink_applied);
+        // 移回原期望格（grab 已经过容差判断）：此时重新计时到 5.16。
+        s.console_update_drag(pointer, &mut tx);
+        s.dock.clock = 5.16 + console::DRAG_SHRINK_DWELL + 0.01;
+        let ok = s.poll_console_drag_edge(&mut tx);
+        assert!(ok, "final poll failed: since={:?} clock={} fit={:?}", s.console.drag.as_ref().unwrap().shrink_since, s.dock.clock, s.console.drag.as_ref().unwrap().shrink_fit);
+        let drag = s.console.drag.as_ref().unwrap();
+        assert!(drag.shrink_applied);
+        let fit = drag.shrink_fit.unwrap();
+        assert_eq!((fit.0, fit.1), (3, 2), "不低于音乐组件最小尺寸 3×2");
+        let slot = drag.snap_slot.expect("缩小落点预览");
+        assert_eq!((slot.col, slot.row), (4, 0));
+        assert!(s.console.layout().slot_fits(slot, 3, 2, Some(99)));
+        s.console_end_drag(true, &mut tx);
+    }
+
+    #[test]
+    fn shrink_place_marks_area_full_when_min_cannot_fit() {
+        // 10×7 网格：1（音乐 3×2，最小 3×2）在 (0,0)；右侧从 (2,0) 起每 3 列放一个 3×2 占位，
+        // 一直铺到列 8；指针落在第 5 列，期望格 (5,0) 连最小尺寸 3×2 都压到占位 → shrink_full。
+        let (mut s, mut tx, _, _) = shrink_place_state();
+        s.console.items = vec![console::DeskItem {
+            id: 1,
+            kind: console::WidgetKind::Music.item_kind(),
+            w: 3,
+            h: 2,
+        }];
+        s.console.slots.insert(1, console::GridSlot { page: 0, col: 0, row: 0 });
+        let mut next_id = 10;
+        for col in (2..=8).step_by(3) {
+            s.console.items.push(console::DeskItem {
+                id: next_id,
+                kind: console::DeskItemKind::Folder {
+                    name: format!("f{next_id}"),
+                    apps: vec!["a".into(), "b".into()],
+                },
+                w: 3,
+                h: 2,
+            });
+            s.console.slots.insert(next_id, console::GridSlot { page: 0, col, row: 0 });
+            next_id += 1;
+        }
+        let l2 = s.console.layout();
+        let pitch = l2.metrics.cell + l2.metrics.gap;
+        let pointer = [l2.grid_x + 5.0 * pitch + 8.0, l2.grid_y + 8.0];
+        s.dock.clock = 1.0;
+        s.console_begin_drag(1, [l2.grid_x + 8.0, l2.grid_y + 8.0], true);
+        s.console_update_drag(pointer, &mut tx);
+        s.dock.clock = 1.0 + console::DRAG_SHRINK_DWELL + 0.01;
+        s.poll_console_drag_edge(&mut tx);
+        let drag2 = s.console.drag.as_ref().unwrap();
+        assert!(drag2.shrink_fit.is_none(), "最小尺寸也放不下时不能缩小");
+        assert!(!drag2.shrink_applied);
+        assert!(drag2.shrink_full, "连最小尺寸都放不下应提示");
+        s.console_end_drag(true, &mut tx);
     }
 
     #[test]

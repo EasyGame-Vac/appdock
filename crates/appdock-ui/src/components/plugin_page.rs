@@ -422,32 +422,9 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
         .transition(rune::Transition::none())
         .gap(6.0);
     let mut has_notice = false;
-    if let Some(err) = &render.action_error {
-        has_notice = true;
-        notices = notices.child(
-            row()
-                .key(format!("{prefix}-action-error"))
-                .w_full()
-                .px(10.0)
-                .py(6.0)
-                .gap(6.0)
-                .items_center()
-                .radius(9.0)
-                .backdrop_blur(8.0).fill(floating_bg())
-                .border(1.0, danger_a(0.32))
-                .shadow(6.0, 16.0, crate::theme::overlay(0.35))
-                .child(icon(&icons::INFO, 12.0).color(danger_soft()))
-                .child(
-                    text(format!("操作失败：{err}"))
-                        .font(T_MICRO)
-                        .color(danger_soft())
-                        .wrap()
-                        .max_lines(3)
-                        .min_w(0.0)
-                        .grow(1.0),
-                ),
-        );
-    }
+    // 插件页面的 action 失败不再在页面内渲染操作失败浮层：
+    // 统一走全局通知（右下角 Toast + 活动中心记录，见 lib.rs 的 ActionFailed 处理）。
+    // 页面内只保留数据状态类提示（刷新失败）。
     if let Some(err) = &render.error
         && !pending_visible
     {
@@ -513,6 +490,7 @@ mod tests {
                 change_delay_ms: 600,
                 grow: false,
                 markdown: false,
+                compact: false,
             }],
         };
         let page = PluginUiNode::Col(PluginLayout {

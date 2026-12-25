@@ -100,6 +100,7 @@ my-plugin/
   - `retryable`：可选布尔值，表示是否适合重试；
   - `details`：可选任意 JSON 细节；
   - 宿主展示错误时，有 `code` 会显示为 `[code] error`；非法 `code` / `retryable` 类型会作为协议错误暴露。
+  - action 失败由宿主统一以全局通知呈现（右下角 Toast + 活动中心记录，见「插件生命周期与刷新」），不在组件/页面内渲染。
 - 非零退出码 / stderr / 超时 / 非法 JSON 同样在界面中展示明确错误，不会静默跳过。
 
 ### 输入框状态
@@ -180,14 +181,14 @@ my-plugin/
 - `spacer`：占位。
 - `divider`：横向分隔线；`vdivider`：纵向分隔线。
 - `split`：可拖拽分隔条，字段 `key`、`orientation`（`vertical` / `horizontal`）、`value`、`min`、`max`、`action?`、`args?`、`children`（必须恰好 2 个子节点）。`vertical` 调整第一个子节点宽度，`horizontal` 调整第二个子节点高度；拖拽结束携带 `value` 派发 `action` 持久化。
-- `text`：`text`、`tone`、`size`（`body` / `small` / `micro` / `title`）、`grow`、`truncate`、`wrap`、`maxLines`、`mono`、`background`、`markdown`（`true` 时按轻量 Markdown 渲染：标题、列表、任务项、引用、表格、分隔线、删除线、行内代码；`[标签](url)` / `<https://…>` 链接可点击打开；代码围栏按声明语言做语法高亮；支持独立图片 `![alt](src)` / `<img>`，来源支持 http/https 异步加载、data URI、`file://` / 本地路径以及相对插件数据目录的路径；支持脚注 `[^id]` 与 `[^id]: 说明`，引用可点击跳转、脚注可点击返回；支持安全的内联 HTML 子集与常见块级标签 `p` / `div` / `h1`–`h6` / `hr` / `blockquote` / `ul` / `ol` / `li`，`script` / `style` / 注释会被忽略）。
+- `text`：`text`、`tone`、`size`（`body` / `small` / `micro` / `title`）、`grow`、`truncate`、`wrap`、`maxLines`、`mono`、`background`、`markdown`（`true` 时按轻量 Markdown 渲染：标题、列表、任务项、引用、表格、分隔线、删除线、行内代码；`[标签](url)` / `<https://…>` / 裸 `https://…`（GitHub 风格 autolink）链接可点击打开；代码围栏按声明语言做语法高亮；支持独立图片 `![alt](src)` / `<img>`，来源支持 http/https 异步加载、data URI、`file://` / 本地路径以及相对插件数据目录的路径；支持脚注 `[^id]` 与 `[^id]: 说明`，引用可点击跳转、脚注可点击返回；支持安全的内联 HTML 子集与常见块级标签 `p` / `div` / `h1`–`h6` / `hr` / `blockquote` / `ul` / `ol` / `li`，`script` / `style` / 注释会被忽略）。
 - `badge`：`text`、`tone`、`dot`。
 - `icon`：`name`、`size`、`tone`（名称必须在图标白名单内）。
 - `progress`：`value`（0..1）、`tone`。
 
 ### 交互节点
 
-- `input`：`key`、`value`、`placeholder`、`label`、`multiline`、`submitAction`、`submitArgs`、`changeAction`、`changeArgs`、`changeDelayMs`、`grow`、`markdown`
+- `input`：`key`、`value`、`placeholder`、`label`、`multiline`、`submitAction`、`submitArgs`、`changeAction`、`changeArgs`、`changeDelayMs`、`grow`、`markdown`、`compact`（单行紧凑轻量样式，更矮/无重边框）
   - 多行且 `grow: true` 时铺满剩余高度（适合笔记类组件）
   - 多行且 `markdown: true` 时启用编辑态 Markdown 实时排版：标题、列表、引用按行 blocks 渲染（`## 标题` 显示为较大加粗的标题、`- 项` 显示为圆点列表项、`1. 项` 显示为编号列表项、`> 引用` 显示左侧竖线），粗体 / 斜体 / 删除线 / 行内代码 / 链接等行内 marks 直接生效；对应原始 Markdown 分隔符在显示时隐藏，代码围栏与分隔线保留原文并使用弱化色，任务列表渲染为复选框（`- [ ]` / `- [x]`，兼容 `- []`），已完成项正文弱化并加删除线，点击复选框可切换原文状态，文本内容本身始终不变。列表 / 引用 / 任务项内按回车会沿用当前格式继续（任务项续写为未完成 `- [ ] `），空列表项回车退出列表；行首退格会退出标题 / 引用 / 列表 / 任务或减少嵌套列表层级
   - `changeDelayMs` 范围 100–10000，默认 600
@@ -221,9 +222,10 @@ my-plugin/
 - 宿主发现插件目录后校验清单；无有效清单的目录保留错误条目，便于界面展示。
 - 组件按 `refreshSecs` 自动重新 `render`；`0` 表示不自动刷新（手动/动作触发）。
 - 页面/组件每次 `action` 成功返回 `ui` 时直接替换渲染状态；未返回 `ui` 时自动重新 render。
-- 页面后台操作超过 0.35 秒显示不占布局的「正在处理操作」浮层；组件显示实例内 pending 条；后台输入防抖 action 不显示 pending 也不禁用输入。
+- 页面后台操作超过 0.35 秒显示不占布局的「正在处理操作」浮层；组件显示覆盖式的「正在处理操作」胶囊（绝对定位，不占布局、不把内容顶开）；后台输入防抖 action 不显示 pending 也不禁用输入。
 - 同一实例同一时间串行执行 action；过期 `seq` 响应会被丢弃，避免旧结果覆盖新状态。
-- 失败会保留错误信息并展示（组件内联 / 页面浮层 / 活动中心），重试或下次成功操作后清除。
+- **失败统一走全局通知**：widget 与页面的 action 失败不再在组件卡片内 / 页面内渲染错误条，而是由宿主弹出右下角 Toast（warn，摘要为「{插件名} 操作失败：{错误}」）并写入活动中心（`plugin-action-error-{plugin_id}-{action}`，Error 级）；组件 / 页面内只保留数据状态类温和提示（如刷新失败时显示「使用的是上次结果」的 warn 提示）。
+- 成功 Toast、错误 Toast 与活动中心记录都保留在通知通道里，便于追溯。
 
 ## 安装、目录与数据
 

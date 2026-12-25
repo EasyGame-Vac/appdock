@@ -27,6 +27,51 @@ pub use overlays::{
 };
 pub use picker::{widget_picker, widget_picker_backdrop};
 
+/// 录制用调试场景 `console-tidy`（仅开发版）：在 `on_layout` 写入真实 `root_rect` 后
+/// 触发一次确定性“乱 → 整”桌面 + 真实整理动画。没有该场景标记时是空操作。
+#[cfg(debug_assertions)]
+pub fn maybe_init_console_tidy_scene(s: &mut AppState) {
+    if !crate::take_console_tidy_scene_pending() {
+        return;
+    }
+    init_console_tidy_scene(s);
+}
+
+#[cfg(debug_assertions)]
+fn init_console_tidy_scene(s: &mut AppState) {
+    use crate::console::{DeskItem, DeskItemKind, GridSize, GridSlot};
+    if !appdock_core::profile::is_dev() {
+        return;
+    }
+    s.console.items.clear();
+    s.console.clear_slots();
+    s.console.pinned_apps.clear();
+    s.console.page = 0;
+    s.console.grid_size = GridSize::Small;
+
+    // 6 张同款「系统功能」卡（2×2 真实桌面组件），放在小网格的乱序槽位。
+    let mut items: Vec<DeskItem> = Vec::new();
+    for id in 0..6u64 {
+        items.push(DeskItem {
+            id,
+            kind: DeskItemKind::System,
+            w: 2,
+            h: 2,
+        });
+    }
+    // 乱：0:(0,0) 1:(6,0) 2:(0,2) 3:(4,0) 4:(2,2) 5:(4,2)
+    let messy: [(usize, usize); 6] = [(0, 0), (6, 0), (0, 2), (4, 0), (2, 2), (4, 2)];
+    let mut slots = std::collections::HashMap::new();
+    for (id, (col, row)) in items.iter().map(|i| i.id).zip(messy) {
+        slots.insert(id, GridSlot { page: 0, col, row });
+    }
+    s.console.items = items;
+    s.console.slots = slots;
+    s.console.clamp_page();
+    // 反转 items + 按当前布局重新落位 → 触发一次真实整理动画（不挂撤销条）。
+    s.debug_play_layout_tidy();
+}
+
 fn accent_color() -> Color {
     crate::theme::accent()
 }
@@ -605,6 +650,7 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 grid = grid.child(slot);
             }
             // 拖拽落点预览：只高亮目标整数网格槽位，不移动 / 重排其他桌面项。
+            // 缩小放置停留到点后，高亮框按缩小后的尺寸显示；此处放不下时改为中性虚线提示。
             if let Some(drag) = drag_active
                 && drag.merge_target.is_none()
                 && let Some(slot) = drag.snap_slot
@@ -612,15 +658,95 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
             {
                 let x = slot.col as f32 * pitch;
                 let y = slot.row as f32 * pitch;
-                let [ghost_w, ghost_h] = drag.ghost_size;
-                grid = grid.child(
-                    el().key(format!("desk-grid-drop-target-{pi}"))
-                        .pin(Some(x), Some(y), None, None)
-                        .size(ghost_w, ghost_h)
-                        .radius(16.0)
+                let shrink_active = drag.shrink_applied && drag.shrink_fit.is_some();
+                let (cell_w, cell_h) = if shrink_active {
+                    drag.shrink_fit.map(|(w, h, _)| (w, h)).unwrap_or((1, 1))
+                } else {
+                    let item = s.console.item(drag.item_id);
+                    item.map(|it| (it.w, it.h)).unwrap_or((1, 1))
+                };
+                let (drop_w, drop_h) = if drag.shrink_applied && drag.shrink_fit.is_none() {
+                    (drag.ghost_size[0], drag.ghost_size[1])
+                } else {
+                    (
+                        cell_w as f32 * metrics.cell
+                            + cell_w.saturating_sub(1) as f32 * metrics.gap,
+                        cell_h as f32 * metrics.cell
+                            + cell_h.saturating_sub(1) as f32 * metrics.gap,
+                    )
+                };
+                let mut frame = el().key(format!("desk-grid-drop-target-{pi}"))
+                    .pin(Some(x), Some(y), None, None)
+                    .size(drop_w, drop_h)
+                    .radius(16.0)
+                    .inert();
+                if shrink_active {
+                    frame = frame
+                        .fill(accent_color().alpha(0.10))
+                        .border(2.0, accent_color())
+                        .border_dash(6.0, 4.0);
+                } else {
+                    frame = frame
                         .fill(accent_color().alpha(0.06))
-                        .border(2.0, accent_color().alpha(0.90))
-                        .inert(),
+                        .border(2.0, accent_color().alpha(0.90));
+                }
+                grid = grid.child(frame);
+                // 缩小提示徽标放在落点框外，避免被缩小后的格子裁切；贴边时夹回网格内。
+                if shrink_active {
+                    let badge_w = 108.0;
+                    let badge_h = 22.0;
+                    let bx = (x + drop_w * 0.5 - badge_w * 0.5)
+                        .clamp(0.0, (metrics.grid_w - badge_w).max(0.0));
+                    let by = if y >= badge_h + 4.0 {
+                        y - badge_h - 4.0
+                    } else {
+                        (y + drop_h + 4.0)
+                            .clamp(0.0, (metrics.grid_h - badge_h).max(0.0))
+                    };
+                    grid = grid.child(
+                        el().key(format!("desk-grid-drop-shrink-badge-{pi}"))
+                            .pin(Some(bx), Some(by), None, None)
+                            .h(badge_h)
+                            .px(8.0)
+                            .radius(11.0)
+                            .fill(accent_color())
+                            .center()
+                            .inert()
+                            .child(
+                                text(format!("已缩小为 {}×{}", cell_w, cell_h))
+                                    .font(TextStyle::new(10.5, 650.0))
+                                    .color(Color::WHITE),
+                            ),
+                    );
+                }
+            }
+            // 指针所在区域连最小尺寸都放不下：给出明确原因，避免用户以为松手会生效。
+            if let Some(drag) = drag_active
+                && drag.merge_target.is_none()
+                && drag.shrink_full
+                && !drag.dock_target
+                && pi == active_page
+                && !drag.pointer.is_empty()
+            {
+                let hint_w = 156.0;
+                let hint_h = 26.0;
+                let local_x = (drag.pointer[0] - layout.root[0] - hint_w * 0.5)
+                    .clamp(8.0, (layout.root[2] - hint_w - 8.0).max(8.0));
+                let local_y = (drag.pointer[1] - layout.root[1] - 42.0).max(8.0);
+                grid = grid.child(
+                    el().key(format!("desk-grid-drop-full-hint-{pi}"))
+                        .pin(Some(local_x), Some(local_y), None, None)
+                        .size(hint_w, hint_h)
+                        .radius(13.0)
+                        .fill(panel_bg().alpha(0.94))
+                        .border(1.0, card_border())
+                        .center()
+                        .inert()
+                        .child(
+                            text("此处放不下，拖到其他位置")
+                                .font(TextStyle::new(11.0, 600.0))
+                                .color(foreground()),
+                        ),
                 );
             }
             if let Some(res) = resizing
@@ -743,6 +869,10 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
         .fill(Color::TRANSPARENT)
         .on_layout(|s: &mut AppState, rect: [f32; 4]| {
             let _ = s.console.set_window_rect(rect);
+            // 录制用调试场景（`--scene console-tidy`，仅开发版）：在真实窗口尺寸写入
+            // root_rect 的这一刻构建确定性桌面并播放一次真实整理动画。
+            #[cfg(debug_assertions)]
+            maybe_init_console_tidy_scene(s);
         })
         .on_background_press(|s: &mut AppState, tx: &mut Tx| {
             if s.console.edit_mode {
@@ -875,13 +1005,46 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
     if let Some(drag) = drag_active
         && let Some(item) = s.console.item(drag.item_id)
     {
-        let [ghost_w, ghost_h] = drag.ghost_size;
+        // 缩小放置停留到点后，ghost 与落点高亮框一起缩到新尺寸，保证所见即所得。
+        let (ghost_w, ghost_h) = if drag.shrink_applied
+            && let Some((sw, sh, _)) = drag.shrink_fit
+            && drag.merge_target.is_none()
+            && !drag.dock_target
+        {
+            let metrics = &layout.metrics;
+            (
+                sw as f32 * metrics.cell + sw.saturating_sub(1) as f32 * metrics.gap,
+                sh as f32 * metrics.cell + sh.saturating_sub(1) as f32 * metrics.gap,
+            )
+        } else {
+            (drag.ghost_size[0], drag.ghost_size[1])
+        };
         const GHOST_SCALE: f32 = 1.04;
         // 拖拽跟手：ghost 以中心放大，指针抓取点也按同样比例缩放，补偿后抓取点始终在指针下。
-        let left = drag.pointer[0] - layout.root[0] - drag.grab_offset[0] * GHOST_SCALE
+        // 缩小时尺寸变化较大，抓取点按当前 ghost 尺寸等比例缩放到指针附近，避免指针偏离 ghost。
+        let grab = if drag.shrink_applied {
+            [
+                drag.grab_offset[0].min(ghost_w * 0.5),
+                drag.grab_offset[1].min(ghost_h * 0.5),
+            ]
+        } else {
+            drag.grab_offset
+        };
+        let left = drag.pointer[0] - layout.root[0] - grab[0] * GHOST_SCALE
             + ghost_w * (GHOST_SCALE - 1.0) * 0.5;
-        let top = drag.pointer[1] - layout.root[1] - drag.grab_offset[1] * GHOST_SCALE
+        let top = drag.pointer[1] - layout.root[1] - grab[1] * GHOST_SCALE
             + ghost_h * (GHOST_SCALE - 1.0) * 0.5;
+        // 缩小后的 ghost 仍按当前桌面项的视觉渲染，只改变尺寸，不修改持久化数据。
+        let ghost_item = if drag.shrink_applied {
+            let mut shrunk = item.clone();
+            if let Some((sw, sh, _)) = drag.shrink_fit {
+                shrunk.w = sw;
+                shrunk.h = sh;
+            }
+            shrunk
+        } else {
+            item.clone()
+        };
         // 不挂 enter/exit transition：ghost 必须立刻满不透明度跟手，松手立即消失，避免拖影与残留淡出。
         root = root.child(
             el().key("console-drag-ghost")
@@ -893,7 +1056,7 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 .scale(GHOST_SCALE)
                 .frame_motion(Anim::INSTANT)
                 .transition(Transition::none())
-                .child(items::render_ghost(s, item, ghost_w, ghost_h)),
+                .child(items::render_ghost(s, &ghost_item, ghost_w, ghost_h)),
         );
     }
     root

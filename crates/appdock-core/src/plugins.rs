@@ -2139,6 +2139,8 @@ pub enum PluginUiNode {
         /// `multiline: true` 时启用 Markdown 结构化识别（标题、列表、代码块等 blocks 与行内 marks），
         /// 只影响编辑器的显示，不改变文本内容。
         markdown: bool,
+        /// `true` 时单行输入使用紧凑轻量样式（更矮、无重边框，适合卡片内嵌小输入）。
+        compact: bool,
     },
     Badge {
         text: String,
@@ -2946,6 +2948,11 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 Some(Value::Bool(value)) => *value,
                 Some(_) => return Err("input markdown 必须是布尔值".into()),
             };
+            let compact = match node.get("compact") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(value)) => *value,
+                Some(_) => return Err("input compact 必须是布尔值".into()),
+            };
             Ok(PluginUiNode::Input {
                 key,
                 value,
@@ -2959,6 +2966,7 @@ fn parse_ui_node(node: &Value, depth: usize, count: &mut usize) -> Result<Plugin
                 change_delay_ms,
                 grow,
                 markdown,
+                compact,
             })
         }
         "badge" => Ok(PluginUiNode::Badge {

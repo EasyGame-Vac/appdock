@@ -1,0 +1,39 @@
+{
+  "id": "example.template",
+  "name": "插件模板",
+  "version": "0.1.0",
+  "description": "AppDock 标准插件模板（复制目录并修改 id / name / widgets 或 pages 后使用）",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "main",
+      "title": "模板示例",
+      "description": "演示 render / action / state 补丁 / settings / task / mcp 的标准骨架",
+      "icon": "sparkle",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 2,
+      "refreshSecs": 0
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "echo",
+      "title": "回显测试",
+      "description": "最小 MCP 只读工具示例：原样返回传入文本",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string", "description": "要回显的文本" }
+        },
+        "required": ["message"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

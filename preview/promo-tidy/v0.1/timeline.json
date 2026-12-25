@@ -1,0 +1,92 @@
+{
+  "video": "appdock_tidy_promo_1080p.mp4",
+  "resolution": "1920x1080",
+  "fps": 30,
+  "duration": 29.0,
+  "voice": "zh-CN-XiaoyiNeural",
+  "voice_rate": "+18%",
+  "segments": [
+    {
+      "name": "hook",
+      "start": 0.0,
+      "end": 3.128
+    },
+    {
+      "name": "vision",
+      "start": 3.128,
+      "end": 7.652
+    },
+    {
+      "name": "tidy",
+      "start": 7.652,
+      "end": 12.134
+    },
+    {
+      "name": "feature",
+      "start": 12.134,
+      "end": 16.17
+    },
+    {
+      "name": "ending",
+      "start": 16.17,
+      "end": 29.0
+    }
+  ],
+  "captions": [
+    {
+      "start": 0.12,
+      "end": 1.12,
+      "text": "如果桌面"
+    },
+    {
+      "start": 1.12,
+      "end": 3.188,
+      "text": "也能有自己的秩序？"
+    },
+    {
+      "start": 3.248,
+      "end": 5.058,
+      "text": "桌面不只是放下图标"
+    },
+    {
+      "start": 5.058,
+      "end": 7.732,
+      "text": "而是每天都会更新的数字空间"
+    },
+    {
+      "start": 7.772,
+      "end": 9.817,
+      "text": "让小坞接过整理"
+    },
+    {
+      "start": 9.817,
+      "end": 12.214,
+      "text": "桌面自己回到秩序"
+    },
+    {
+      "start": 12.254,
+      "end": 13.964,
+      "text": "早晚的节奏不同"
+    },
+    {
+      "start": 13.964,
+      "end": 16.23,
+      "text": "整理的手感，想调就调"
+    },
+    {
+      "start": 16.29,
+      "end": 17.888,
+      "text": "AppDock 开源免费"
+    },
+    {
+      "start": 17.888,
+      "end": 19.841,
+      "text": "GitHub 搜索 EasyGame-Vac/appdock"
+    },
+    {
+      "start": 19.841,
+      "end": 22.674,
+      "text": "一起把桌面，带向未来"
+    }
+  ]
+}

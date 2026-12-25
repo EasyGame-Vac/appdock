@@ -443,7 +443,267 @@ pub fn mcp_tools_runtime() -> Vec<Value> {
     tools
 }
 
-fn tool(name: &str, description: &str, read_only: bool, destructive: bool, schema: Value) -> Value {
+/// MCP 工具的默认权限档位（工具本身的固有属性，不随用户策略变化）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolPermission {
+    /// 读取信息，不改变 AppDock 或系统状态。
+    ReadOnly,
+    /// 低风险直接操作（打开界面/启动软件/加组件/设置壁纸等），可撤销或无破坏。
+    DirectLow,
+    /// 高风险直接操作（移除/解散/重排等批量或破坏性但仍可撤销的操作）。
+    DirectHigh,
+    /// 默认需要用户确认（计划类、安装/卸载/更新/结束运行等）。
+    Confirm,
+}
+
+impl ToolPermission {
+    /// 序列化到 `settings.ini` 的稳定键名。
+    pub fn key(self) -> &'static str {
+        match self {
+            ToolPermission::ReadOnly => "read_only",
+            ToolPermission::DirectLow => "direct_low",
+            ToolPermission::DirectHigh => "direct_high",
+            ToolPermission::Confirm => "confirm",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolPermission::ReadOnly => "只读",
+            ToolPermission::DirectLow => "直接执行",
+            ToolPermission::DirectHigh => "谨慎执行",
+            ToolPermission::Confirm => "需要确认",
+        }
+    }
+
+    /// 该档位在用户策略下是否需要确认。
+    pub fn needs_confirm(self, mode: McpPermissionMode) -> bool {
+        match self {
+            ToolPermission::ReadOnly => false,
+            ToolPermission::DirectLow => false,
+            ToolPermission::DirectHigh => mode != McpPermissionMode::Full,
+            ToolPermission::Confirm => mode != McpPermissionMode::Full,
+        }
+    }
+}
+
+/// 用户的 MCP 权限策略（设置页单选，持久化到 `settings.ini` 的 `mcp_permission_mode`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpPermissionMode {
+    /// 询问（默认）：DirectLow 直接执行；DirectHigh 与 Confirm 需要确认。
+    Ask,
+    /// 谨慎：只有 ReadOnly 与 DirectLow 直接执行；其余都需要确认。
+    Cautious,
+    /// 全权负责：所有工具都直接执行，包括计划类与 confirm_plan（仍保留撤销与活动记录）。
+    Full,
+}
+
+impl McpPermissionMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            McpPermissionMode::Ask => "ask",
+            McpPermissionMode::Cautious => "cautious",
+            McpPermissionMode::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            McpPermissionMode::Ask => "询问（默认）",
+            McpPermissionMode::Cautious => "谨慎",
+            McpPermissionMode::Full => "全权负责",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            McpPermissionMode::Ask => "普通操作直接执行；移除/解散/重排与计划类操作需要你确认。",
+            McpPermissionMode::Cautious => "只直接执行只读与低风险操作（加组件、设壁纸、启动软件等）；移除/解散/重排与计划类都需要确认。",
+            McpPermissionMode::Full => "所有 MCP 工具都直接执行，包括更新/卸载软件、安装/卸载插件、结束运行与 confirm_plan；操作仍会记录到活动中心并按轮次可撤销。",
+        }
+    }
+
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("full") => McpPermissionMode::Full,
+            Some("cautious") => McpPermissionMode::Cautious,
+            _ => McpPermissionMode::Ask,
+        }
+    }
+}
+
+/// 生效权限：用户按工具覆盖后的档位（仅用于显示与决策）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectivePermission {
+    /// 直接执行（只读或免确认）。
+    Direct,
+    /// 需要用户确认。
+    Confirm,
+}
+
+impl EffectivePermission {
+    pub fn label(self) -> &'static str {
+        match self {
+            EffectivePermission::Direct => "直接执行",
+            EffectivePermission::Confirm => "需要确认",
+        }
+    }
+}
+
+/// 单个 MCP 工具的权限总览条目（面板展示用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolPermissionEntry {
+    pub name: String,
+    pub title: String,
+    /// 工具默认档位。
+    pub permission: ToolPermission,
+    /// 当前用户策略下的生效结果。
+    pub effective: EffectivePermission,
+    /// 用户是否对该工具设置了覆盖。
+    pub overridden: bool,
+    pub detail: String,
+}
+
+/// 内置 MCP 工具的权限分类（唯一来源）：面板和描述生成都看这里。
+pub const MCP_TOOL_PERMISSIONS: &[(&str, &str, ToolPermission, &str)] = &[
+    ("overview", "整体概况", ToolPermission::ReadOnly, "读取扫描状态、软件数量与最近错误"),
+    ("list_apps", "软件列表", ToolPermission::ReadOnly, "查询已安装软件"),
+    ("get_app", "软件详情", ToolPermission::ReadOnly, "读取单个软件信息"),
+    ("list_updates", "可更新列表", ToolPermission::ReadOnly, "读取可用更新"),
+    ("list_recent_errors", "最近错误", ToolPermission::ReadOnly, "读取活动中心错误"),
+    ("get_console_layout", "桌面布局", ToolPermission::ReadOnly, "读取控制台桌面布局"),
+    ("list_widgets", "组件列表", ToolPermission::ReadOnly, "列出可添加的小组件"),
+    ("list_plugins", "插件列表", ToolPermission::ReadOnly, "列出已安装插件"),
+    ("get_plugin", "插件详情", ToolPermission::ReadOnly, "读取单个插件信息"),
+    ("scan_plugin_source", "扫描插件来源", ToolPermission::ReadOnly, "扫描本地/GitHub 插件但不安装"),
+    ("launch_app", "启动软件", ToolPermission::DirectLow, "启动指定软件"),
+    ("open_app_detail", "打开软件详情", ToolPermission::DirectLow, "打开软件详情弹窗"),
+    ("open_app_folder", "打开安装目录", ToolPermission::DirectLow, "在资源管理器中打开目录"),
+    ("scan_apps", "扫描软件", ToolPermission::DirectLow, "触发重新扫描本机软件"),
+    ("check_updates", "检查更新", ToolPermission::DirectLow, "触发检查软件更新"),
+    ("set_dock_pin", "固定/移出 Dock", ToolPermission::DirectLow, "把软件移到 Dock 或移出"),
+    ("add_app_to_desktop", "添加桌面软件", ToolPermission::DirectLow, "把软件放到控制台桌面"),
+    ("add_widget", "添加桌面组件", ToolPermission::DirectLow, "直接把组件加到控制台桌面"),
+    ("set_wallpaper", "设置壁纸", ToolPermission::DirectLow, "设置控制台背景"),
+    ("open_plugin_folder", "打开插件目录", ToolPermission::DirectLow, "在资源管理器中打开插件目录"),
+    ("reload_plugins", "重新加载插件", ToolPermission::DirectLow, "重新扫描并加载插件"),
+    ("set_plugin_enabled", "启用/禁用插件", ToolPermission::DirectLow, "切换插件启用状态"),
+    ("remove_app_from_desktop", "移除桌面软件", ToolPermission::DirectHigh, "从桌面移除软件（可撤销）"),
+    ("remove_widget", "移除桌面组件", ToolPermission::DirectHigh, "从桌面移除组件（可撤销）"),
+    ("rename_folder", "重命名文件夹", ToolPermission::DirectHigh, "重命名桌面文件夹"),
+    ("dissolve_folder", "解散文件夹", ToolPermission::DirectHigh, "解散桌面文件夹（可撤销）"),
+    ("apply_console_order", "整理排序", ToolPermission::DirectHigh, "dry_run=false 时按顺序整理桌面"),
+    ("plan_add_widget", "计划添加组件", ToolPermission::Confirm, "生成确认计划（旧接口）"),
+    ("plan_merge_apps_to_folder", "计划合并文件夹", ToolPermission::Confirm, "生成合并计划并确认"),
+    ("plan_install_plugin", "计划安装插件", ToolPermission::Confirm, "生成安装计划并确认"),
+    ("plan_update_plugin", "计划更新插件", ToolPermission::Confirm, "生成更新计划并确认"),
+    ("plan_uninstall_plugin", "计划卸载插件", ToolPermission::Confirm, "生成卸载计划并确认"),
+    ("plan_updates", "计划更新软件", ToolPermission::Confirm, "生成更新计划并确认"),
+    ("plan_uninstall_app", "计划卸载软件", ToolPermission::Confirm, "生成卸载计划并确认"),
+    ("plan_stop_app", "计划结束软件", ToolPermission::Confirm, "生成结束运行计划并确认"),
+    ("confirm_plan", "提交计划", ToolPermission::Confirm, "把计划交给用户确认"),
+];
+
+/// 查询内置工具默认权限；未知名字落到 `Confirm`（最保守）。
+pub fn builtin_tool_permission(name: &str) -> ToolPermission {
+    MCP_TOOL_PERMISSIONS
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|(_, _, permission, _)| *permission)
+        .unwrap_or(ToolPermission::Confirm)
+}
+
+/// 按工具覆盖设置：`name -> "direct" | "confirm"`（`settings.ini` 的 `mcp_tool_override_<name>`）。
+/// 未覆盖时返回 `None`，由工具默认档位 + 全局策略决定。
+pub fn tool_override(raw: Option<&str>) -> Option<EffectivePermission> {
+    match raw.map(str::trim) {
+        Some("direct") => Some(EffectivePermission::Direct),
+        Some("confirm") => Some(EffectivePermission::Confirm),
+        _ => None,
+    }
+}
+
+/// 生效权限：覆盖优先，其次按默认档位 + 全局策略。
+pub fn resolve_effective(
+    _name: &str,
+    permission: ToolPermission,
+    mode: McpPermissionMode,
+    override_value: Option<&str>,
+) -> EffectivePermission {
+    // 只读工具永远直接执行；覆盖也不能把它变成需要确认（没有意义且容易误导）。
+    if permission == ToolPermission::ReadOnly {
+        return EffectivePermission::Direct;
+    }
+    if let Some(o) = tool_override(override_value) {
+        return o;
+    }
+    if permission.needs_confirm(mode) {
+        EffectivePermission::Confirm
+    } else {
+        EffectivePermission::Direct
+    }
+}
+
+/// 一个工具在用户面板中的一行：默认档位、生效结果、覆盖值。
+pub fn tool_permission_overview(
+    mode: McpPermissionMode,
+    overrides: &std::collections::HashMap<String, String>,
+) -> Vec<ToolPermissionEntry> {
+    let mut out: Vec<ToolPermissionEntry> = MCP_TOOL_PERMISSIONS
+        .iter()
+        .map(|(name, title, permission, detail)| {
+            let raw = overrides.get(*name).map(String::as_str);
+            ToolPermissionEntry {
+                name: (*name).to_string(),
+                title: (*title).to_string(),
+                permission: *permission,
+                effective: resolve_effective(name, *permission, mode, raw),
+                overridden: tool_override(raw).is_some(),
+                detail: (*detail).to_string(),
+            }
+        })
+        .collect();
+    let disabled = crate::plugins::load_disabled_plugin_ids();
+    for entry in appdock_core::plugins::discover_plugins() {
+        let Some(manifest) = entry.manifest else {
+            continue;
+        };
+        if disabled.contains(&manifest.id) {
+            continue;
+        }
+        for tool in &manifest.mcp_tools {
+            let name = crate::plugins::mcp_tool_host_name(&manifest.id, &tool.name);
+            let permission = if tool.read_only {
+                ToolPermission::ReadOnly
+            } else {
+                ToolPermission::DirectLow
+            };
+            let raw = overrides.get(&name).map(String::as_str);
+            out.push(ToolPermissionEntry {
+                name,
+                title: format!("{}（{}）", tool.title, manifest.name),
+                permission,
+                effective: resolve_effective("", permission, mode, raw),
+                overridden: tool_override(raw).is_some(),
+                detail: if tool.description.is_empty() {
+                    format!("插件 {} 提供的工具", manifest.id)
+                } else {
+                    format!("插件 {}：{}", manifest.id, tool.description)
+                },
+            });
+        }
+    }
+    out
+}
+
+fn tool(
+    name: &str,
+    _permission: ToolPermission,
+    description: &str,
+    read_only: bool,
+    destructive: bool,
+    schema: Value,
+) -> Value {
     json!({
         "name": name,
         "description": description,
@@ -464,6 +724,7 @@ pub fn mcp_tools() -> Vec<Value> {
     vec![
         tool(
             "overview",
+    ToolPermission::ReadOnly,
             "获取 AppDock 整体概况：扫描状态、软件总数、运行中/可更新数量、当前页面、最近错误摘要。",
             true,
             false,
@@ -471,6 +732,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "list_apps",
+    ToolPermission::ReadOnly,
             "按名称/发布者/分类/ID 查询已安装软件，可按运行中、可更新、最近启动筛选，分页返回。",
             true,
             false,
@@ -487,6 +749,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "get_app",
+    ToolPermission::ReadOnly,
             "获取单个软件的详细信息（版本、大小、状态、安装目录、启动/卸载能力、是否在桌面/在 Dock）。",
             true,
             false,
@@ -494,6 +757,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "list_updates",
+    ToolPermission::ReadOnly,
             "列出当前可更新软件（winget 条目）及更新进行中/排队状态。",
             true,
             false,
@@ -501,6 +765,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "list_recent_errors",
+    ToolPermission::ReadOnly,
             "列出活动中心最近的警告/错误消息，用于解释扫描、更新、启动等问题。",
             true,
             false,
@@ -508,6 +773,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "get_console_layout",
+    ToolPermission::ReadOnly,
             "读取控制台桌面布局摘要：各页对象类型/位置/尺寸、Dock 固定项、壁纸与遮罩。",
             true,
             false,
@@ -515,6 +781,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "launch_app",
+    ToolPermission::DirectLow,
             "启动指定 App（已在运行或正在启动/更新/卸载时不会重复启动，返回当前状态）。",
             false,
             false,
@@ -522,6 +789,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "open_app_detail",
+    ToolPermission::DirectLow,
             "在 AppDock 中打开指定软件的详情弹窗。",
             false,
             false,
@@ -529,6 +797,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "open_app_folder",
+    ToolPermission::DirectLow,
             "打开指定软件的安装目录。",
             false,
             false,
@@ -536,6 +805,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "scan_apps",
+    ToolPermission::DirectLow,
             "触发重新扫描本机已安装软件（结果进入活动中心任务）。",
             false,
             false,
@@ -543,6 +813,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "check_updates",
+    ToolPermission::DirectLow,
             "触发检查软件更新（结果进入更新中心与活动中心任务）。",
             false,
             false,
@@ -550,6 +821,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "set_dock_pin",
+    ToolPermission::DirectLow,
             "把软件移到控制台底部 Dock 存放，或从 Dock 移出并放回桌面（不设数量上限；同一软件不会同时出现在桌面和 Dock）。",
             false,
             false,
@@ -565,6 +837,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "add_app_to_desktop",
+    ToolPermission::DirectLow,
             "把指定 App 放到控制台桌面（若它在底部 Dock 中则同时移出 Dock）。",
             false,
             false,
@@ -572,15 +845,32 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "list_widgets",
+    ToolPermission::ReadOnly,
             "列出可添加到控制台桌面的小组件（内置 / 外部插件 / 系统功能卡）及当前桌面数量，返回 widget key、标题、图标、默认与最小尺寸。",
             true,
             false,
             no_args.clone(),
         ),
         tool(
+            "add_widget",
+    ToolPermission::DirectLow,
+            "把小组件直接添加到控制台桌面（直接生效，可撤销；不需要确认）。widget 来自 list_widgets 的 key（如 \"system\"、\"core.dev-projects:projects\"、\"notes.notes:notes\"、\"crypto.ticker:ticker\"）。重复添加会按实例再放一个。",
+            false,
+            false,
+            json!({
+                "type":"object",
+                "properties":{
+                    "widget":{"type":"string","description":"list_widgets 返回的 widget key"}
+                },
+                "required":["widget"],
+                "additionalProperties":false
+            }),
+        ),
+        tool(
             "plan_add_widget",
-            "为向控制台桌面新增一个小组件生成预览与内联确认计划（不执行）。widget 来自 list_widgets 的 key（如 \"system\"、\"core.dev-projects:projects\"、\"notes.notes:notes\"）；必须再调用 confirm_plan 由用户在 AppDock 内联确认条点应用或取消后才添加，可撤销。",
-            true,
+    ToolPermission::Confirm,
+            "旧接口：生成添加小组件的确认计划（需用户确认）。新代码请改用 add_widget 直接添加。",
+            false,
             false,
             json!({
                 "type":"object",
@@ -593,6 +883,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "remove_app_from_desktop",
+    ToolPermission::DirectHigh,
             "从控制台桌面移除指定 App（仅移出桌面，可在 AppDock 撤销条撤销；不卸载软件）。",
             false,
             false,
@@ -600,6 +891,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "rename_folder",
+    ToolPermission::DirectHigh,
             "重命名控制台桌面上的文件夹（1–24 个字符）。",
             false,
             false,
@@ -615,6 +907,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "dissolve_folder",
+    ToolPermission::DirectHigh,
             "解散控制台桌面上的文件夹，把成员还原为桌面 App（可在 AppDock 撤销条撤销）。",
             false,
             true,
@@ -627,6 +920,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "remove_widget",
+    ToolPermission::DirectHigh,
             "从控制台桌面移除一个小组件 / 系统功能卡（可在 AppDock 撤销条撤销）。",
             false,
             true,
@@ -639,6 +933,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "set_wallpaper",
+    ToolPermission::DirectLow,
             "设置控制台背景：source（0 系统壁纸 / 1 纯色背景 / 2 自定义图片）与 brightness（0 清亮 / 1 标准 / 2 柔和）；可传 custom_path 指定本地自定义图片路径；兼容旧参数 variant/soft；即时生效并保存。",
             false,
             false,
@@ -656,6 +951,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "apply_console_order",
+    ToolPermission::DirectHigh,
             "预览或应用控制台桌面对象顺序（排序）。默认 dry_run=true 在主界面显示落位预览并返回每页紧凑度；dry_run=false 生成原生确认计划，确认后应用且可按轮次撤销。支持 page 限定单页、allow_cross_page=false 禁止跨页、lock_items 锁定指定桌面项位置。",
             false,
             false,
@@ -674,6 +970,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_merge_apps_to_folder",
+    ToolPermission::Confirm,
             "为把多个桌面 App 合并成一个文件夹生成计划（不执行）。必须至少 2 个 App 桌面项 item_id（来自 get_console_layout），再调用 confirm_plan 由用户在 AppDock 原生弹窗确认后执行。",
             true,
             false,
@@ -689,6 +986,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "list_plugins",
+    ToolPermission::ReadOnly,
             "列出已安装的外部插件（ID、名称、版本、启用状态、来源、安装目录、提供能力）。",
             true,
             false,
@@ -702,6 +1000,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "get_plugin",
+    ToolPermission::ReadOnly,
             "获取单个已安装插件的详情（清单信息、来源、安装目录、数据目录、宿主级设置与各项能力）。",
             true,
             false,
@@ -709,6 +1008,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "scan_plugin_source",
+    ToolPermission::ReadOnly,
             "扫描本地目录或 GitHub 地址中的全部插件但不安装，返回每个插件的 ID、版本、能力及是否已安装/可更新状态。",
             true,
             false,
@@ -716,6 +1016,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "open_plugin_folder",
+    ToolPermission::DirectLow,
             "在文件管理器中打开指定已安装插件的安装目录。",
             false,
             false,
@@ -723,6 +1024,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "reload_plugins",
+    ToolPermission::DirectLow,
             "重新扫描并加载已安装插件（用于本地开发目录或手动修改插件文件后）。",
             false,
             false,
@@ -730,6 +1032,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "set_plugin_enabled",
+    ToolPermission::DirectLow,
             "启用或禁用指定已安装插件（宿主级设置，直接生效并持久化）。",
             false,
             false,
@@ -745,6 +1048,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_install_plugin",
+    ToolPermission::Confirm,
             "为从本地目录或 GitHub 地址安装插件生成计划（不执行）。来源包含多个插件时必须指定 plugin_id；必须再调用 confirm_plan 由用户确认后才会下载/复制安装。",
             true,
             false,
@@ -760,6 +1064,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_update_plugin",
+    ToolPermission::Confirm,
             "为更新已安装的 GitHub 来源插件生成计划（先读取最新清单校验版本）；必须再调用 confirm_plan 由用户确认后才会下载安装。",
             true,
             false,
@@ -767,6 +1072,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_uninstall_plugin",
+    ToolPermission::Confirm,
             "为卸载已安装的受管插件生成计划（不执行）；必须再调用 confirm_plan 由用户确认后才会删除插件目录。",
             true,
             false,
@@ -774,6 +1080,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_updates",
+    ToolPermission::Confirm,
             "为软件更新生成计划（不执行）。返回 plan_id 与影响清单；必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会执行。",
             true,
             false,
@@ -788,6 +1095,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_uninstall_app",
+    ToolPermission::Confirm,
             "为卸载软件生成计划（不执行）。必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会运行软件自带卸载程序。",
             true,
             false,
@@ -795,6 +1103,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "plan_stop_app",
+    ToolPermission::Confirm,
             "为结束运行中的软件生成计划（不执行）。必须再调用 confirm_plan，由用户在 AppDock 原生弹窗确认后才会结束运行。",
             true,
             false,
@@ -802,6 +1111,7 @@ pub fn mcp_tools() -> Vec<Value> {
         ),
         tool(
             "confirm_plan",
+    ToolPermission::Confirm,
             "提交已生成的高影响计划：在 AppDock 打开原生确认弹窗并等待用户确认/取消（返回 pending_confirmation，不立即执行）。同一计划只能确认一次；外部 OpenCode 的自动授权不能绕过 AppDock 确认。",
             false,
             true,
@@ -988,5 +1298,45 @@ mod tests {
         let bad = post(port, "wrong-token", r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
         assert!(bad.contains("401 Unauthorized"), "{bad}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn permission_resolution_follows_mode_and_override() {
+        use std::collections::HashMap;
+        let ask = McpPermissionMode::Ask;
+        let cautious = McpPermissionMode::Cautious;
+        let full = McpPermissionMode::Full;
+
+        // 默认询问：只读 / 低风险直接执行；高风险与计划类需要确认
+        assert_eq!(resolve_effective("overview", ToolPermission::ReadOnly, ask, None), EffectivePermission::Direct);
+        assert_eq!(resolve_effective("add_widget", ToolPermission::DirectLow, ask, None), EffectivePermission::Direct);
+        assert_eq!(resolve_effective("remove_widget", ToolPermission::DirectHigh, ask, None), EffectivePermission::Confirm);
+        assert_eq!(resolve_effective("plan_updates", ToolPermission::Confirm, ask, None), EffectivePermission::Confirm);
+
+        // 谨慎：低风险也直接执行，高风险仍需确认（除覆盖）
+        assert_eq!(resolve_effective("add_widget", ToolPermission::DirectLow, cautious, None), EffectivePermission::Direct);
+        assert_eq!(resolve_effective("remove_app_from_desktop", ToolPermission::DirectHigh, cautious, None), EffectivePermission::Confirm);
+
+        // 全权负责：全部直接执行
+        assert_eq!(resolve_effective("plan_updates", ToolPermission::Confirm, full, None), EffectivePermission::Direct);
+        assert_eq!(resolve_effective("confirm_plan", ToolPermission::Confirm, full, None), EffectivePermission::Direct);
+
+        // 覆盖优先于默认与全局策略
+        assert_eq!(resolve_effective("plan_updates", ToolPermission::Confirm, ask, Some("direct")), EffectivePermission::Direct);
+        assert_eq!(resolve_effective("add_widget", ToolPermission::DirectLow, full, Some("confirm")), EffectivePermission::Confirm);
+        assert_eq!(resolve_effective("overview", ToolPermission::ReadOnly, full, Some("confirm")), EffectivePermission::Direct);
+
+        // 面板总览反映覆盖与生效结果
+        let mut overrides = HashMap::new();
+        overrides.insert("plan_updates".to_string(), "direct".to_string());
+        overrides.insert("add_widget".to_string(), "confirm".to_string());
+        let rows = tool_permission_overview(ask, &overrides);
+        let row = |name: &str| rows.iter().find(|r| r.name == name).cloned().expect("tool row");
+        assert_eq!(row("plan_updates").effective, EffectivePermission::Direct);
+        assert!(row("plan_updates").overridden);
+        assert_eq!(row("add_widget").effective, EffectivePermission::Confirm);
+        assert_eq!(row("remove_widget").effective, EffectivePermission::Confirm);
+        assert!(!row("remove_widget").overridden);
+        assert_eq!(row("remove_widget").permission, ToolPermission::DirectHigh);
     }
 }

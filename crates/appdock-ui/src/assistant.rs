@@ -1385,6 +1385,15 @@ pub(crate) fn tool_step_label(name: &str, args: &Value) -> String {
         }
         "plan_merge_apps_to_folder" => format!("规划应用归组（{}）", count("app_ids")),
         "list_widgets" => "读取可用组件列表".into(),
+        "add_widget" => {
+            let key = args
+                .get("widget")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| format!("「{v}」"))
+                .unwrap_or_default();
+            format!("添加桌面组件{key}")
+        }
         "plan_add_widget" => {
             let key = args
                 .get("widget")
