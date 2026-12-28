@@ -181,7 +181,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root = root.child(main);
 
     // 右下角小坞全身像入口：所有页面（含全屏大屏模式）显示，仅助手面板打开时隐藏。
-    if !s.assistant.open {
+    let session = &s.console.desktop_session;
+    if !s.assistant.open && session.compact_height == 0.0 && !(session.active() && session.hide_assistant) {
         root = root.child(assistant::mascot_button(s));
     }
 
@@ -326,6 +327,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root = root.child(topbar::topbar(s, insets, window_width));
     // 始终挂载 Toast 栈，让最后一条 Toast 关闭/过期时也能播放退场动效。
     root = root.child(toasts::toasts_overlay(s));
+    if s.embedded_desktop && session.compact_height > 0.0 {
+        let height = session.compact_height / zoom;
+        root = root.child(console::surface::compact(s, window_width, height)
+            .pin(Some(0.0), None, Some(0.0), Some(0.0)));
+    }
 
     root
 }

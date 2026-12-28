@@ -973,6 +973,7 @@ pub struct ActiveMusic {
 }
 
 pub struct ConsoleState {
+    pub desktop_session: crate::desktop_host::DesktopSession,
     pub items: Vec<DeskItem>,
     /// 显式网格槽位（按桌面项 id 存储）。未记录槽位的新项只做一次性兜底摆放；
     /// 已有槽位的项不会被自动整理 / 补位移动。
@@ -1190,6 +1191,7 @@ fn sanitize_items(raw: Vec<DeskItem>) -> Vec<DeskItem> {
 impl ConsoleState {
     pub fn load() -> Self {
         let mut state = Self {
+            desktop_session: Default::default(),
             items: Vec::new(),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
@@ -1756,25 +1758,29 @@ impl ConsoleState {
 
     /// 底部 Dock / 编辑工具栏是否占用 88px：普通态且没有任何 Dock 固定项时不占位。
     pub fn bottom_bar_reserved(&self) -> bool {
-        self.edit_mode || !self.pinned_apps.is_empty()
+        self.edit_mode || (self.desktop_session.show_dock() && !self.pinned_apps.is_empty())
     }
 
     pub fn metrics(&self) -> DeskMetrics {
+        self.metrics_for(self.root_rect, self.bottom_bar_reserved(), crate::theme::view_zoom())
+    }
+
+    fn metrics_for(&self, root: [f32; 4], reserve_bar: bool, zoom: f32) -> DeskMetrics {
         // 与 console_view 实际结构一致：窗口根区域只扣底部 22px 分页圆点和
         // Dock / 编辑工具栏（84px）；控制台没有额外顶栏或 12px 上下留白。
         const DOTS_H: f32 = 22.0;
         const BOTTOM_BAR_H: f32 = 84.0;
         const PAGE_PAD_V: f32 = 8.0;
-        let dock_h = if self.bottom_bar_reserved() {
+        let dock_h = if reserve_bar {
             BOTTOM_BAR_H
         } else {
             0.0
         };
         // 全屏模式对整页做了 zoom 缩放；网格必须先按缩放前的窗口像素计算列数/格宽，
         // 再除回逻辑像素，否则全屏与最大化窗口在相同分辨率下会得到不同列数和卡片高度。
-        let zoom = crate::theme::view_zoom().clamp(0.1, 4.0);
-        let root_w = (self.root_rect[2] * zoom).max(360.0);
-        let root_h = (self.root_rect[3] * zoom).max(204.0);
+        let zoom = zoom.clamp(0.1, 4.0);
+        let root_w = (root[2] * zoom).max(360.0);
+        let root_h = (root[3] * zoom).max(204.0);
         let pager_h = (root_h - (DOTS_H + dock_h) * zoom).max(160.0);
         let avail_w = (root_w - 56.0).max(320.0);
         // 全局网格三档：小 / 中 / 大。单元格保持正方形，行列数随可用空间自动推导。
@@ -1835,12 +1841,20 @@ impl ConsoleState {
     }
 
     fn layout_inner(&self, items: &[DeskItem], slots_override: Option<&HashMap<u64, GridSlot>>) -> DeskLayout {
-        let slots_ref = slots_override.unwrap_or(&self.slots);
-        let metrics = self.metrics();
-        let root = self.root_rect;
+        self.layout_in(items, slots_override.unwrap_or(&self.slots), self.root_rect,
+            self.bottom_bar_reserved(), crate::theme::view_zoom())
+    }
+
+    pub(crate) fn surface_layout(&self, root: [f32; 4], dock: bool) -> DeskLayout {
+        self.layout_in(&self.items, &self.slots, root, dock, 1.0)
+    }
+
+    fn layout_in(&self, items: &[DeskItem], slots_ref: &HashMap<u64, GridSlot>,
+        root: [f32; 4], reserve_bar: bool, zoom: f32) -> DeskLayout {
+        let metrics = self.metrics_for(root, reserve_bar, zoom);
         let cols = metrics.cols;
         let rows = metrics.rows;
-        let bottom_h = if self.bottom_bar_reserved() { 84.0 } else { 0.0 };
+        let bottom_h = if reserve_bar { DOCK_BAR_HEIGHT } else { 0.0 };
         let pager_h = (root[3] - 22.0 - bottom_h).max(220.0);
         let grid_x = root[0] + (root[2] - metrics.grid_w) / 2.0;
         let grid_y = root[1] + (pager_h - metrics.grid_h) / 2.0;
@@ -3157,6 +3171,7 @@ mod tests {
     #[test]
     fn saved_layout_roundtrips_through_config_text() {
         let mut source = ConsoleState {
+            desktop_session: Default::default(),
             items: Vec::new(),
             slots: HashMap::new(),
             grid_size: GridSize::Large,
@@ -3277,6 +3292,7 @@ mod tests {
 
         // 系统功能卡可作为可选小组件手动添加，最多一个。
         let mut state = ConsoleState {
+            desktop_session: Default::default(),
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
@@ -3324,6 +3340,7 @@ mod tests {
     #[test]
     fn layout_packs_default_desktop_with_12_cols_and_full_height_rows() {
         let mut state = ConsoleState {
+            desktop_session: Default::default(),
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
@@ -3394,6 +3411,7 @@ mod tests {
     #[test]
     fn merge_and_dissolve_folder_and_sizes() {
         let mut state = ConsoleState {
+            desktop_session: Default::default(),
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
@@ -3460,6 +3478,7 @@ mod tests {
     #[test]
     fn layout_snaps_every_item_to_grid_cells_and_ignores_legacy_place_lines() {
         let mut state = ConsoleState {
+            desktop_session: Default::default(),
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,
@@ -3562,6 +3581,7 @@ mod tests {
     #[test]
     fn grid_size_tiers_scale_grid_and_remap_slots_without_losing_items() {
         let mut state = ConsoleState {
+            desktop_session: Default::default(),
             items: vec![
                 DeskItem {
                     id: 10,
@@ -3716,8 +3736,35 @@ mod tests {
 mod plugin_size_tests {
     use super::*;
 
+    #[test]
+    fn surface_layout_isolated_from_console_geometry_and_slots() {
+        let mut c = test_console_state();
+        c.items.clear();
+        c.slots.clear();
+        for i in 0..72 { c.restore_app(&format!("app{i}")); }
+        let original = c.layout();
+        let slots = c.slots.clone();
+        let rect = [0.0, 52.0, 800.0, 548.0];
+        let layout = c.surface_layout(rect, true);
+        assert_eq!(layout.root, rect);
+        assert!(layout.page_count() > 1);
+        assert_eq!(layout.pages.iter().flatten().count(), c.items.len());
+        for page in &layout.pages {
+            let mut cells = HashSet::new();
+            for item in page {
+                for x in item.x..item.x+item.w {
+                    for y in item.y..item.y+item.h { assert!(cells.insert((x,y))); }
+                }
+            }
+        }
+        assert_eq!(c.slots, slots);
+        assert_eq!(c.root_rect, original.root);
+        assert_eq!(c.layout().page_count(), original.page_count());
+    }
+
     fn test_console_state() -> ConsoleState {
         ConsoleState {
+            desktop_session: Default::default(),
             items: default_items(Some(3)),
             slots: HashMap::new(),
             grid_size: GridSize::Medium,

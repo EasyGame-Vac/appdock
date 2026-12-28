@@ -5,6 +5,18 @@
 
 #![allow(unsafe_code)]
 
+#[cfg(windows)]
+pub use win::place_desktop_surface;
+
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+pub use desktop::maintain_surface;
+#[cfg(all(windows, debug_assertions))]
+pub use desktop::embed_console;
+#[cfg(all(windows, debug_assertions))]
+pub mod secondary;
+
 /// 提取出的图标：直通 alpha 的 sRGB RGBA8，行优先，自上而下。
 #[derive(Clone, Debug)]
 pub struct RgbaIcon {
@@ -114,6 +126,30 @@ mod win {
     static APPLY_FORCE_BOTTOM: AtomicBool = AtomicBool::new(false);
     static APPLIED_WINDOW_MODE: AtomicUsize = AtomicUsize::new(0);
 
+    pub(super) const SURFACE: *const u8 = c"AppDock.DesktopSurface".as_ptr().cast();
+
+    /// The property belongs to this HWND's lifetime, including when Windows reuses its value.
+    pub fn place_desktop_surface(raw: isize) -> Result<(), String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SetPropA;
+        let hwnd = raw as HWND;
+        let mut pid = 0;
+        // SAFETY: only query the borrowed HWND; never change windows owned by another process.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != std::process::id() {
+            return Err("独立桌面窗口已失效".into());
+        }
+        // SAFETY: constant property key, non-owning marker and no geometry changes.
+        unsafe {
+            if SetPropA(hwnd, SURFACE, hwnd) == 0
+                || SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) == 0
+            {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+        Ok(())
+    }
+
     unsafe extern "system" fn clear_topmost_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
         let own_pid = lparam as u32;
         let mut pid = 0u32;
@@ -183,6 +219,11 @@ mod win {
             return 1;
         }
 
+        // A secondary desktop has its own chrome, focus and placement policy.
+        // SAFETY: EnumWindows supplied the HWND, and the property key is static.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetPropA(hwnd, SURFACE) } == hwnd {
+            return 1;
+        }
         let hide_from_taskbar = APPLY_HIDE_TASKBAR.load(Ordering::Relaxed);
         let bottom_most = APPLY_BOTTOM_MOST.load(Ordering::Relaxed);
         let force_bottom = APPLY_FORCE_BOTTOM.load(Ordering::Relaxed);
@@ -271,7 +312,7 @@ mod win {
             if !fg.is_null() {
                 unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
             }
-            if force_bottom || fg_pid != own_pid {
+            if (force_bottom || fg_pid != own_pid) && !super::desktop::above_surfaces(hwnd) {
                 let ok = unsafe {
                     SetWindowPos(
                         hwnd,

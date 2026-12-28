@@ -8,6 +8,7 @@
 
 use crate::i18n::text;
 mod items;
+pub mod surface;
 mod overlays;
 mod picker;
 mod tidy;
@@ -306,11 +307,21 @@ fn console_page_wheel(s: &mut AppState, e: WheelEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    let dir = page_wheel_direction(&mut s.console_page_wheel, &e, s.dock.clock);
+    let precise = e.touch || (e.precise && !e.notch);
+    if dir == 0 { return precise; }
+    if precise { tx.animated(); }
+    let pages = s.console.page_count().max(1);
+    let current = s.console.page.min(pages - 1);
+    let target = current.saturating_add_signed(dir).min(pages - 1);
+    if target != s.console.page { s.console_go_page(target, tx); }
+    true
+}
+
+fn page_wheel_direction(st: &mut crate::ConsolePageWheelState, e: &WheelEvent, now: f64) -> isize {
     if e.touch || (e.precise && !e.notch) {
-        let now = s.dock.clock;
         let mut trigger_dir = 0isize;
         {
-            let st = &mut s.console_page_wheel;
             if now - st.last_event_at > 0.28 {
                 st.accum_x = 0.0;
                 st.accum_y = 0.0;
@@ -330,12 +341,12 @@ fn console_page_wheel(s: &mut AppState, e: WheelEvent, tx: &mut Tx) -> bool {
                     st.accum_y = 0.0;
                     st.axis = 0;
                     st.triggered = false;
-                    return true;
+                    return 0;
                 }
                 rune::GesturePhase::Moved => {}
             }
             if e.momentum {
-                return true;
+                return 0;
             }
             if st.axis == 0 {
                 if e.dx.abs() >= e.dy.abs() && e.dx.abs() > 0.5 {
@@ -372,36 +383,16 @@ fn console_page_wheel(s: &mut AppState, e: WheelEvent, tx: &mut Tx) -> bool {
                 }
             }
         }
-        if trigger_dir != 0 {
-            // 精确手势的 Moved 默认会瞬移提交；显式要求动画提交，翻页 glide 才会逐帧生效。
-            tx.animated();
-            let pages = s.console.page_count().max(1);
-            let current = s.console.page.min(pages - 1) as isize;
-            let target = (current + trigger_dir).clamp(0, pages as isize - 1) as usize;
-            if target != s.console.page {
-                s.console_go_page(target, tx);
-            }
-        }
-        return true;
+        return trigger_dir;
     }
-    s.console_page_wheel = Default::default();
-    let dir = if e.dy < -0.01 || (e.dy.abs() <= 0.01 && e.dx < -0.01) {
+    *st = Default::default();
+    if e.dy < -0.01 || (e.dy.abs() <= 0.01 && e.dx < -0.01) {
         1isize
     } else if e.dy > 0.01 || (e.dy.abs() <= 0.01 && e.dx > 0.01) {
         -1isize
     } else {
         0
-    };
-    if dir == 0 {
-        return false;
     }
-    let pages = s.console.page_count().max(1);
-    let current = s.console.page.min(pages - 1) as isize;
-    let target = (current + dir).clamp(0, pages as isize - 1) as usize;
-    if target != s.console.page {
-        s.console_go_page(target, tx);
-    }
-    true
 }
 
 pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
@@ -528,6 +519,11 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 .h_full()
                 .transition(Transition::none());
             let mut content = col().w_full().h_full().child(inner);
+            if s.console.desktop_session.active() && !editing
+                && matches!(item.kind, crate::console::DeskItemKind::Plugin { .. })
+            {
+                content = content.clip_rounded(16.0);
+            }
             if let Some((anim, mv)) = tidy_move {
                 // 被小坞抓起的组件：旧位置等待 → 抓取时缩小 → 搬运 → 落位回弹。
                 content = tidy::item_pick_scale(content, mv.grab_start, anim.speed);
@@ -904,8 +900,12 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 Curve::tween(0.12, Easing::EASE_IN),
             )
             .enter_delay(0.08)
-    } else {
+    } else if s.console.desktop_session.compact_height > 0.0 {
+        el().w_full().h(crate::console::DOCK_BAR_HEIGHT)
+    } else if s.console.desktop_session.show_dock() {
         dock_bar(s)
+    } else {
+        el().size(0.0, 0.0)
     };
     root = root.child(pager).child(dots).child(bottom);
     if !editing && s.console_dock_dragging_app() {

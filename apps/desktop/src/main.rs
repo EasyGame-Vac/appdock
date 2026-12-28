@@ -7,6 +7,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use appdock_core::{ToastIcon, ToastKind};
+#[cfg(all(windows,debug_assertions))]
+mod secondary;
 use appdock_ui::{AppState, Page, update as app_update};
 use rune::{
     App, AppHandle, AppSpec, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
@@ -58,6 +60,9 @@ fn telemetry_flush() {
 }
 
 static LAST_WINDOW_LEVEL_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
+static EMBEDDED: AtomicBool = AtomicBool::new(false);
+static EMBEDDED_SCREEN: OnceLock<((i32,i32),(u32,u32))> = OnceLock::new();
+static INITIAL_PAGE: AtomicU64 = AtomicU64::new(0);
 static LAST_WINDOW_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static WAS_BIG_PICTURE: AtomicBool = AtomicBool::new(false);
 static RESTORED_SAVED_LAYOUT: AtomicBool = AtomicBool::new(false);
@@ -92,14 +97,23 @@ fn app_icon_png() -> &'static [u8] {
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
-    changed |= restored_saved_layout_once(s, tx);
+    let embedded = EMBEDDED.load(Ordering::Relaxed);
+    #[cfg(all(windows,debug_assertions))]
+    if embedded { changed |= secondary::poll(s,now,tx); }
+    if !embedded {
+        changed |= restored_saved_layout_once(s, tx);
+    } else if s.console.root_rect[2] > 0.0 && INITIAL_PAGE.load(Ordering::Relaxed) > 0 {
+        let page = INITIAL_PAGE.swap(0, Ordering::Relaxed) as usize - 1;
+        s.console_glide_to_page(page.min(s.console.page_count().saturating_sub(1)), tx);
+        changed = true;
+    }
     if !rune::is_headless() {
         changed |= s.sync_scan_cache();
         // Apply the configured window mode (Normal / ToolWindow / DesktopBottom) and always
         // keep normal-mode windows out of a stale WS_EX_TOPMOST state.
         let big_picture = s.big_picture;
         let was_big_picture = WAS_BIG_PICTURE.swap(big_picture, Ordering::Relaxed);
-        let window_mode = s.prefs.window_mode;
+        let window_mode = s.console.desktop_session.window_mode(s.prefs.window_mode);
         let mode_code = window_mode.code();
         let mode_changed = LAST_WINDOW_MODE.swap(mode_code, Ordering::Relaxed) != mode_code;
         let slot = (now.max(0.0) * 4.0) as u64;
@@ -158,6 +172,10 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn setup(s: &mut AppState, waker: rune::Waker) {
+    if EMBEDDED.load(Ordering::Relaxed) {
+        s.big_picture = true;
+        s.embedded_desktop = true;
+    }
     s.dock.set_waker(waker.clone());
     s.set_waker(waker.clone());
     if !rune::is_headless() {
@@ -327,8 +345,12 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.close_detail();
             return true;
         }
-        if s.big_picture {
+        if s.big_picture && !s.embedded_desktop {
             s.exit_big_picture(tx);
+            return true;
+        }
+        if s.console.desktop_session.active() {
+            s.switch_host(appdock_ui::desktop_host::Host::Application, tx);
             return true;
         }
     }
@@ -853,13 +875,21 @@ fn poll_console_tidy_scene(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 
 fn tray_menu() -> Vec<TrayItem> {
     vec![
-        TrayItem::action("toggle-window", appdock_i18n::tr("显示/隐藏窗口")),
+        TrayItem::action("toggle-window", appdock_i18n::tr(if EMBEDDED.load(Ordering::Relaxed) {"副屏桌面设置"} else {"显示/隐藏窗口"})),
+        TrayItem::action("close-surface", appdock_i18n::tr("关闭全部独立桌面")),
         TrayItem::Separator,
         TrayItem::action("quit", appdock_i18n::tr("退出 AppDock")),
     ]
 }
 
 fn toggle_main_window(app: &AppHandle<AppState>, token: Option<String>) {
+    if EMBEDDED.load(Ordering::Relaxed) {
+        app.update(|s, _| {
+            s.settings_section = appdock_ui::SettingsSection::Behavior;
+            s.settings_open = !s.settings_open;
+        });
+        return;
+    }
     if app.is_visible() && app.is_minimized() != Some(true) {
         app.hide();
     } else if let Some(token) = token {
@@ -895,6 +925,7 @@ fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
         TrayEvent::Activate { token } => toggle_main_window(&app, token),
         TrayEvent::Menu(id) => match id.as_str() {
             "toggle-window" => toggle_main_window(&app, None),
+            "close-surface" => app.update(|s, _| s.console.desktop_session.surfaces.close_all()),
             "quit" => app.quit(),
             _ => {}
         },
@@ -909,6 +940,11 @@ fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
 }
 
 fn main() {
+    #[cfg(all(windows,debug_assertions))]
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--secondary-guard")) {
+        if let Err(e)=secondary::guard(){println!("{e}");}
+        return;
+    }
     // 更新器/安装器的预启动开关必须在任何窗口、线程和单实例检查之前处理。
     if handle_version_flag() {
         return;
@@ -940,6 +976,18 @@ fn main() {
             ("home", scene_home),
             ("console", scene_console),
             ("console-apps", scene_console_apps),
+            ("desktop-preview", |s| {
+                s.console.items.clear();
+                s.console.slots.clear();
+                s.console.pinned_apps.clear();
+                s.console.page = 0;
+                s.console.add_system().expect("preview system card");
+                s.switch_host(appdock_ui::desktop_host::Host::WorkArea, &mut Tx::default());
+            }),
+            ("desktop-settings", |s| {
+                scene_settings(s);
+                s.settings_section = appdock_ui::SettingsSection::Behavior;
+            }),
             ("console-edit", scene_console_edit),
             ("console-picker", scene_console_picker),
             ("console-menu", scene_console_menu),
@@ -986,15 +1034,46 @@ fn main() {
         .on_window_geometry(|s: &mut AppState, geometry, tx| {
             s.on_window_geometry(geometry, tx);
             false
+        });
+    let normal = |app: App<AppState>| app.titlebar(rune::Titlebar::new(appdock_ui::components::topbar::TOPBAR_HEIGHT));
+    #[cfg(all(windows,debug_assertions))]
+    let app = if !headless && appdock_core::profile::is_dev() && std::env::var_os("APPDOCK_DEV_SECONDARY_DESKTOP").as_deref()==Some(std::ffi::OsStr::new("1")) {
+        let mut options = rune::WindowOptions::default().windows(|w| w.tool_window(true).skip_taskbar(true));
+        options.borderless=true;
+        options.resizable=false;
+        let quit = app.handle();
+        EMBEDDED.store(true,Ordering::Relaxed);
+        app.window_options(options).on_window(move |window| {
+            let screens:Vec<_> = rune::displays().into_iter().filter(|d| !d.primary).collect();
+            let result = match screens.as_slice() {
+                [d] => window.with_raw_handle(|raw| match raw.as_raw() {
+                    rune::raw_window_handle::RawWindowHandle::Win32(win) => appdock_icons::embed_console(win.hwnd.get(),[d.position.0,d.position.1,d.size.0 as i32,d.size.1 as i32]),
+                    _ => Err("需要 Windows 原生窗口".into()),
+                }).and_then(|r|r),
+                _ => Err("需要唯一的副屏".into()),
+            };
+            if let Err(reason)=result { eprintln!("AppDock desktop: {reason}"); quit.quit(); }
+            else if let [d] = screens.as_slice() { let _ = EMBEDDED_SCREEN.set((d.position,d.size)); }
+        }).on_ready(|_| {
+            if let Ok(value)=std::env::var("APPDOCK_DEV_DESKTOP_PAGE") && let Ok(page)=value.parse::<u32>() {
+                INITIAL_PAGE.store(page as u64,Ordering::Relaxed);
+            }
         })
-        .titlebar(rune::Titlebar::new(
-            appdock_ui::components::topbar::TOPBAR_HEIGHT,
-        ));
+    } else { normal(app) };
+    #[cfg(not(all(windows,debug_assertions)))]
+    let app = normal(app);
     let tray = if headless {
         None
     } else {
         setup_tray(app.handle())
     };
-    app.on_quit(app_on_quit).run();
+    let display_app = app.handle();
+    app.on_displays(move |_, displays| {
+        if let Some(bounds) = EMBEDDED_SCREEN.get() && !displays.iter().any(|d| !d.primary && (d.position,d.size)==*bounds) {
+            display_app.quit();
+            return;
+        }
+        display_app.update(|s, _| s.console.desktop_session.surfaces.close_changed());
+    }).on_quit(app_on_quit).run();
     drop(tray);
 }

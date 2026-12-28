@@ -11,6 +11,7 @@ pub mod art;
 pub mod i18n;
 pub mod assistant;
 pub mod components;
+pub mod desktop_host;
 pub mod console;
 pub mod devctl;
 pub mod icons;
@@ -447,7 +448,7 @@ impl WindowMode {
     pub fn label(self) -> &'static str {
         match self {
             WindowMode::Normal => "普通窗口",
-            WindowMode::ToolWindow => "隐藏任务栏",
+            WindowMode::ToolWindow => "仅托盘",
             WindowMode::DesktopBottom => "桌面底置",
         }
     }
@@ -457,7 +458,7 @@ impl WindowMode {
             WindowMode::Normal => "在任务栏与 Alt+Tab 中正常显示。",
             WindowMode::ToolWindow => "不在任务栏和 Alt+Tab 中显示，仅从右下角托盘菜单退出。",
             WindowMode::DesktopBottom => {
-                "隐藏任务栏与 Alt+Tab，失焦时自动置底，仅从右下角托盘菜单退出。"
+                "AppDock 不出现在任务栏和 Alt+Tab 中，失焦时自动置底。可从托盘菜单退出。"
             }
         }
     }
@@ -558,6 +559,7 @@ pub struct Preferences {
     pub mcp_tool_overrides: std::collections::HashMap<String, String>,
     /// 是否允许发送匿名产品统计；默认开启，可随时关闭。
     pub telemetry_enabled: bool,
+    pub secondary_fill: bool,
 }
 
 impl Default for Preferences {
@@ -580,6 +582,7 @@ impl Default for Preferences {
             mcp_permission_mode: ai::McpPermissionMode::Ask,
             mcp_tool_overrides: std::collections::HashMap::new(),
             telemetry_enabled: true,
+            secondary_fill: false,
         }
     }
 }
@@ -649,6 +652,7 @@ impl Preferences {
             self.mcp_permission_mode.key(),
             u8::from(self.telemetry_enabled),
         );
+        out.push_str(&format!("secondary_fill={}\n", u8::from(self.secondary_fill)));
         let mut names: Vec<&String> = self.mcp_tool_overrides.keys().collect();
         names.sort();
         for name in names {
@@ -710,6 +714,7 @@ impl Preferences {
                         prefs.show_store_apps = v;
                     }
                 }
+                "secondary_fill" => prefs.secondary_fill = flag.unwrap_or(false),
                 "telemetry_enabled" => {
                     if let Some(v) = flag {
                         prefs.telemetry_enabled = v;
@@ -969,6 +974,7 @@ pub struct AppState {
     pub activity_tab: ActivityTab,
     /// 是否处于无边框全屏模式；界面仍是完整的现有 AppDock 页面，只按窗口尺寸整页缩放。
     pub big_picture: bool,
+    pub embedded_desktop: bool,
     /// 上一次交给 Rune `Cx::zoom` 的整页缩放，用于从缩放后的窗口点还原真实窗口尺寸。
     pub(crate) applied_ui_zoom: Cell<f32>,
     /// AI 接入（本地 MCP Server + OpenCode 配置）状态。
@@ -1146,6 +1152,7 @@ impl Default for AppState {
             activity_open: false,
             activity_tab: ActivityTab::Messages,
             big_picture: false,
+            embedded_desktop: false,
             applied_ui_zoom: Cell::new(1.0),
             ai,
             ai_plans: Vec::new(),
@@ -1510,6 +1517,7 @@ impl AppState {
     }
 
     pub fn exit_big_picture(&mut self, tx: &mut Tx) {
+        if self.embedded_desktop { tx.quit(); return; }
         if !self.big_picture {
             return;
         }
@@ -1518,7 +1526,9 @@ impl AppState {
     }
 
     pub fn toggle_big_picture(&mut self, tx: &mut Tx) {
-        if self.big_picture {
+        if self.console.desktop_session.active() {
+            self.switch_host(desktop_host::Host::Application, tx);
+        } else if self.big_picture {
             self.exit_big_picture(tx);
         } else {
             self.enter_big_picture(tx);
@@ -3510,7 +3520,7 @@ impl AppState {
     }
 
     pub(crate) fn console_dock_visible(&self) -> bool {
-        !self.console.edit_mode
+        self.console.desktop_session.show_dock() && !self.console.edit_mode
             && self
                 .console
                 .pinned_apps
@@ -3541,7 +3551,7 @@ impl AppState {
     }
 
     pub(crate) fn console_dock_drop_hit(&self, pointer: [f32; 2]) -> bool {
-        if self.console.edit_mode {
+        if self.console.edit_mode || !self.console.desktop_session.show_dock() {
             return false;
         }
         let [x, y, w, h] = self.console_dock_drop_zone();
@@ -3564,7 +3574,7 @@ impl AppState {
     }
 
     pub(crate) fn console_dock_dragging_app(&self) -> bool {
-        if self.console.edit_mode {
+        if self.console.edit_mode || !self.console.desktop_session.show_dock() {
             return false;
         }
         if self.console.folder_drag.is_some() {
@@ -9732,6 +9742,8 @@ mod preference_tests {
             layout_tidy_animation: true,
             layout_tidy_speed: 0.7,
             window_mode: WindowMode::DesktopBottom,
+            telemetry_enabled: false,
+            secondary_fill: true,
             mcp_permission_mode: ai::McpPermissionMode::Full,
             mcp_tool_overrides: std::collections::HashMap::from([
                 ("plan_updates".to_string(), "direct".to_string()),
@@ -10410,6 +10422,29 @@ mod preference_tests {
             name.to_string(),
             appdock_core::AppSource::Registry,
         ));
+    }
+
+    #[test]
+    fn desktop_host_hidden_dock_releases_space_and_rejects_drops() {
+        use crate::desktop_host::Host;
+        let mut s = AppState::default();
+        let mut tx = rune::Tx::default();
+        s.console.pinned_apps = vec!["sample".into()];
+        s.console.desktop_session.hide_dock = true;
+        s.switch_host(Host::WorkArea, &mut tx);
+        let [x, y, w, h] = s.console_dock_drop_zone();
+        let center = [x + w * 0.5, y + h * 0.5];
+        assert!(!s.console.bottom_bar_reserved());
+        assert!(!s.console_dock_drop_hit(center));
+        s.console.edit_mode = true;
+        assert!(s.console.bottom_bar_reserved());
+        s.console.edit_mode = false;
+        s.toggle_big_picture(&mut tx);
+        assert!(!s.big_picture);
+        assert!(!s.console.desktop_session.active());
+        assert!(s.console.bottom_bar_reserved());
+        assert!(s.console_dock_drop_hit(center));
+        assert_eq!(s.console.pinned_apps, ["sample"]);
     }
 
     #[test]

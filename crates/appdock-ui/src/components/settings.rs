@@ -1049,11 +1049,74 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .wrap()
                 .px(2.0),
         );
-    let behavior = col()
-        .w_full()
-        .gap(8.0)
-        .child(window_mode_section)
-        .child(save_layout_section)
+    use crate::desktop_host::Host;
+    let session = &s.console.desktop_session;
+    let mut choices = row().w_full().flex_wrap().gap(6.0);
+    for (key, host) in [
+        ("host-window", Host::Application),
+        ("host-floating", Host::Floating),
+        ("host-work-area", Host::WorkArea),
+    ] {
+        let selected = session.host() == host;
+        let mut button = surface_button(key, host.label(), !s.big_picture);
+        if selected {
+            button = button.fill(accent.alpha(0.14)).border(1.0, accent.alpha(0.5));
+        } else if !s.big_picture {
+            button = button.on_press(move |s: &mut AppState, tx: &mut Tx| s.switch_host(host, tx));
+        }
+        choices = choices.child(button);
+    }
+    let hint = if s.big_picture {
+        "请先按 F11 退出全屏，再选择桌面预览。"
+    } else {
+        "小窗或铺满当前屏幕，失焦后置底。预览共享控制台布局，编辑会保存。按 Esc 返回应用窗口。Windows 任务栏与桌面图标保持原样。"
+    };
+    let preview = col().w_full().gap(6.0)
+        .child(section_label("桌面预览 · 仅本次运行"))
+        .child(choices)
+        .child(text(hint).font(T_MICRO).color(muted()).wrap())
+        .child(toggle_row("preview-dock", "独立桌面与预览显示固定应用栏", !session.hide_dock, accent,
+            |s| s.console.desktop_session.hide_dock = !s.console.desktop_session.hide_dock))
+        .child(toggle_row("preview-assistant", "预览时显示小坞", !session.hide_assistant, accent,
+            |s| s.console.desktop_session.hide_assistant = !s.console.desktop_session.hide_assistant));
+    let mut surface = col().w_full().gap(6.0).child(section_label("独立桌面 · 实验性"));
+    if cfg!(windows) && !s.embedded_desktop && s.settings_section == SettingsSection::Behavior {
+        let mut screens = row().w_full().flex_wrap().gap(6.0);
+        for (i, display) in rune::displays().into_iter().enumerate() {
+            let running = session.surfaces.contains(display.position);
+            let label = format!("{}{} {} · {} × {}", if running { "关闭" } else { "开启" }, if display.primary { "主屏" } else { "副屏" }, i+1, display.size.0, display.size.1);
+            screens = screens.child(el().key(format!("surface-screen-{i}"))
+                .role("button").label(label.clone()).cursor(Cursor::Pointer).focusable(true).press_on_return()
+                .h(36.0).px(12.0).radius(9.0).center().fill(if running {accent.alpha(0.18)} else {overlay(0.06)}).hover_fill(overlay(0.12))
+                .child(text(label).font(T_SMALL).color(foreground()))
+                .on_press(move |s: &mut AppState, tx: &mut Tx| crate::components::console::surface::toggle(s,tx,display.id.clone(),display.position)));
+        }
+        surface = surface.child(text("可同时开启多个屏幕，各自翻页。组件仅展示，编辑请回控制台。点击屏幕右上角关闭，或从托盘全部关闭。")
+            .font(T_MICRO).color(muted()).wrap()).child(screens);
+    }
+    let mut behavior = col().w_full().gap(8.0);
+    if s.embedded_desktop {
+        let fill = s.prefs.secondary_fill;
+        let mut modes = row().w_full().gap(6.0).flex_wrap();
+        for (key, label, value) in [("secondary-compact", "紧凑 Dock", false), ("secondary-fill", "铺满副屏", true)] {
+            let mut button = surface_button(key, label, true);
+            if fill == value {
+                button = button.fill(accent.alpha(0.16)).border(1.0, accent.alpha(0.5));
+            }
+            modes = modes.child(button.on_press(move |s: &mut AppState| s.set_secondary_fill(value)));
+        }
+        behavior = behavior.child(section_label("副屏桌面 · 窗口最大化时")).child(modes)
+            .child(text(if fill { "窗口铺满副屏。鼠标移至屏幕底边中央唤出应用栏。" } else {
+                "在副屏底部预留区显示小图标，窗口还原后恢复桌面大图标。"
+            }).font(T_SMALL).color(text2()).wrap())
+            .child(text("仅影响副屏。切换后，已最大化的窗口可能需要还原再最大化。")
+                .font(T_MICRO).color(muted()).wrap());
+    }
+    if !s.embedded_desktop { behavior = behavior.child(surface).child(preview); }
+    if !session.active() && !s.embedded_desktop {
+        behavior = behavior.child(window_mode_section).child(save_layout_section);
+    }
+    let behavior = behavior
         .child(section_label("扫描与运行"))
         .child(
             col()
@@ -1097,7 +1160,11 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     };
     let big_picture_btn = surface_button(
         "settings-big-picture",
-        if s.big_picture {
+        if s.embedded_desktop {
+            "退出副屏桌面"
+        } else if session.active() {
+            "退出桌面预览"
+        } else if s.big_picture {
             "退出全屏"
         } else {
             "全屏模式"

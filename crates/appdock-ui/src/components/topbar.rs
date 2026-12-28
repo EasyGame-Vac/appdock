@@ -298,7 +298,8 @@ fn actions(s: &AppState) -> El {
             }
         },
     );
-    let fullscreen = s.big_picture;
+    let preview = s.console.desktop_session.active();
+    let fullscreen = s.big_picture || preview;
     let big_picture_btn = action_button(
         "topbar-big-picture",
         if fullscreen {
@@ -306,8 +307,12 @@ fn actions(s: &AppState) -> El {
         } else {
             &icons::FULLSCREEN
         },
-        if fullscreen { "退出全屏" } else { "全屏模式" }.into(),
-        if fullscreen {
+        if s.embedded_desktop { "退出副屏桌面" } else if preview { "退出桌面预览" } else if fullscreen { "退出全屏" } else { "全屏模式" }.into(),
+        if s.embedded_desktop {
+            "退出副屏桌面并关闭开发版（F11）"
+        } else if preview {
+            "退出桌面预览（F11）"
+        } else if fullscreen {
             "退出全屏（F11）"
         } else {
             "全屏显示当前界面（F11）"
@@ -560,8 +565,29 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
         .modal_exempt(true)
         .fill(ui_surface(topbar_bg(), 0.92))
         .border_sides([0.0, 0.0, 1.0, 0.0], overlay(0.08));
-    if !s.big_picture {
+    if !s.big_picture && s.console.desktop_session.host() != crate::desktop_host::Host::WorkArea {
         bar = bar.window_drag();
+    }
+    if s.console.desktop_session.active() && s.page == crate::Page::Console && s.detail_app.is_none() {
+        bar = bar.fill(ui_surface(topbar_bg(), 0.65))
+            .child(brand())
+            .child(page_selector(s))
+            .child(spacer());
+        if !s.console.edit_mode {
+            bar = bar.child(console_actions());
+        }
+        return bar.child(action_button(
+            "preview-settings", &icons::GEAR, "桌面预览设置".into(), "桌面预览设置",
+            s.settings_open, None, |s, _| {
+                let open = !s.settings_open;
+                s.close_all_overlays();
+                s.settings_open = open;
+                s.settings_section = crate::SettingsSection::Behavior;
+            },
+        )).child(action_button(
+            "preview-exit", &icons::EXIT_FULLSCREEN, "退出桌面预览".into(), "退出桌面预览（Esc）",
+            false, None, |s, tx| s.switch_host(crate::desktop_host::Host::Application, tx),
+        ));
     }
     bar = bar.child(brand()).child(page_selector(s));
     if let Some((plugin_id, page_id)) = s.active_external_plugin_page()

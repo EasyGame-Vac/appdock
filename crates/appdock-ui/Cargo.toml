@@ -9,6 +9,7 @@ appdock-core.workspace = true
 appdock-i18n.workspace = true
 appdock-media.workspace = true
 rune.workspace = true
+appdock-icons.workspace = true
 rune-update.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
