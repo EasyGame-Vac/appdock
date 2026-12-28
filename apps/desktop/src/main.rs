@@ -7,8 +7,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use appdock_core::{ToastIcon, ToastKind};
-#[cfg(all(windows,debug_assertions))]
-mod secondary;
 use appdock_ui::{AppState, Page, update as app_update};
 use rune::{
     App, AppHandle, AppSpec, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
@@ -97,9 +95,8 @@ fn app_icon_png() -> &'static [u8] {
 
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.dock.tick(now);
+    if !rune::is_headless() {changed |= s.poll_bar_windows(now);}
     let embedded = EMBEDDED.load(Ordering::Relaxed);
-    #[cfg(all(windows,debug_assertions))]
-    if embedded { changed |= secondary::poll(s,now,tx); }
     if !embedded {
         changed |= restored_saved_layout_once(s, tx);
     } else if s.console.root_rect[2] > 0.0 && INITIAL_PAGE.load(Ordering::Relaxed) > 0 {
@@ -197,7 +194,9 @@ fn restored_saved_layout_once(s: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     }
     RESTORED_SAVED_LAYOUT.store(true, Ordering::Relaxed);
-    s.apply_saved_layout_on_startup(tx)
+    let layout = s.apply_saved_layout_on_startup(tx);
+    let host = s.restore_persisted_host(tx);
+    layout || host
 }
 
 fn app_on_quit(s: &mut AppState, _tx: &mut Tx) {
@@ -885,7 +884,7 @@ fn tray_menu() -> Vec<TrayItem> {
 fn toggle_main_window(app: &AppHandle<AppState>, token: Option<String>) {
     if EMBEDDED.load(Ordering::Relaxed) {
         app.update(|s, _| {
-            s.settings_section = appdock_ui::SettingsSection::Behavior;
+            s.settings_section = appdock_ui::SettingsSection::Desktop;
             s.settings_open = !s.settings_open;
         });
         return;
@@ -940,9 +939,8 @@ fn setup_tray(app: AppHandle<AppState>) -> Option<Tray> {
 }
 
 fn main() {
-    #[cfg(all(windows,debug_assertions))]
     if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--secondary-guard")) {
-        if let Err(e)=secondary::guard(){println!("{e}");}
+        // Retired helper argument must never start a second console.
         return;
     }
     // 更新器/安装器的预启动开关必须在任何窗口、线程和单实例检查之前处理。
@@ -986,7 +984,7 @@ fn main() {
             }),
             ("desktop-settings", |s| {
                 scene_settings(s);
-                s.settings_section = appdock_ui::SettingsSection::Behavior;
+                s.settings_section = appdock_ui::SettingsSection::Desktop;
             }),
             ("console-edit", scene_console_edit),
             ("console-picker", scene_console_picker),
@@ -1042,21 +1040,28 @@ fn main() {
         options.borderless=true;
         options.resizable=false;
         let quit = app.handle();
+        let picker = app.handle();
         EMBEDDED.store(true,Ordering::Relaxed);
         app.window_options(options).on_window(move |window| {
             let screens:Vec<_> = rune::displays().into_iter().filter(|d| !d.primary).collect();
             let result = match screens.as_slice() {
                 [d] => window.with_raw_handle(|raw| match raw.as_raw() {
-                    rune::raw_window_handle::RawWindowHandle::Win32(win) => appdock_icons::embed_console(win.hwnd.get(),[d.position.0,d.position.1,d.size.0 as i32,d.size.1 as i32]),
+                    rune::raw_window_handle::RawWindowHandle::Win32(win) => {
+                        let ((x,y),(w,h)) = d.work_area();
+                        appdock_icons::embed_console(win.hwnd.get(),[x,y,w as i32,h as i32])
+                    }
                     _ => Err("需要 Windows 原生窗口".into()),
                 }).and_then(|r|r),
                 _ => Err("需要唯一的副屏".into()),
             };
             if let Err(reason)=result { eprintln!("AppDock desktop: {reason}"); quit.quit(); }
-            else if let [d] = screens.as_slice() { let _ = EMBEDDED_SCREEN.set((d.position,d.size)); }
-        }).on_ready(|_| {
+            else if let [d] = screens.as_slice() { let _ = EMBEDDED_SCREEN.set(d.work_area()); }
+        }).on_ready(move |_| {
             if let Ok(value)=std::env::var("APPDOCK_DEV_DESKTOP_PAGE") && let Ok(page)=value.parse::<u32>() {
                 INITIAL_PAGE.store(page as u64,Ordering::Relaxed);
+            }
+            if std::env::var_os("APPDOCK_DEV_OPEN_PICKER").as_deref()==Some(std::ffi::OsStr::new("1")) {
+                picker.update(|s,tx|s.show_picker(tx));
             }
         })
     } else { normal(app) };
@@ -1068,8 +1073,18 @@ fn main() {
         setup_tray(app.handle())
     };
     let display_app = app.handle();
+    #[cfg(windows)]
+    let _foreground_tracker = if headless { None } else {
+        match appdock_icons::dock_windows::ForegroundTracker::start() {
+            Ok(tracker) => Some(tracker),
+            Err(e) => {
+                display_app.update(move |s,_| s.bar_error(format!("无法跟踪最近窗口，将按窗口层级选择：{e}")));
+                None
+            }
+        }
+    };
     app.on_displays(move |_, displays| {
-        if let Some(bounds) = EMBEDDED_SCREEN.get() && !displays.iter().any(|d| !d.primary && (d.position,d.size)==*bounds) {
+        if let Some(bounds) = EMBEDDED_SCREEN.get() && !displays.iter().any(|d| !d.primary && d.work_area()==*bounds) {
             display_app.quit();
             return;
         }

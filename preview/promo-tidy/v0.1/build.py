@@ -47,22 +47,25 @@ NAVY = (8, 14, 32)
 
 # ---------------------------------------------------------------- 文案 / 逐句
 # 首段从 0.0s 合成，其余段起点由上一段配音实际时长 + min_gap 推导。
-# 2026-12-25 重写：不再讲解动画制作过程，改为「未来桌面系统」愿景叙事。
+# 2026-12-25 重写：完整链路（乱桌面 → 对话框说「以 XX 风格整理桌面」→ 确认 → 小坞整理），
+# 实机段占主时长，旁白只描述用户视角的体验，不讲解动画制作过程。
 LINES = [
     {"id": "hook", "text": "如果桌面，也能有自己的秩序？", "min_gap": 0.12},
     {"id": "vision", "text": "桌面不只是放下图标，而是每天都会更新的数字空间。", "min_gap": 0.10},
-    {"id": "tidy", "text": "让小坞接过整理，桌面自己回到秩序。", "min_gap": 0.10},
-    {"id": "feature", "text": "早晚的节奏不同，整理的手感想调就调。", "min_gap": 0.12},
+    {"id": "say", "text": "在小坞里说一句：以「工作 / 娱乐分区」风格整理桌面。", "min_gap": 0.10},
+    {"id": "confirm", "text": "先看预览，确认之后，小坞一件一件把桌面摆好。", "min_gap": 0.10},
     {"id": "end", "text": "AppDock 开源免费，GitHub 搜索 EasyGame-Vac 斜杠 appdock，一起把桌面带向未来。", "min_gap": 0.1},
 ]
 DURATION = 29.0
-END_START = 20.2
+# 实机流程段（从 tidy 段开始）占 20s：与 real/tidy_scene_v12.mp4 时间线对齐；
+# 片尾 22.3s 开始，给 end 配音（6.4s）留到 28.7s 收尾。
+END_START = 22.3
 # 字幕分段规则：按句读拆成 ≤16 字的屏幕行（保持配音一次生成，节奏自然）。
 SPLIT = {
     "hook": ["如果桌面", "也能有自己的秩序？"],
     "vision": ["桌面不只是放下图标", "而是每天都会更新的数字空间"],
-    "tidy": ["让小坞接过整理", "桌面自己回到秩序"],
-    "feature": ["早晚的节奏不同", "整理的手感，想调就调"],
+    "say": ["在小坞里说一句", "以「工作 / 娱乐分区」风格整理桌面"],
+    "confirm": ["先看预览，确认之后", "小坞一件一件把桌面摆好"],
     "end": ["AppDock 开源免费", "GitHub 搜索 EasyGame-Vac/appdock", "一起把桌面，带向未来"],
 }
 
@@ -184,7 +187,8 @@ def build_timeline() -> dict:
         sr, x = parse_aac_or_wav(DIALOG / f"{ln['id']}.wav")
         lead, tail = speech_window(ln["id"])
         dur = tail - lead + 0.12
-        start = max(cursor, 0.12)
+        # 片尾配音对齐 END_START：把「end」这一句压到片尾画面上（否则会提前播完）。
+        start = END_START + 0.15 if ln["id"] == "end" else max(cursor, 0.12)
         end = start + dur
         # 屏幕短句：按各短句的语音时长比例分配时间（长英文词按权重折算）
         parts = SPLIT.get(ln["id"], [ln["text"]])
@@ -242,9 +246,9 @@ def build_timeline() -> dict:
         "ending_start": END_START,
     }
     last_say = data["lines"][-1]["say_end"]
-    if last_say > DURATION - 0.4:
-        raise RuntimeError(f"配音排到 {last_say}s，片尾只剩 {DURATION - last_say:.2f}s（至少 0.4s）")
-    if last_say > END_START:
+    if last_say > DURATION - 0.1:
+        raise RuntimeError(f"配音排到 {last_say}s，片尾只剩 {DURATION - last_say:.2f}s（至少 0.1s）")
+    if last_say > END_START and data["lines"][-1]["id"] != "end":
         data["ending_start"] = round(last_say + 0.05, 3)
         END_START_SETTING[0] = data["ending_start"]
     P.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -535,11 +539,15 @@ def tidy_timeline(start: float) -> list[tuple[float, str, dict]]:
 
 
 def tidy_event_times() -> list[tuple[float, str]]:
-    # 整理舞台起点 = 画面 tidy 段起点 + 0.1（与 render_scenes.TIDY_START 一致）
+    """整理动画的拟音时间点：录屏（real/tidy_scene_v12.mp4）中 6.93s 点击「应用排序」后
+    开始真实整理动画（0.85×，从 appear 到 leave 共 ~6.9s）。画面 tidy 段起点 = 7.65s
+    （实机录屏从 0.1s 处开始播放，即 7.65s 处对应录屏 0.1s）。"""
     lines = json.loads(P.read_text(encoding="utf-8"))["lines"]
-    tidy_line = next(l for l in lines if l["id"] == "tidy")
-    start = tidy_line["start"] - 0.12 + 0.1
-    return [(t, kind) for t, kind, _ in tidy_timeline(start)]
+    tidy_start = 7.65  # 与 render_scenes.tidy_begin() 一致
+    # 录屏 6.93s 应用 → 动画 6.93s 开始；换算到成片时间并叠加 0.1s 偏移（录屏 0.1s = 成片 tidy_start）
+    record_apply = 6.93
+    base = tidy_start + (record_apply - 0.1)
+    return [(base + (t - 0.0), kind) for t, kind, _ in tidy_timeline(0.0)]
 
 
 # ---------------------------------------------------------------- 混音

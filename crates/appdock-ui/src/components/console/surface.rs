@@ -217,6 +217,13 @@ pub fn toggle(s: &mut AppState, tx: &mut Tx, id: Option<rune::DisplayId>, positi
         })
         .on_open_failed(|s, reason, _| failed(s, reason))
         .on_close(|s, tx| {
+            if s.console
+                .app_menu
+                .as_ref()
+                .is_some_and(|m| m.owner.as_deref() == tx.window_key())
+            {
+                s.console_close_app_menu();
+            }
             s.console
                 .desktop_session
                 .surfaces
@@ -264,7 +271,7 @@ fn button(
         .on_press(action)
 }
 
-fn launcher(s: &AppState, ids: &[String], width: f32, height: f32) -> El {
+fn launcher(s: &AppState, ids: &[String], width: f32, height: f32, folder: bool) -> El {
     let layout = dock_layout(width - 60.0, ids.len());
     let side = layout.icon.min((height * 0.69).max(12.0));
     let content = (side + layout.gap) * ids.len() as f32 - layout.gap + 8.0;
@@ -284,27 +291,52 @@ fn launcher(s: &AppState, ids: &[String], width: f32, height: f32) -> El {
         let Some(app) = s.dock.app(id) else {
             continue;
         };
-        let launch = id.clone();
-        bar = bar.child(
-            el().key(format!("surface-icon-{id}"))
-                .role("button")
-                .label(app.name.clone())
-                .help(app.name.clone())
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .size(side, side)
-                .shrink_by(0.0)
-                .hover_scale(1.06)
-                .child(crate::art::app_icon_tile(
+        let dragging = s
+            .console
+            .dock_drag
+            .as_ref()
+            .is_some_and(|d| d.active && &d.app_id == id);
+        let mut tile = el()
+            .key(format!("surface-icon-{id}"))
+            .role("button")
+            .label(app.name.clone())
+            .help(app.name.clone())
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .size(side, side)
+            .shrink_by(0.0)
+            .hover_group()
+            .press_group()
+            .hover_motion(theme::HOVER_IN, theme::HOVER_OUT)
+            .press_motion(theme::PRESS_IN, theme::PRESS_OUT)
+            .opacity(if dragging { 0.55 } else { 1.0 })
+            .center()
+            .child(
+                super::app_icon::shell(
                     s,
                     app,
                     side,
-                    side * 0.28,
-                    side * 0.345,
-                ))
-                .on_press(move |s: &mut AppState| s.console_launch_app(&launch)),
-        );
+                    &format!("surface-icon-visual-{id}"),
+                    true,
+                )
+                .inert(),
+            );
+        if folder {
+            let launch = id.clone();
+            tile = super::app_icon::attach_menu(tile, id).on_press(move |s: &mut AppState, _: &mut Tx| {
+                s.app_icon_press(&launch, None);
+            });
+        } else {
+            tile = crate::bottom_bar::bind(
+                tile,
+                id,
+                side + layout.gap,
+                false,
+                s.console.is_pinned(id),
+            );
+        }
+        bar = bar.child(tile);
     }
     bar
 }
@@ -381,7 +413,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         match &item.kind {
             DeskItemKind::App { app_id } => {
                 let launch = app_id.clone();
-                tile = tile
+                tile = super::app_icon::attach_menu(tile, app_id)
                     .role("button")
                     .label(
                         s.dock
@@ -392,7 +424,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .cursor(Cursor::Pointer)
                     .focusable(true)
                     .press_on_return()
-                    .on_press(move |s: &mut AppState| s.console_launch_app(&launch));
+                    .hover_group()
+                    .press_group()
+                    .hover_motion(theme::HOVER_IN, theme::HOVER_OUT)
+                    .press_motion(theme::PRESS_IN, theme::PRESS_OUT)
+                    .on_press(move |s: &mut AppState, _: &mut Tx| {
+                        s.app_icon_press(&launch, None);
+                    });
             }
             DeskItemKind::Folder { name, .. } => {
                 let id = item.id;
@@ -474,8 +512,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             row()
                 .pin(Some(0.0), None, Some(0.0), Some(12.0))
                 .justify_center()
-                .child(launcher(s, ids, width, 72.0)),
+                .child(launcher(s, ids, width, 72.0, folder.is_some())),
         );
+    }
+    if s.console.app_menu.as_ref().is_some_and(|m|m.owner.as_deref()==cx.window_key()) {
+        root=root.child(super::overlays::app_action_menu_in(s,[0.0,0.0,width,height]));
     }
     root.child(
         header.child(button("surface-close", "关闭独立桌面", |_, tx| {
@@ -484,7 +525,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     )
 }
 
-pub fn compact(s: &AppState, width: f32, height: f32) -> El {
+pub fn compact(s: &AppState, width: f32, height: f32, _owner: &str) -> El {
     let ids = super::dock_ids(s);
     let mut strip = row()
         .key("secondary-strip")
@@ -500,14 +541,14 @@ pub fn compact(s: &AppState, width: f32, height: f32) -> El {
                 .color(foreground()),
         );
     } else {
-        strip = strip.child(launcher(s, &ids, width, height));
+        strip = strip.child(launcher(s, &ids, width, height, false));
     }
     strip
 }
 
 pub fn edge_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let (w, h) = cx.window_size();
-    compact(s, w, h)
+    compact(s, w, h, "secondary-edge")
 }
 
 #[cfg(test)]

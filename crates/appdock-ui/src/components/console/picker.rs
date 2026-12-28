@@ -542,8 +542,7 @@ fn picker_counts(s: &AppState) -> (usize, usize) {
     (apps, widgets)
 }
 
-pub fn widget_picker(s: &AppState, viewport: Viewport) -> El {
-    let (sheet_w, sheet_h) = viewport.fit_dialog(1020.0, 720.0);
+fn picker_sheet(s: &AppState, sheet_w: f32, sheet_h: f32) -> El {
     let filter = s.console.picker_filter;
     let query = s.console.picker_search.text.trim().to_lowercase();
     let (app_count, widget_count) = picker_counts(s);
@@ -619,7 +618,7 @@ pub fn widget_picker(s: &AppState, viewport: Viewport) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(body);
 
-    let sheet = col().key("widget-picker")
+    col().key("widget-picker")
         .role("dialog")
         .label("添加")
         .w(sheet_w)
@@ -630,7 +629,12 @@ pub fn widget_picker(s: &AppState, viewport: Viewport) -> El {
         .border(1.0, overlay(0.12))
         .shadow(22.0, 60.0, black(if is_dark() { 0.55 } else { 0.20 }))
         .child(fixed_header)
-        .child(body_scroll);
+        .child(body_scroll)
+}
+
+pub fn widget_picker(s: &AppState, viewport: Viewport) -> El {
+    let (sheet_w, sheet_h) = viewport.fit_dialog(1020.0, 720.0);
+    let sheet = picker_sheet(s, sheet_w, sheet_h);
 
     col().key("widget-picker-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -643,4 +647,102 @@ pub fn widget_picker(s: &AppState, viewport: Viewport) -> El {
         })
         .transition(bottom_sheet_transition())
         .child(sheet)
+}
+
+// A child of Explorer does not own the foreground top-level window. Give the
+// picker its own activatable HWND and IME context, sharing only the app state.
+fn picker_window_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
+    let (w, h) = cx.window_size();
+    el().w_full().h_full().fill(modal_bg()).child(picker_sheet(s, w, h))
+}
+
+fn picker_poll(s: &mut AppState, _: f64, tx: &mut Tx) -> bool {
+    if !s.console.picker_open {
+        tx.close_window();
+        return false;
+    }
+    if std::mem::take(&mut s.console.desktop_session.focus_picker) {
+        tx.focus("picker-search", true);
+        return true;
+    }
+    false
+}
+
+fn picker_failed(s: &mut AppState, reason: &str, _: &mut Tx) {
+    s.console_close_picker();
+    let _ = s.notify(crate::Notice::error(crate::ActivitySource::host("控制台"),
+        "打开添加面板失败", "无法打开添加面板，请查看活动中心", reason.to_owned()).key("desktop-picker"));
+}
+
+impl AppState {
+    pub fn show_picker(&mut self, tx: &mut Tx) {
+        if !self.embedded_desktop {
+            self.console_open_picker();
+            tx.focus("picker-search", true);
+            return;
+        }
+        if let Some(window) = &self.console.desktop_session.picker_window {
+            self.console.picker_open = true;
+            self.console.desktop_session.focus_picker = true;
+            window.open();
+            return;
+        }
+        let mut screens = rune::displays().into_iter().filter(|d| !d.primary);
+        let (Some(screen), None) = (screens.next(), screens.next()) else {
+            return picker_failed(self, "无法确定唯一副屏", tx);
+        };
+        let ((x, y), (width, height)) = screen.work_area();
+        let scale = screen.scale;
+        let w = ((1020.0 * scale) as u32).min(width.saturating_sub(32));
+        let h = ((720.0 * scale) as u32).min(height.saturating_sub(32));
+        if w == 0 || h == 0 { return picker_failed(self, "副屏工作区过小", tx); }
+        let mut options = rune::WindowOptions::default();
+        options.borderless = true;
+        options.resizable = false;
+        options.min_size = Some((0.0, 0.0));
+        options.physical_size = Some((w,h));
+        options.position = Some((x+((width-w)/2) as i32, y+(height-h) as i32));
+        let spec = rune::SharedWindowSpec::new("desktop-picker", "AppDock · 添加", (1020.0,720.0), picker_window_view)
+            .options(options)
+            .poll(picker_poll)
+            .on_key(|s, event, tx| {
+                if !matches!(event.key, rune::Key::Escape) {return false;}
+                s.console_close_picker();
+                tx.close_window();
+                true
+            })
+            .on_open_failed(picker_failed)
+            .on_close(|s, _| {
+                s.console.desktop_session.picker_window = None;
+                s.console.desktop_session.focus_picker = false;
+                s.console_close_picker();
+            });
+        self.console_open_picker();
+        self.console.desktop_session.focus_picker = true;
+        self.console.desktop_session.picker_window = Some(tx.open_shared_window(spec));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_ime_preedit_commit_and_close() {
+        let mut s=AppState::default();
+        s.console_open_picker();
+        s.console.desktop_session.focus_picker=true;
+        let mut rt=rune::Runtime::new(s,picker_window_view,(1020.0,720.0),rune::Env::new(true,1.0));
+        rt.set_window_key(Some("desktop-picker"));
+        rt.frame(0.0);
+        rt.update(|s,tx| {picker_poll(s,0.0,tx);});
+        rt.frame(0.016);
+        rt.ime(rune::Ime::Preedit("weixin".into(),Some((6,6)),vec![]));
+        rt.frame(0.016);
+        rt.ime(rune::Ime::Commit("微信".into()));
+        rt.frame(0.016);
+        assert_eq!(rt.state.console.picker_search.text,"微信");
+        rt.state.console_close_picker();
+        assert!(rt.state.console.picker_search.text.is_empty());
+    }
 }

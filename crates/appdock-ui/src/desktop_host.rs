@@ -1,4 +1,5 @@
-//! Session-only presentation of the shared console. Never change Explorer or saved window preferences.
+//! Presentation host of the shared console. Window/Explorer ownership stays session-only,
+//! while the selected host and preview visibility are persisted in settings.ini.
 use crate::{AppState, Page, WindowMode};
 use rune::Tx;
 
@@ -18,12 +19,34 @@ impl Host {
             Self::WorkArea => "铺满工作区",
         }
     }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::Floating => "floating",
+            Self::WorkArea => "workarea",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "application" | "window" | "app" => Some(Self::Application),
+            "floating" | "small" => Some(Self::Floating),
+            "workarea" | "work_area" | "fill" => Some(Self::WorkArea),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct DesktopSession {
+    pub(crate) picker_window: Option<rune::WindowHandle>,
+    pub(crate) focus_picker: bool,
+    pub running_ids: Vec<String>,
+    pub(crate) next_window_scan: f64,
     pub compact_height: f32,
     pub edge_dock: Option<rune::WindowHandle>,
+    pub edge_pressed: bool,
     pub surfaces: crate::components::console::surface::Surfaces,
     host: Host,
     original_maximized: bool,
@@ -83,12 +106,42 @@ impl AppState {
         );
     }
 
-    pub fn set_secondary_fill(&mut self, fill: bool) {
-        let previous = self.prefs.secondary_fill;
-        self.prefs.secondary_fill = fill;
-        if let Err(reason) = self.prefs.save() {
-            self.prefs.secondary_fill = previous;
-            self.secondary_error(reason.to_string());
+    /// Mirror persisted preview visibility into the runtime session.
+    pub fn sync_preview_preferences(&mut self) {
+        self.console.desktop_session.hide_dock = !self.prefs.preview_show_dock;
+        self.console.desktop_session.hide_assistant = !self.prefs.preview_show_assistant;
+    }
+
+    pub fn set_preview_show_dock(&mut self, show: bool) {
+        if self
+            .update_prefs(|prefs| prefs.preview_show_dock = show)
+            .is_ok()
+        {
+            self.console.desktop_session.hide_dock = !show;
+        }
+    }
+
+    pub fn set_preview_show_assistant(&mut self, show: bool) {
+        if self
+            .update_prefs(|prefs| prefs.preview_show_assistant = show)
+            .is_ok()
+        {
+            self.console.desktop_session.hide_assistant = !show;
+        }
+    }
+
+    fn apply_host(&mut self, next: Host, tx: &mut Tx) {
+        if self
+            .console
+            .desktop_session
+            .switch(next, tx.window_maximized())
+        {
+            tx.toggle_maximized();
+        }
+        if next == Host::Application {
+            self.close_all_overlays();
+        } else {
+            self.go_page(Page::Console);
         }
     }
 
@@ -97,12 +150,33 @@ impl AppState {
             return;
         }
         if self
-            .console
-            .desktop_session
-            .switch(next, tx.window_maximized())
+            .update_prefs(|prefs| prefs.desktop_host = next)
+            .is_err()
         {
-            tx.toggle_maximized();
+            return;
         }
+        self.apply_host(next, tx);
+    }
+
+    /// Restore the persisted presentation host once after the window exists.
+    pub fn restore_persisted_host(&mut self, tx: &mut Tx) -> bool {
+        if self.embedded_desktop || self.big_picture {
+            return false;
+        }
+        let target = self.prefs.desktop_host;
+        if target == Host::Application || self.console.desktop_session.host() == target {
+            return false;
+        }
+        self.apply_host(target, tx);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn switch_host_without_save(&mut self, next: Host) {
+        if self.console.desktop_session.host() == next {
+            return;
+        }
+        let _ = self.console.desktop_session.switch(next, false);
         if next == Host::Application {
             self.close_all_overlays();
         } else {
@@ -132,6 +206,20 @@ mod tests {
                 assert_eq!(session.window_mode(preference), preference);
             }
         }
+    }
+
+    #[test]
+    fn persisted_host_keys_and_startup_restore() {
+        for host in [Host::Application, Host::Floating, Host::WorkArea] {
+            assert_eq!(Host::from_key(host.key()), Some(host));
+        }
+        assert_eq!(Host::from_key("unknown"), None);
+        let mut s = AppState::default();
+        s.prefs.desktop_host = Host::WorkArea;
+        let mut tx = Tx::default();
+        assert!(s.restore_persisted_host(&mut tx));
+        assert_eq!(s.console.desktop_session.host(), Host::WorkArea);
+        assert!(!s.restore_persisted_host(&mut tx));
     }
 
     #[test]

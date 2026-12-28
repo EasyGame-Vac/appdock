@@ -700,6 +700,9 @@ pub enum DeskMenuTarget {
 /// 桌面项操作菜单状态：锚定到对象矩形或指针位置（Dock / 指针右键）。
 #[derive(Clone, Debug)]
 pub struct AppMenuState {
+    pub owner: Option<String>,
+    #[cfg(windows)]
+    pub windows: Vec<appdock_icons::dock_windows::Window>,
     pub target: DeskMenuTarget,
     pub item_id: Option<u64>,
     pub anchor: [f32; 4],
@@ -822,7 +825,9 @@ pub struct DockDrag {
     pub app_id: String,
     pub pointer: [f32; 2],
     pub active: bool,
-    pub suppress_click: bool,
+    pub pitch: f32,
+    pub desktop: bool,
+    pub preview: Vec<String>,
 }
 
 /// 桌面项调整大小状态。
@@ -1666,6 +1671,12 @@ impl ConsoleState {
         })
     }
 
+    pub(crate) fn commit_dock_order(&mut self,order:Vec<String>,save:impl FnOnce(&Self)->Result<(),String>)->Result<(),String>{
+        let old=std::mem::replace(&mut self.pinned_apps,order);
+        if let Err(e)=save(self){self.pinned_apps=old;return Err(e);}
+        Ok(())
+    }
+
     pub fn save_config(&self) -> Result<(), String> {
         let dir = crate::config_dir();
         std::fs::create_dir_all(&dir)
@@ -1758,7 +1769,7 @@ impl ConsoleState {
 
     /// 底部 Dock / 编辑工具栏是否占用 88px：普通态且没有任何 Dock 固定项时不占位。
     pub fn bottom_bar_reserved(&self) -> bool {
-        self.edit_mode || (self.desktop_session.show_dock() && !self.pinned_apps.is_empty())
+        self.edit_mode || (self.desktop_session.show_dock() && (!self.pinned_apps.is_empty() || !self.desktop_session.running_ids.is_empty()))
     }
 
     pub fn metrics(&self) -> DeskMetrics {
@@ -2063,6 +2074,10 @@ impl ConsoleState {
     /// 把当前布局的槽位固化到 `slots`（只补缺失项）：之后增删、拖动只改目标项，
     /// 不会自动整理或移动其他桌面项。
     pub fn freeze_slots(&mut self) {
+        self.freeze_and_layout();
+    }
+
+    fn freeze_and_layout(&mut self) -> DeskLayout {
         let layout = self.layout();
         let mut add: Vec<(u64, GridSlot)> = Vec::new();
         for placed in layout.pages.iter().flatten() {
@@ -2080,6 +2095,7 @@ impl ConsoleState {
         for (id, slot) in add {
             self.slots.insert(id, slot);
         }
+        layout
     }
 
     pub fn retain_slots(&mut self) {
@@ -2398,8 +2414,21 @@ impl ConsoleState {
         if self.app_on_desktop(app_id) {
             return false;
         }
-        self.freeze_slots();
+        let layout = self.freeze_and_layout();
+        let pages = layout.page_count();
+        let current = self.page.min(pages - 1);
+        // Keep row-major placement, starting with the visible page. Only grow after
+        // checking every existing page, including holes before the current one.
+        let slot = (current..pages).chain(0..current).find_map(|page| {
+            let occupied = layout.occupied_cells(page, None);
+            (0..layout.metrics.rows).find_map(|row| {
+                (0..layout.metrics.cols)
+                    .find(|&col| !occupied.contains(&(col, row)))
+                    .map(|col| GridSlot { page, col, row })
+            })
+        }).unwrap_or(GridSlot { page: pages, col: 0, row: 0 });
         let id = self.alloc_id();
+        self.slots.insert(id, slot);
         self.items.push(DeskItem {
             id,
             kind: DeskItemKind::App {
@@ -3760,6 +3789,61 @@ mod plugin_size_tests {
         assert_eq!(c.slots, slots);
         assert_eq!(c.root_rect, original.root);
         assert_eq!(c.layout().page_count(), original.page_count());
+    }
+
+    #[test]
+    fn dock_save_failure_restores_order() {
+        let mut c=test_console_state();
+        c.pinned_apps=vec!["a".into(),"b".into()];
+        let swapped=vec!["b".into(),"a".into()];
+        assert!(c.commit_dock_order(swapped.clone(),|_|Err("disk full".into())).is_err());
+        assert_eq!(c.pinned_apps,["a","b"]);
+        c.commit_dock_order(swapped,|state|{assert_eq!(state.pinned_apps,["b","a"]);Ok(())}).unwrap();
+        assert_eq!(c.pinned_apps,["b","a"]);
+    }
+
+    #[test]
+    fn add_app_prefers_visible_page_and_persists_each_slot() {
+        let mut s = test_console_state();
+        s.items.clear();
+        s.slots.clear();
+        s.restore_app("anchor");
+        let anchor = s.app_item_status("anchor").unwrap().0;
+        s.slots.insert(anchor, GridSlot { page: 2, col: 0, row: 0 });
+        s.page = 2;
+        for (id, col) in [("first", 1), ("second", 2)] {
+            assert!(s.restore_app(id));
+            let item = s.app_item_status(id).unwrap().0;
+            assert_eq!(s.slots[&item], GridSlot { page: 2, col, row: 0 });
+            assert_eq!(s.layout().placed(item).unwrap().page, 2);
+            let saved = ConsoleState::parse_config(&s.config_text()).unwrap();
+            assert_eq!(saved.slots[&item], s.slots[&item]);
+        }
+        assert!(!s.restore_app("first"));
+        assert_eq!(s.slots[&anchor], GridSlot { page: 2, col: 0, row: 0 });
+        assert_eq!(s.page, 2);
+    }
+
+    #[test]
+    fn add_app_scans_forward_then_wraps_then_grows() {
+        let mut s = test_console_state();
+        s.items.clear();
+        s.slots.clear();
+        let m = s.metrics();
+        for page in 0..3 {
+            let id = s.alloc_id();
+            s.items.push(DeskItem { id, kind: DeskItemKind::System, w: m.cols as u8, h: m.rows as u8 });
+            s.slots.insert(id, GridSlot { page, col: 0, row: 0 });
+        }
+        s.page = 1;
+        for (first, last, expected) in [(1, 1, 2), (1, m.cols, 0), (m.cols, m.cols, 3)] {
+            s.items[0].w = first as u8;
+            s.items[2].w = last as u8;
+            assert!(s.restore_app("sample"));
+            let item = s.app_item_status("sample").unwrap().0;
+            assert_eq!(s.layout().placed(item).unwrap().page, expected);
+            assert!(s.hide_app("sample"));
+        }
     }
 
     fn test_console_state() -> ConsoleState {

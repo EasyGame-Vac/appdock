@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod assistant;
 pub mod components;
 pub mod desktop_host;
+pub mod bottom_bar;
 pub mod console;
 pub mod devctl;
 pub mod icons;
@@ -502,6 +503,8 @@ impl WindowMode {
 pub enum SettingsSection {
     #[default]
     Appearance,
+    Desktop,
+    BottomBar,
     Behavior,
     Ai,
     Plugins,
@@ -509,8 +512,10 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 5] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
+        SettingsSection::Desktop,
+        SettingsSection::BottomBar,
         SettingsSection::Behavior,
         SettingsSection::Ai,
         SettingsSection::Plugins,
@@ -520,6 +525,8 @@ impl SettingsSection {
     pub fn key(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "appearance",
+            SettingsSection::Desktop => "desktop",
+            SettingsSection::BottomBar => "bottom_bar",
             SettingsSection::Behavior => "behavior",
             SettingsSection::Ai => "ai",
             SettingsSection::Plugins => "plugins",
@@ -559,7 +566,14 @@ pub struct Preferences {
     pub mcp_tool_overrides: std::collections::HashMap<String, String>,
     /// 是否允许发送匿名产品统计；默认开启，可随时关闭。
     pub telemetry_enabled: bool,
-    pub secondary_fill: bool,
+    /// 桌面预览 / 铺满工作区选中的宿主模式；启动时恢复。
+    pub desktop_host: desktop_host::Host,
+    /// 预览与独立桌面是否显示固定应用栏。
+    pub preview_show_dock: bool,
+    /// 预览时是否显示小坞。
+    pub preview_show_assistant: bool,
+    pub dock_reorder: bool,
+    pub dock_running: bool,
 }
 
 impl Default for Preferences {
@@ -582,7 +596,11 @@ impl Default for Preferences {
             mcp_permission_mode: ai::McpPermissionMode::Ask,
             mcp_tool_overrides: std::collections::HashMap::new(),
             telemetry_enabled: true,
-            secondary_fill: false,
+            desktop_host: desktop_host::Host::Application,
+            preview_show_dock: true,
+            preview_show_assistant: true,
+            dock_reorder: true,
+            dock_running: false,
         }
     }
 }
@@ -652,7 +670,13 @@ impl Preferences {
             self.mcp_permission_mode.key(),
             u8::from(self.telemetry_enabled),
         );
-        out.push_str(&format!("secondary_fill={}\n", u8::from(self.secondary_fill)));
+        out.push_str(&format!(
+            "desktop_host={}\npreview_show_dock={}\npreview_show_assistant={}\n",
+            self.desktop_host.key(),
+            u8::from(self.preview_show_dock),
+            u8::from(self.preview_show_assistant),
+        ));
+        out.push_str(&format!("dock_reorder={}\ndock_running={}\n", u8::from(self.dock_reorder), u8::from(self.dock_running)));
         let mut names: Vec<&String> = self.mcp_tool_overrides.keys().collect();
         names.sort();
         for name in names {
@@ -714,7 +738,17 @@ impl Preferences {
                         prefs.show_store_apps = v;
                     }
                 }
-                "secondary_fill" => prefs.secondary_fill = flag.unwrap_or(false),
+                "desktop_host" => {
+                    if let Some(host) = desktop_host::Host::from_key(value) {
+                        prefs.desktop_host = host;
+                    }
+                }
+                "preview_show_dock" => prefs.preview_show_dock = flag.unwrap_or(true),
+                "preview_show_assistant" => prefs.preview_show_assistant = flag.unwrap_or(true),
+                // Legacy key from the retired compact secondary bar; ignored on load.
+                "secondary_fill" => {}
+                "dock_reorder" => prefs.dock_reorder = flag.unwrap_or(true),
+                "dock_running" => prefs.dock_running = flag.unwrap_or(false),
                 "telemetry_enabled" => {
                     if let Some(v) = flag {
                         prefs.telemetry_enabled = v;
@@ -1111,6 +1145,9 @@ impl Default for AppState {
         } else {
             Some(prefs.assistant_model.clone())
         };
+        let mut console = ConsoleState::load();
+        console.desktop_session.hide_dock = !prefs.preview_show_dock;
+        console.desktop_session.hide_assistant = !prefs.preview_show_assistant;
         Self {
             dock,
             search: TextEdit::default(),
@@ -1118,7 +1155,7 @@ impl Default for AppState {
             page: Page::Console,
             detail_app: None,
             detail_modal: None,
-            console: ConsoleState::load(),
+            console,
             console_widget_press: None,
             console_drop_snap: None,
             console_drop_landing: None,
@@ -2150,6 +2187,36 @@ impl AppState {
         }
     }
 
+    /// Persist one preference mutation atomically: on write failure restore the previous value.
+    pub(crate) fn update_prefs(
+        &mut self,
+        change: impl FnOnce(&mut Preferences),
+    ) -> Result<(), String> {
+        let previous = self.prefs.clone();
+        change(&mut self.prefs);
+        if self.prefs == previous {
+            return Ok(());
+        }
+        if let Err(error) = self.prefs.save() {
+            self.prefs = previous;
+            self.dock.push_toast(
+                ToastKind::Warn,
+                ToastIcon::Info,
+                format!("保存设置失败：{error}"),
+            );
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn set_dock_reorder(&mut self, on: bool) {
+        let _ = self.update_prefs(|prefs| prefs.dock_reorder = on);
+    }
+
+    pub fn set_dock_running(&mut self, on: bool) {
+        let _ = self.update_prefs(|prefs| prefs.dock_running = on);
+    }
+
     /// 打开 `%APPDATA%\AppDock` 配置目录（多处入口共用同一条失败提示）。
     pub fn open_config_dir(&mut self) {
         let dir = config_dir().display().to_string();
@@ -2320,50 +2387,53 @@ impl AppState {
     }
 
     pub fn set_auto_check_updates(&mut self, on: bool) {
-        self.prefs.auto_check_updates = on;
-        self.dock.set_auto_check_updates(on);
-        self.save_prefs();
+        if self
+            .update_prefs(|prefs| prefs.auto_check_updates = on)
+            .is_ok()
+        {
+            self.dock.set_auto_check_updates(on);
+        }
     }
 
     pub fn set_watch_running(&mut self, on: bool) {
-        self.prefs.watch_running = on;
-        self.dock.set_watch_running(on);
-        self.save_prefs();
+        if self.update_prefs(|prefs| prefs.watch_running = on).is_ok() {
+            self.dock.set_watch_running(on);
+        }
     }
 
     pub fn set_show_store_apps(&mut self, on: bool) {
-        self.prefs.show_store_apps = on;
-        self.dock.set_show_store_apps(on);
-        self.save_prefs();
+        if self.update_prefs(|prefs| prefs.show_store_apps = on).is_ok() {
+            self.dock.set_show_store_apps(on);
+        }
     }
 
     pub fn set_telemetry_enabled(&mut self, on: bool) {
-        self.prefs.telemetry_enabled = on;
-        self.save_prefs();
+        let _ = self.update_prefs(|prefs| prefs.telemetry_enabled = on);
     }
 
     pub fn set_motion_pref(&mut self, pref: MotionPref) {
-        self.prefs.motion = pref;
-        if pref == MotionPref::Reduce {
+        if self.update_prefs(|prefs| prefs.motion = pref).is_ok()
+            && pref == MotionPref::Reduce
+        {
             self.layout_tidy = None;
         }
-        self.save_prefs();
     }
 
     pub fn set_window_mode(&mut self, mode: WindowMode) {
         if self.prefs.window_mode == mode {
             return;
         }
-        self.prefs.window_mode = mode;
-        self.save_prefs();
+        let _ = self.update_prefs(|prefs| prefs.window_mode = mode);
     }
 
     pub fn set_layout_tidy_animation(&mut self, on: bool) {
-        self.prefs.layout_tidy_animation = on;
-        if !on {
+        if self
+            .update_prefs(|prefs| prefs.layout_tidy_animation = on)
+            .is_ok()
+            && !on
+        {
             self.layout_tidy = None;
         }
-        self.save_prefs();
     }
 
     /// 设置整理桌面动画速度倍率（越小越慢，范围 0.3×~2.5×）。
@@ -2371,8 +2441,8 @@ impl AppState {
         if !speed.is_finite() {
             return;
         }
-        self.prefs.layout_tidy_speed = speed.clamp(0.3, 2.5);
-        self.save_prefs();
+        let speed = speed.clamp(0.3, 2.5);
+        let _ = self.update_prefs(|prefs| prefs.layout_tidy_speed = speed);
     }
 
     /// 调整界面表面（顶栏 / 侧边栏 / 面板 / 小组件）不透明度；实时生效并保存。
@@ -2384,8 +2454,7 @@ impl AppState {
         if (self.prefs.ui_opacity - value).abs() < 0.0005 {
             return;
         }
-        self.prefs.ui_opacity = value;
-        self.save_prefs();
+        let _ = self.update_prefs(|prefs| prefs.ui_opacity = value);
     }
 
     /// 当前软件的真实图标（没有提取到时返回 `None`，界面回退到程序化图标）。
@@ -2851,49 +2920,30 @@ impl AppState {
     }
 
     pub fn console_launch_app(&mut self, app_id: &str) {
-        let Some(app) = self.dock.app(app_id) else {
-            return;
-        };
-        if self.dock.is_running(app_id)
-            || self.dock.launching.as_deref() == Some(app_id)
-            || self.dock.is_uninstalling(app_id)
-            || self.dock.is_app_upgrading(app_id)
+        self.activate_icon(app_id);
+    }
+
+    /// Unified click path for every app icon (desktop, folders, Dock and previews).
+    /// `dismiss_item` suppresses the click when it only closed an open menu for that item.
+    pub fn app_icon_press(&mut self, app_id: &str, dismiss_item: Option<u64>) {
+        if let Some(dismiss) = self.console.menu_dismiss_item.take()
+            && dismiss_item == Some(dismiss)
         {
             return;
         }
-        if !app.can_launch() {
-            // 桌面图标没有内联错误位：直接点击无启动入口的 App 时保留一条明确错误提示。
-            let name = app.name.clone();
-            self.dock.push_toast(
-                ToastKind::Warn,
-                ToastIcon::Info,
-                format!("{name} 没有可用的启动入口"),
-            );
-            return;
-        }
-        self.dock.launch(app_id);
+        self.console.app_menu = None;
+        self.console_launch_app(app_id);
     }
 
     /// 单击桌面 App：直接启动（弹窗刚关闭的那次按压只用于关闭弹窗，不误触启动）。
     pub fn console_folder_preview_app_press(&mut self, app_id: &str) {
-        if self.console.menu_dismiss_item.is_some() {
-            self.console.menu_dismiss_item = None;
-        }
-        self.console.app_menu = None;
+        self.console.menu_dismiss_item = None;
         self.console.desktop_menu = None;
-        self.console_launch_app(app_id);
+        self.app_icon_press(app_id, None);
     }
 
     pub fn console_app_press(&mut self, item_id: u64, app_id: &str) {
-        if let Some(dismiss) = self.console.menu_dismiss_item.take() {
-            if dismiss == item_id {
-                return;
-            }
-        }
-        if self.console.app_menu.is_some() {
-            self.console.app_menu = None;
-        }
-        self.console_launch_app(app_id);
+        self.app_icon_press(app_id, Some(item_id));
     }
 
     fn console_item_anchor(&self, item_id: u64) -> [f32; 4] {
@@ -2928,6 +2978,12 @@ impl AppState {
         self.console.desktop_menu = None;
         self.console.background_open = false;
         self.console.app_menu = Some(AppMenuState {
+            #[cfg(windows)]
+            windows: match &target {
+                console::DeskMenuTarget::App {app_id} => self.app_windows(app_id),
+                _ => Vec::new(),
+            },
+            owner: None,
             target,
             item_id: Some(item_id),
             anchor,
@@ -2937,11 +2993,18 @@ impl AppState {
 
     /// 为 Dock 图标 / 无桌面项的 App 打开操作菜单（菜单锚定到指针点）。
     pub fn console_open_app_menu_at(&mut self, app_id: &str, anchor: [f32; 4]) {
+        self.open_icon_menu(app_id,anchor,None);
+    }
+
+    pub(crate) fn open_icon_menu(&mut self,app_id:&str,anchor:[f32;4],window:Option<&str>) {
         if self.dock.app(app_id).is_none() {
             return;
         }
         self.console.desktop_menu = None;
         self.console.app_menu = Some(AppMenuState {
+            owner: window.filter(|key|key.starts_with("desktop-surface-")).map(str::to_owned),
+            #[cfg(windows)]
+            windows: self.app_windows(app_id),
             target: console::DeskMenuTarget::App {
                 app_id: app_id.to_string(),
             },
@@ -2959,6 +3022,9 @@ impl AppState {
         let anchor = self.console_item_anchor(item_id);
         self.console.desktop_menu = None;
         self.console.app_menu = Some(AppMenuState {
+            owner: None,
+            #[cfg(windows)]
+            windows: self.app_windows(app_id),
             target: console::DeskMenuTarget::App {
                 app_id: app_id.to_string(),
             },
@@ -3284,6 +3350,11 @@ impl AppState {
             return false;
         };
         self.console.apply_saved_layout(&saved);
+        // WorkArea host is restored by maximizing to the desktop work area; applying the
+        // saved normal-window size in the same startup pass leaves a 1px unpainted strip.
+        if self.prefs.desktop_host == desktop_host::Host::WorkArea {
+            return true;
+        }
         let target = [
             saved.window_width.max(1) as f32,
             saved.window_height.max(1) as f32,
@@ -3525,6 +3596,7 @@ impl AppState {
                 .console
                 .pinned_apps
                 .iter()
+                .chain(&self.console.desktop_session.running_ids)
                 .any(|id| self.dock.app(id).is_some())
     }
 
@@ -3590,12 +3662,7 @@ impl AppState {
     }
 
     pub(crate) fn console_dock_scrollable(&self) -> bool {
-        let count = self
-            .console
-            .pinned_apps
-            .iter()
-            .filter(|id| self.dock.app(id).is_some())
-            .count();
+        let count = crate::components::console::dock_ids(self).len();
         let avail = (self.console.root_rect[2] - 48.0).max(120.0);
         console::dock_layout(avail, count).max_scroll > 0.0
     }
@@ -4356,6 +4423,7 @@ impl AppState {
 
     /// Esc 统一处理：重命名 → 缩放 → 拖拽 → 背景面板 → 添加面板 → 文件夹面板 → 菜单 → 编辑态。
     pub fn console_escape(&mut self, tx: &mut Tx) -> bool {
+        if self.console.dock_drag.is_some() { self.console_dock_drag_end(true); return true; }
         if self.console.rename_folder.is_some() {
             self.console.rename_folder = None;
             self.console.rename_error = None;
@@ -4449,7 +4517,7 @@ impl AppState {
     }
 
     /// 从文件夹面板 / 桌面文件夹预览直接拖出 App 时的拖拽状态。
-    pub fn console_dock_drag_begin(&mut self, app_id: String, pointer: [f32; 2]) {
+    pub fn console_dock_drag_begin(&mut self, app_id: String, pointer: [f32; 2], pitch: f32, desktop: bool) {
         if !self.console.pinned_apps.iter().any(|id| id == &app_id) {
             return;
         }
@@ -4461,7 +4529,9 @@ impl AppState {
             app_id,
             pointer,
             active: false,
-            suppress_click: false,
+            pitch,
+            desktop,
+            preview: self.console.pinned_apps.clone(),
         });
     }
 
@@ -4469,71 +4539,33 @@ impl AppState {
         let Some(mut drag) = self.console.dock_drag.clone() else {
             return;
         };
-        if !drag.active {
-            let dx = pointer[0] - drag.pointer[0];
-            let dy = pointer[1] - drag.pointer[1];
-            if dx * dx + dy * dy < 16.0 {
-                if let Some(d) = self.console.dock_drag.as_mut() {
-                    d.pointer = pointer;
-                }
-                return;
-            }
-            drag.active = true;
-        }
-        drag.pointer = pointer;
-        self.console.dock_drag = Some(drag.clone());
-
-        let ids: Vec<String> = self
-            .console
-            .pinned_apps
-            .iter()
-            .filter(|id| self.dock.app(id).is_some())
-            .cloned()
-            .collect();
-        if ids.len() < 2 {
-            return;
-        }
-        let Some(from) = ids.iter().position(|id| id == &drag.app_id) else {
-            return;
-        };
-        let dock = crate::console::dock_layout((self.console.root_rect[2] - 48.0).max(120.0), ids.len());
-        let total_w = dock.viewport_w;
-        let start_x = self.console.root_rect[0] + (self.console.root_rect[2] - total_w) * 0.5 + 4.0;
-        let rel = (pointer[0] - start_x).max(0.0);
-        let slot = (dock.icon + dock.gap).max(1.0);
-        let mut to = (rel / slot).floor() as usize;
-        if to >= ids.len() {
-            to = ids.len() - 1;
-        }
-        if to != from && self.console.pinned_apps.iter().any(|id| id == &drag.app_id) {
-            let mut pinned = self.console.pinned_apps.clone();
-            if let Some(pos) = pinned.iter().position(|id| id == &drag.app_id) {
-                let item = pinned.remove(pos);
-                let insert = to.min(pinned.len());
-                pinned.insert(insert, item);
-                if pinned != self.console.pinned_apps {
-                    self.console.pinned_apps = pinned;
-                    self.persist_console();
-                }
+        let dx = pointer[0] - drag.pointer[0];
+        let dy = pointer[1] - drag.pointer[1];
+        if !drag.active && dx * dx + dy * dy < 36.0 { return; }
+        drag.active = true;
+        drag.preview = self.console.pinned_apps.clone();
+        if self.prefs.dock_reorder {
+            let visible: Vec<_> = drag.preview.iter().enumerate()
+                .filter(|(_, id)| self.dock.app(id).is_some()).map(|(i,_)| i).collect();
+            if let Some(from) = visible.iter().position(|&i| drag.preview[i] == drag.app_id) {
+                let delta = (dx / drag.pitch.max(1.0)).round() as isize;
+                let to = from.saturating_add_signed(delta).min(visible.len()-1);
+                let item = drag.preview.remove(visible[from]);
+                drag.preview.insert(visible[to], item);
             }
         }
+        self.console.dock_drag = Some(drag);
     }
 
-    pub fn console_dock_drag_end(&mut self, _cancelled: bool) {
-        if let Some(drag) = self.console.dock_drag.as_mut() {
-            drag.suppress_click = drag.active;
-            // keep state for the click handler to observe, then clear
-            let suppress = drag.suppress_click;
-            let app_id = drag.app_id.clone();
-            self.console.dock_drag = None;
-            if suppress {
-                // store suppression briefly by reusing menu_dismiss_item? no type mismatch.
-                // Use a simple field-less approach: set a marker in app_menu impossible.
-                // We'll store in a dedicated field.
-                self.console.dock_drag_suppress = Some(app_id);
-            }
-        } else {
-            self.console.dock_drag = None;
+    pub fn console_dock_drag_end(&mut self, cancelled: bool) {
+        self.console.desktop_session.edge_pressed=false;
+        let Some(drag) = self.console.dock_drag.take() else { return; };
+        if !drag.active { return; }
+        self.console.dock_drag_suppress = Some(drag.app_id);
+        if cancelled || !self.prefs.dock_reorder || drag.preview == self.console.pinned_apps { return; }
+        if drag.preview.len() != self.console.pinned_apps.len() || !drag.preview.iter().all(|id|self.console.is_pinned(id)) {return;}
+        if let Err(reason) = self.console.commit_dock_order(drag.preview, |console|console.save_config()) {
+            self.bar_error(reason.to_string());
         }
     }
 
@@ -9743,7 +9775,11 @@ mod preference_tests {
             layout_tidy_speed: 0.7,
             window_mode: WindowMode::DesktopBottom,
             telemetry_enabled: false,
-            secondary_fill: true,
+            desktop_host: desktop_host::Host::WorkArea,
+            preview_show_dock: false,
+            preview_show_assistant: false,
+            dock_reorder: false,
+            dock_running: true,
             mcp_permission_mode: ai::McpPermissionMode::Full,
             mcp_tool_overrides: std::collections::HashMap::from([
                 ("plan_updates".to_string(), "direct".to_string()),
@@ -9776,6 +9812,24 @@ mod preference_tests {
             Some(PluginThemeRef::new("theme.aurora", "aurora"))
         );
         assert!(Preferences::parse("plugin_theme=broken\n").plugin_theme.is_none());
+        assert_eq!(
+            Preferences::parse("desktop_host=workarea\npreview_show_dock=0\npreview_show_assistant=no\n"),
+            Preferences {
+                desktop_host: desktop_host::Host::WorkArea,
+                preview_show_dock: false,
+                preview_show_assistant: false,
+                ..Preferences::default()
+            }
+        );
+        assert_eq!(
+            Preferences::parse("desktop_host=unknown\n").desktop_host,
+            desktop_host::Host::Application
+        );
+        // Retired compact-bar key is ignored without resetting the new desktop host.
+        assert_eq!(
+            Preferences::parse("secondary_fill=1\n").desktop_host,
+            desktop_host::Host::Application
+        );
         assert_eq!(
             Preferences::parse("color_theme=unknown\n").color_theme,
             theme::ColorTheme::Github
@@ -10428,10 +10482,9 @@ mod preference_tests {
     fn desktop_host_hidden_dock_releases_space_and_rejects_drops() {
         use crate::desktop_host::Host;
         let mut s = AppState::default();
-        let mut tx = rune::Tx::default();
         s.console.pinned_apps = vec!["sample".into()];
         s.console.desktop_session.hide_dock = true;
-        s.switch_host(Host::WorkArea, &mut tx);
+        s.switch_host_without_save(Host::WorkArea);
         let [x, y, w, h] = s.console_dock_drop_zone();
         let center = [x + w * 0.5, y + h * 0.5];
         assert!(!s.console.bottom_bar_reserved());
@@ -10439,7 +10492,7 @@ mod preference_tests {
         s.console.edit_mode = true;
         assert!(s.console.bottom_bar_reserved());
         s.console.edit_mode = false;
-        s.toggle_big_picture(&mut tx);
+        s.switch_host_without_save(Host::Application);
         assert!(!s.big_picture);
         assert!(!s.console.desktop_session.active());
         assert!(s.console.bottom_bar_reserved());

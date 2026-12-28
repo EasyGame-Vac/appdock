@@ -23,8 +23,9 @@ pub fn embed_console(raw: isize, bounds: [i32;4]) -> Result<(), String> {
         if GetMonitorInfoW(MonitorFromPoint(pt,MONITOR_DEFAULTTONULL),&mut info)==0 || info.dwFlags & 1 != 0 {
             return Err("仅允许将控制台挂到副屏".into());
         }
-        let m=info.rcMonitor;
-        if [m.left,m.top,m.right-m.left,m.bottom-m.top]!=bounds { return Err("副屏范围已变更".into()); }
+        if !matches_work_area(bounds,rect(info.rcMonitor),rect(info.rcWork)) {
+            return Err("副屏工作区已变更，取消挂载以保留原生任务栏".into());
+        }
         let host=inspect(hwnd)?.desktop;
         let mut client:RECT=std::mem::zeroed();
         if host.is_null() || ScreenToClient(host,&mut pt)==0 || GetClientRect(host,&mut client)==0
@@ -48,6 +49,16 @@ pub fn embed_console(raw: isize, bounds: [i32;4]) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(any(debug_assertions,test))]
+fn matches_work_area(bounds:[i32;4],monitor:[i32;4],work:[i32;4])->bool {
+    let [l,t,r,b]=work;
+    l>=monitor[0] && t>=monitor[1] && r<=monitor[2] && b<=monitor[3]
+        && r>l && b>t && bounds==[l,t,r-l,b-t]
+}
+
+#[cfg(debug_assertions)]
+fn rect(r: windows_sys::Win32::Foundation::RECT)->[i32;4] { [r.left,r.top,r.right,r.bottom] }
 
 #[derive(Default)]
 struct Stack {
@@ -193,6 +204,15 @@ pub fn maintain_surface(raw: isize) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secondary_console_never_covers_reserved_space() {
+        let monitor=[1920,0,3840,1080];
+        let work=[1920,0,3840,1032];
+        assert!(super::matches_work_area([1920,0,1920,1032],monitor,work));
+        assert!(!super::matches_work_area([1920,0,1920,1080],monitor,work));
+        assert!(super::matches_work_area([-1872,32,1872,1048],[-1920,0,0,1080],[-1872,32,0,1080]));
+        assert!(!super::matches_work_area([0,0,1920,1080],monitor,[0,0,1920,1080]));
+    }
     use super::*;
     fn order(windows: &[usize]) -> Result<Option<HWND>, String> {
         let mut stack = Stack {

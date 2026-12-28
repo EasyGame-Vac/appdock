@@ -867,11 +867,21 @@ impl Dock {
     /* ---------------- 启动 / 结束运行 ---------------- */
 
     pub fn launch(&mut self, id: &str) {
+        self.launch_inner(id, false);
+    }
+
+    /// Explicit icon click after a fresh lookup found no activatable window.
+    pub fn open_from_icon(&mut self, id: &str) {
+        self.launch_inner(id, true);
+    }
+
+    fn launch_inner(&mut self, id: &str, allow_background: bool) {
         if self.launching.is_some() {
             return;
         }
         let Some(app) = self.app(id) else { return };
-        if self.is_running(id) || self.is_uninstalling(id) || self.is_app_upgrading(id) {
+        if (self.is_running(id) && !allow_background)
+            || self.is_uninstalling(id) || self.is_app_upgrading(id) {
             return;
         }
         let name = app.name.clone();

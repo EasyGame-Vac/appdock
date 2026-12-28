@@ -16,16 +16,15 @@
 | --- | --- | --- |
 | 0–3.1s | 开场 · 愿景提问 | 散落图标沿轨道漂浮 → 被光带收束成整齐网格；「有序 / 从容 / 未来感」 |
 | 3.1–7.7s | 宣言 | 「桌面不只是放下图标，而是每天都会更新的数字空间」；真实 AppDock 控制台画面 + 三张气质卡片 |
-| 7.7–12.1s | 整理舞台 | **真实 AppDock 实机录像**（`real/tidy_scene_v6.mp4`，1920×1080/60fps/8s，来自 `--scene console-tidy` 无头录制）：6 张「系统功能」卡乱序开场，小坞 128×128 圆形小头像 + 气泡「我来整理啦 / 整理好啦」逐件抓起/搬运/放下 → 欢呼 → 离场；外层套「未来桌面」包装（渐变大字、气质标签、字幕） |
-| 12.1–16.2s | 节奏 | 小坞浮窗齿轮 → 专属设置：整理动画开关 + 慢速 / 标准 / 快速 |
-| 16.2–29.0s | 片尾 | 品牌、GitHub 仓库卡片 + Star 点击动效、小坞挥手、关键词条 |
+| 7.7–22.2s | 实机流程 | **真实 AppDock 实机录像**（`real/tidy_scene_v12.mp4`，1920×1080/60fps/20s，来自 `--scene console-tidy` 无头录制）：乱桌面（6 张卡散落）→ 小坞对话框输入「以「工作 / 娱乐分区」风格整理桌面」→ OpenCode 回复 + 虚线落位预览 + 顶部内联确认条 → 点「应用排序」→ 小坞逐个搬运 → 6 张卡排成一行。全屏铺满、不遮挡界面 |
+| 22.2–29.0s | 片尾 | 品牌、GitHub 仓库卡片 + Star 点击动效、小坞挥手、关键词条 |
 
 ## 旁白
 
 1. 如果桌面，也能有自己的秩序？
 2. 桌面不只是放下图标，而是每天都会更新的数字空间。
-3. 让小坞接过整理，桌面自己回到秩序。
-4. 早晚的节奏不同，整理的手感，想调就调。
+3. 在小坞里说一句：以「工作 / 娱乐分区」风格整理桌面。
+4. 先看预览，确认之后，小坞一件一件把桌面摆好。
 5. AppDock 开源免费，GitHub 搜索 EasyGame-Vac 斜杠 appdock，一起把桌面带向未来。
 
 ## 重建
@@ -42,7 +41,7 @@ python preview/promo-tidy/v0.1/extras.py            # 封面
 
 ## 素材来源
 
-- 整理舞台：`real/tidy_scene_v6.mp4`（**真实 AppDock 实机录像**，见 `real/README.md`；由开发版 `--scene console-tidy` 无头录制，小坞头像帧 `assets/xiaowu-tidy-avatar-*.png` 由 AppDock 自身叠加）
+- 实机流程段：`real/tidy_scene_v12.mp4`（**真实 AppDock 实机录像**，1920×1080/60fps/20s，见 `real/README.md`；由开发版 `--scene console-tidy` 无头录制，小坞头像帧 `assets/xiaowu-tidy-avatar-*.png` 由 AppDock 自身叠加）
 - 片尾立绘：`assets/xiaowu-wave-*.png`（全身挥手，仅作品牌插画）
 - 控制台截图：`assets/screenshots/home.png`
 - 品牌图标：`assets/icon.png`
@@ -52,7 +51,7 @@ python preview/promo-tidy/v0.1/extras.py            # 封面
 
 - `apps/desktop/src/main.rs::scene_console_tidy` + `crates/appdock-ui/src/components/console/mod.rs::maybe_init_console_tidy_scene`（仅 `#[cfg(debug_assertions)]`）+ `lib.rs::debug_play_layout_tidy`
 - `python preview/promo-tidy/v0.1/real/record_real.py` 重录；使用 `real/env/` 隔离 APPDATA，不触碰用户配置，不写 `console.ini`
-- 实机录像为 1920×1080、60fps、8.0s；整理动画 0.95s 起小坞出现，约 5.1s 结束
+- 实机录像 20s 时间线：0.3s 乱序桌面 → 1.23s 小坞浮窗打开 → 1.9s 输入「以「工作 / 娱乐分区」风格整理桌面」→ 3.63s 发送 → 4.43s 回复 + 虚线落位预览 + 顶部内联确认条 → 6.93s 点「应用排序」→ 真实整理动画（`ai_apply_console_order` → `start_layout_tidy_animation`）→ 约 17.3s 全部归位（6 张卡排成一行）
 
 ## 与源码的对应关系（真实性校准）
 

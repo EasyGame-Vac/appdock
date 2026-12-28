@@ -93,7 +93,7 @@ mod tests {
     use super::*;
     #[test]
     fn offline_never_blocks_local_capabilities() {
-        let state = ClientState::default();
+        let mut state = ClientState::default();
         assert!(state.local_available(LocalCapability::DesktopEditing));
         assert!(!state.begin_sync());
     }

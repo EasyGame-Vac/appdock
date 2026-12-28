@@ -96,7 +96,27 @@ pub struct AppItem {
     pub watermark: String,
 }
 
+#[cfg(test)]
+#[test]
+fn edge_browser_excludes_web_apps_and_webview() {
+    let mut app = AppItem::new_base("test".into(), "Browser".into(), AppSource::Registry);
+    for (path, args, expected) in [("msedge.exe", "", true), ("MSEDGE.EXE", "--app-id=test", false), ("msedgewebview2.exe", "", false)] {
+        app.launch = Some(Launch::Exe { path: path.into(), args: args.into() });
+        assert_eq!(app.edge_browser(), expected);
+    }
+}
+
 impl AppItem {
+    pub fn edge_browser(&self) -> bool {
+        match &self.launch {
+            Some(Launch::Exe { path, args }) => path.rsplit(['/', '\\']).next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("msedge.exe"))
+                && !args.to_ascii_lowercase().contains("--app"),
+            Some(Launch::ShellApp { app_id }) => app_id.eq_ignore_ascii_case("MSEdge"),
+            None => false,
+        }
+    }
+
     /// 只填好名称和来源，其余字段由扫描器补齐。
     pub fn new_base(id: String, name: String, source: AppSource) -> Self {
         let mut item = Self {

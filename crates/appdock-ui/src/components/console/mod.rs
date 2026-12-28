@@ -7,6 +7,7 @@
 //! - 底部 Dock 是 App 的存放区（数量不设硬上限，自适应缩放/横向滚动）；没有项时不占位。
 
 use crate::i18n::text;
+pub(crate) mod app_icon;
 mod items;
 pub mod surface;
 mod overlays;
@@ -79,9 +80,10 @@ fn accent_color() -> Color {
 }
 
 /// 底部 Dock 是 App 的存放区；按配置顺序展示，不设数量硬上限。
-fn dock_ids(s: &AppState) -> Vec<String> {
+pub(crate) fn dock_ids(s: &AppState) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for id in &s.console.pinned_apps {
+    let pins = s.console.dock_drag.as_ref().filter(|d| d.active).map_or(&s.console.pinned_apps, |d| &d.preview);
+    for id in pins.iter().chain(&s.console.desktop_session.running_ids) {
         if s.dock.app(id).is_some() && !ids.iter().any(|x| x == id) {
             ids.push(id.clone());
         }
@@ -113,38 +115,13 @@ fn dock_bar(s: &AppState) -> El {
         let Some(app) = s.dock.app(&id) else {
             continue;
         };
-        let launch_id = app.id.clone();
-        let menu_id = app.id.clone();
-        let dock_accent = accent_color();
-        let icon_shell = el()
-            .key(format!("dock-icon-shell-{}", app.id))
-            .size(icon_side, icon_side)
-            .radius(icon_side * 0.25)
-            .origin(0.5, 1.0)
-            .border(1.0, Color::TRANSPARENT)
-            .group_border(dock_accent.alpha(0.18))
-            .press_border(dock_accent.alpha(0.30))
-            .group_scale(1.08)
-            .group_press_scale(0.88)
-            .press_brightness(0.94)
-            .child(
-                el().key(format!("dock-icon-glow-{}", app.id))
-                    .pin(Some(-3.0), Some(-3.0), None, None)
-                    .size(icon_side + 6.0, icon_side + 6.0)
-                    .radius(icon_side * 0.30 + 3.0)
-                    .fill(dock_accent.alpha(0.16))
-                    .shadow(8.0, 16.0, dock_accent.alpha(0.22))
-                    .inert()
-                    .group_opacity(0.0, 1.0),
-            )
-            .child(crate::art::app_icon_tile(
-                s,
-                app,
-                icon_side,
-                icon_side * 0.28,
-                icon_side * 0.345,
-            ));
-        let drag_id = app.id.clone();
+        let icon_shell = app_icon::shell(
+            s,
+            app,
+            icon_side,
+            &format!("dock-icon-{}", app.id),
+            true,
+        );
         let is_dragging = dragging_dock_id.as_deref() == Some(app.id.as_str());
         let mut btn = el().key(format!("console-dock-{}", app.id))
             .role("button")
@@ -160,39 +137,9 @@ fn dock_bar(s: &AppState) -> El {
             .press_group()
             .hover_motion(HOVER_IN, HOVER_OUT)
             .press_motion(PRESS_IN, PRESS_OUT)
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                if s.console.dock_drag_suppress.as_deref() == Some(launch_id.as_str()) {
-                    s.console.dock_drag_suppress = None;
-                    return;
-                }
-                s.console.dock_drag_suppress = None;
-                s.console_launch_app(&launch_id)
-            })
-            .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
-                s.console_open_app_menu_at(&menu_id, [p.x, p.y, 0.0, 0.0]);
-            })
-            .on_drag(move |s: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
-                rune::Phase::Down => {
-                    s.console_dock_drag_begin(drag_id.clone(), d.window_point());
-                }
-                rune::Phase::Move => {
-                    s.console_dock_drag_update(d.window_point());
-                }
-                rune::Phase::Up => {
-                    s.console_dock_drag_end(d.cancelled());
-                }
-            })
             .opacity(if is_dragging { 0.55 } else { 1.0 })
-            .child(icon_shell);
-        if s.dock.is_running(&app.id) {
-            btn = btn.child(
-                el().pin(Some(icon_side * 0.442), None, None, Some(-3.0))
-                    .size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(ok())
-                    .shadow(4.0, 0.0, ok().alpha(0.55)),
-            );
-        }
+            .child(icon_shell.inert());
+        btn = crate::bottom_bar::bind(btn,&id,icon_side+dock.gap,true,s.console.is_pinned(&id));
         items_row = items_row.child(btn);
     }
     let content_w = dock.content_w;
@@ -284,7 +231,7 @@ fn edit_bar(_s: &AppState) -> El {
                 "console-edit-add",
                 &icons::PLUS,
                 "添加",
-                |s: &mut AppState, _tx: &mut Tx| s.console_open_picker(),
+                |s: &mut AppState, tx: &mut Tx| s.show_picker(tx),
             ))
             .child(edit_tool(
                 "console-edit-background",

@@ -6,6 +6,9 @@
 #![allow(unsafe_code)]
 
 #[cfg(windows)]
+pub mod dock_windows;
+
+#[cfg(windows)]
 pub use win::place_desktop_surface;
 
 #[cfg(windows)]
@@ -14,8 +17,6 @@ mod desktop;
 pub use desktop::maintain_surface;
 #[cfg(all(windows, debug_assertions))]
 pub use desktop::embed_console;
-#[cfg(all(windows, debug_assertions))]
-pub mod secondary;
 
 /// 提取出的图标：直通 alpha 的 sRGB RGBA8，行优先，自上而下。
 #[derive(Clone, Debug)]

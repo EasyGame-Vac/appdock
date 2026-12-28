@@ -251,7 +251,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     if s.console.picker_open {
         backdrops.push(console::widget_picker_backdrop());
-        panels.push(console::widget_picker(s, viewport));
+        if s.console.desktop_session.picker_window.is_none() {
+            panels.push(console::widget_picker(s, viewport));
+        }
     }
     if s.market.open {
         backdrops.push(plugin_market::market_backdrop());
@@ -272,7 +274,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         backdrops.push(console::widgets::devctl_logs_backdrop());
         panels.push(console::widgets::devctl_logs_modal(s, viewport));
     }
-    if s.console.app_menu.is_some() {
+    if s.console.app_menu.as_ref().is_some_and(|m|m.owner.is_none()) {
         panels.push(console::app_action_menu(s));
     }
     if s.console.desktop_menu.is_some() {
@@ -329,7 +331,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root = root.child(toasts::toasts_overlay(s));
     if s.embedded_desktop && session.compact_height > 0.0 {
         let height = session.compact_height / zoom;
-        root = root.child(console::surface::compact(s, window_width, height)
+        root = root.child(console::surface::compact(s, window_width, height,"main")
             .pin(Some(0.0), None, Some(0.0), Some(0.0)));
     }
 

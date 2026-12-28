@@ -1,0 +1,72 @@
+{
+  "video": "appdock_real_promo_1080p.mp4",
+  "resolution": [
+    1920,
+    1080
+  ],
+  "fps": 30,
+  "duration": 16.0,
+  "source": "real/appdock_real_recording.mp4",
+  "segments": [
+    {
+      "name": "before",
+      "start": 0.0,
+      "end": 0.65,
+      "source": [
+        0.0,
+        0.65
+      ]
+    },
+    {
+      "name": "real_tidy",
+      "start": 1.05,
+      "end": 8.356521739130434,
+      "source": [
+        2.56,
+        9.65
+      ]
+    },
+    {
+      "name": "outro",
+      "start": 9.200000000000001,
+      "end": 16.0
+    }
+  ],
+  "captions": [
+    {
+      "start": 0.22,
+      "end": 1.22,
+      "text": "如果桌面"
+    },
+    {
+      "start": 1.22,
+      "end": 3.3,
+      "text": "也能有自己的秩序？"
+    },
+    {
+      "start": 3.44,
+      "end": 5.49,
+      "text": "让小坞接过整理"
+    },
+    {
+      "start": 5.49,
+      "end": 7.88,
+      "text": "桌面自己回到秩序"
+    },
+    {
+      "start": 9.12,
+      "end": 10.72,
+      "text": "AppDock 开源免费"
+    },
+    {
+      "start": 10.72,
+      "end": 12.67,
+      "text": "GitHub 搜索 EasyGame-Vac/appdock"
+    },
+    {
+      "start": 12.67,
+      "end": 15.5,
+      "text": "一起把桌面，带向未来"
+    }
+  ]
+}

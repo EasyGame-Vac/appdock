@@ -285,39 +285,6 @@ fn rename_badge(key: String, folder_id: u64) -> El {
         .child(text("✎").font(T_MICRO).color(foreground()))
 }
 
-fn app_badge(s: &AppState, app_id: &str, scale: f32) -> Option<El> {
-    let (color, label) = if s.dock.launching.as_deref() == Some(app_id)
-        || s.dock.is_uninstalling(app_id)
-    {
-        (accent_color(), "…")
-    } else if s.dock.is_running(app_id) {
-        (hex(0x34d399), "")
-    } else {
-        return None;
-    };
-    let base = (17.0 * scale).clamp(13.0, 24.0);
-    let dot = (12.0 * scale).clamp(9.0, 17.0);
-    let size = if label.is_empty() { dot } else { base };
-    let mut badge = el()
-        .pin(None, Some(-4.0), Some(-4.0), None)
-        .size(size, size)
-        .radius(size * 0.5)
-        .fill(color)
-        .border(2.0, bg())
-        .center();
-    if !label.is_empty() {
-        badge = badge.child(
-            text(label)
-                .font(TextStyle::new(
-                    (10.5 * scale).clamp(8.5, 14.0),
-                    700.0,
-                ))
-                .color(Color::WHITE),
-        );
-    }
-    Some(badge)
-}
-
 fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
     let DeskItemKind::App { app_id } = &item.kind else {
         return el();
@@ -330,36 +297,15 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
     let icon_side = app_icon_side(w_px, h_px);
     // 图标与字体随全局网格档位统一缩放，而不是按单个图标档位。
     let visual_scale = grid_visual_scale(w_px, h_px);
-    let glyph_font = icon_side * 0.255;
     let name_font = TextStyle::new((12.5 * visual_scale).clamp(10.0, 17.5), 500.0);
     let accent = accent_color();
-    let halo = el()
-        .key(format!("app-icon-glow-{item_id}"))
-        .pin(Some(-3.0), Some(-3.0), None, None)
-        .size(icon_side + 6.0, icon_side + 6.0)
-        .radius(icon_side * 0.30 + 3.0)
-        .fill(accent.alpha(0.16))
-        .shadow(8.0, 18.0, accent.alpha(0.24))
-        .inert()
-        .group_opacity(0.0, 1.0);
-    let mut shell = el()
-        .key(format!("app-icon-shell-{item_id}"))
-        .size(icon_side, icon_side)
-        .origin(0.5, 1.0)
-        .group_scale(1.06)
-        .group_press_scale(0.88)
-        .press_brightness(0.94)
-        .child(halo)
-        .child(crate::art::app_icon_tile(
-            s,
-            app,
-            icon_side,
-            icon_side * 0.26,
-            glyph_font,
-        ));
-    if let Some(b) = app_badge(s, &app.id, visual_scale) {
-        shell = shell.child(b);
-    }
+    let shell = super::app_icon::shell(
+        s,
+        app,
+        icon_side,
+        &format!("app-icon-{item_id}"),
+        true,
+    );
     let inner = col()
         .w_full()
         .h_full()
@@ -456,7 +402,8 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
     }
 
     let press_app_id = app.id.clone();
-    root.cursor(Cursor::Pointer)
+    root = super::app_icon::attach_menu(root, &app.id)
+        .cursor(Cursor::Pointer)
         .role("button")
         .label(format!("{}，单击启动，右键或长按更多操作", app.name))
         .focusable(true)
@@ -473,11 +420,8 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
             s.console_app_press(item_id, &press_app_id)
         })
         .click_slop(DIRECT_DRAG_SLOP)
-        .on_drag(item_drag_handler(item_id))
-        .long_press_delay(Duration::from_millis(480))
-        .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
-            s.console_open_item_menu(item_id, Some([p.window_x, p.window_y, 0.0, 0.0]));
-        })
+        .on_drag(item_drag_handler(item_id));
+    root
 }
 
 fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: bool) -> El {
@@ -586,10 +530,13 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                         .items_center()
                         .justify_start()
                         .gap(label_gap)
-                        .child(
-                            crate::art::app_icon_tile(s, app, mini, mini * 0.28, mini * 0.42)
-                                .group_scale(1.04),
-                        );
+                        .child(super::app_icon::shell(
+                            s,
+                            app,
+                            mini,
+                            &format!("folder-icon-{item_id}-{idx}"),
+                            mini >= 22.0,
+                        ));
                     if show_names {
                         slot = slot.child(
                             text(app.name.clone())
@@ -603,12 +550,10 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                     if direct_icons {
                         let press_app_id = app.id.clone();
                         let drag_app_id = app.id.clone();
-                        let menu_app_id = app.id.clone();
-                        let long_app_id = app.id.clone();
                         let dragging_this = s.console.folder_drag.as_ref().is_some_and(|d| {
                             d.folder_id == item_id && d.app_id == app.id
                         });
-                        slot = slot
+                        slot = super::app_icon::attach_menu(slot, &app.id)
                             .role("button")
                             .label(format!(
                                 "{}，单击启动，拖到桌面移出文件夹",
@@ -619,7 +564,10 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                             .cursor(Cursor::Pointer)
                             .radius(10.0)
                             .hover_fill(overlay(0.05))
-                            .press_scale(0.93)
+                            .hover_group()
+                            .press_group()
+                            .hover_motion(HOVER_IN, HOVER_OUT)
+                            .press_motion(PRESS_IN, PRESS_OUT)
                             .click_slop(FOLDER_PREVIEW_DRAG_SLOP)
                             .on_drag(super::overlays::folder_app_drag_handler(
                                 item_id,
@@ -627,13 +575,6 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                             ))
                             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                                 s.console_folder_preview_app_press(&press_app_id)
-                            })
-                            .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
-                                s.console_open_app_menu_at(&menu_app_id, [p.x, p.y, 0.0, 0.0]);
-                            })
-                            .long_press_delay(Duration::from_millis(480))
-                            .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
-                                s.console_open_app_menu_at(&long_app_id, [p.window_x, p.window_y, 0.0, 0.0]);
                             });
                         if dragging_this {
                             slot = slot.opacity(0.28);

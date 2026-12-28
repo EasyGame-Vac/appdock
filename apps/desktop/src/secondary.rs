@@ -75,6 +75,7 @@ struct Controller {
     applied: Option<(bool, i32)>,
     next: f64,
     edge: bool,
+    hide_after: f64,
 }
 
 impl Controller {
@@ -108,6 +109,7 @@ impl Controller {
             applied: None,
             next: 0.0,
             edge: false,
+            hide_after: 0.0,
         })
     }
     fn tick(
@@ -152,6 +154,7 @@ impl Controller {
             return Ok(false);
         };
         let (maximized, fullscreen, point) = observe(bounds);
+        let held = s.console.desktop_session.edge_pressed;
         let session = &mut s.console.desktop_session;
         let height = if maximized && !active {
             reserved as f32 / scale
@@ -164,8 +167,24 @@ impl Controller {
         let width = ((420.0 * scale) as i32).min(r - l);
         let x = l + (r - l - width) / 2;
         let h = (68.0 * scale) as i32;
-        let reveal =
-            active && maximized && !fullscreen && edge_hit([x, b, width, h], point, self.edge);
+        let hit = edge_hit([x, b, width, h], point, self.edge);
+        let menu = session
+            .dock_menu
+            .as_ref()
+            .is_some_and(|m| m.owner == "secondary-edge");
+        let reveal = active
+            && !fullscreen
+            && edge_visible(
+                self.edge,
+                (maximized || menu) && hit,
+                held,
+                menu,
+                now,
+                &mut self.hide_after,
+            );
+        if !reveal && menu {
+            session.dock_menu = None;
+        }
         if reveal != self.edge {
             self.edge = reveal;
             if let Some(handle) = &session.edge_dock {
@@ -188,12 +207,44 @@ impl Controller {
                 .options(options)
                 .open_inactive()
                 .on_open_failed(|s, e, _| s.secondary_error(e.into()))
-                .on_close(|s, _| s.console.desktop_session.edge_dock = None);
+                .on_close(|s, _| {
+                    s.console.desktop_session.edge_dock = None;
+                    if s.console.desktop_session.edge_pressed {
+                        s.console_dock_drag_end(true);
+                    }
+                    s.console.desktop_session.edge_pressed = false;
+                    if s.console
+                        .desktop_session
+                        .dock_menu
+                        .as_ref()
+                        .is_some_and(|m| m.owner == "secondary-edge")
+                    {
+                        s.console.desktop_session.dock_menu = None;
+                    }
+                });
                 session.edge_dock = Some(tx.open_shared_window(spec));
             }
         }
         Ok(changed)
     }
+}
+
+fn edge_visible(shown: bool, hit: bool, held: bool, menu: bool, now: f64, until: &mut f64) -> bool {
+    if hit || (shown && held) {
+        *until = now + 0.40;
+    }
+    hit || (shown && (held || menu || now < *until))
+}
+
+#[test]
+fn dock_edge_waits_for_release_and_menu_close() {
+    let mut until = 0.0;
+    assert!(!edge_visible(false, false, true, false, 0.0, &mut until));
+    assert!(edge_visible(false, true, false, false, 0.0, &mut until));
+    assert!(edge_visible(true, false, true, false, 2.0, &mut until));
+    assert!(edge_visible(true, false, false, false, 2.2, &mut until));
+    assert!(edge_visible(true, false, false, true, 5.0, &mut until));
+    assert!(!edge_visible(true, false, false, false, 5.1, &mut until));
 }
 
 fn edge_hit([x, b, width, h]: [i32; 4], point: Option<(i32, i32)>, shown: bool) -> bool {

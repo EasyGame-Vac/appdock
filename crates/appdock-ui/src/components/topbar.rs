@@ -389,9 +389,9 @@ fn console_actions() -> El {
         "添加",
         false,
         None,
-        |s: &mut AppState, _tx: &mut Tx| {
+        |s: &mut AppState, tx: &mut Tx| {
             s.close_all_overlays();
-            s.console_open_picker();
+            s.show_picker(tx);
         },
     );
     row()
@@ -582,7 +582,7 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
                 let open = !s.settings_open;
                 s.close_all_overlays();
                 s.settings_open = open;
-                s.settings_section = crate::SettingsSection::Behavior;
+                s.settings_section = crate::SettingsSection::Desktop;
             },
         )).child(action_button(
             "preview-exit", &icons::EXIT_FULLSCREEN, "退出桌面预览".into(), "退出桌面预览（Esc）",

@@ -898,22 +898,24 @@ def render_vision(t: float) -> Image.Image:
     return img
 
 
-# ---------------------------------------------------------------- 场景 3：整理舞台（实机录像 + 未来桌面包装）
-REAL_VIDEO = OUT / "real" / "tidy_scene_v6.mp4"
+# ---------------------------------------------------------------- 场景 3：实机流程（乱桌面 → 小坞对话框 → 确认 → 整理动画）
+REAL_VIDEO = OUT / "real" / "tidy_scene_v12.mp4"
 _REAL_FRAMES: dict[int, np.ndarray] = {}
+_REAL_CAP = None
 
 
 def _real_frame(t_src: float) -> Image.Image:
-    """读取实机录像（console-tidy 场景，1280×720 源）在 t_src 秒处的帧（RGBA，BGR→RGB）。"""
+    """读取实机录像（console-tidy 场景，1920×1080 全屏）在 t_src 秒处的帧。"""
     import cv2 as _cv
 
-    t_src = clamp(t_src, 0.0, 7.98)
+    global _REAL_CAP
+    t_src = clamp(t_src, 0.0, 19.98)
     idx = int(round(t_src * 60))
     if idx not in _REAL_FRAMES:
-        cap = _cv.VideoCapture(str(REAL_VIDEO))
-        cap.set(_cv.CAP_PROP_POS_FRAMES, idx)
-        ok, fr = cap.read()
-        cap.release()
+        if _REAL_CAP is None:
+            _REAL_CAP = _cv.VideoCapture(str(REAL_VIDEO))
+        _REAL_CAP.set(_cv.CAP_PROP_POS_FRAMES, idx)
+        ok, fr = _REAL_CAP.read()
         if not ok:
             raise RuntimeError(f"无法读取实机录像帧 {idx}（{REAL_VIDEO}）")
         _REAL_FRAMES[idx] = fr
@@ -923,42 +925,32 @@ def _real_frame(t_src: float) -> Image.Image:
 
 
 def render_tidy(t: float) -> Image.Image:
-    """整理舞台：真实 AppDock 实机录像（小坞 128×128 小头像 + 气泡 + 真实整理动画），
-    外层套未来桌面风格的包装（渐变大字、玻璃玻璃边框、气质标签与短语）。"""
-    img = frame_base(t, (120, 150, 255))
-    brand(img, t)
+    """实机流程段：直接铺满 AppDock 真实录像（1920×1080 全屏），
+    完整呈现「乱桌面 → 小坞对话框输入『以「工作 / 娱乐分区」风格整理桌面』→
+    预览/确认条 → 点应用 → 小坞逐件搬运 → 桌面整齐」。
+    只叠加极简的顶部品牌条与底部字幕，不阻挡界面。"""
     b0 = tidy_begin()
-    a0 = smooth((t - b0 + 0.14) / 0.34)
-    gradient_text(img, (108, 138), "让小坞，整理桌面。", font_cn(62, "Black"), (246, 250, 255), (156, 226, 255), alpha=a0)
-    ImageDraw.Draw(img).text((112, 212), "秩序，自然到来。", font=font_cn(30, "Medium"), fill=(188, 209, 242, int(220 * a0)))
-
-    # 实机录像窗口：源 1920×1080 全窗口；裁到内容区（y 58..436，含顶栏下沿、6 张卡片与气泡），
-    # 按 1480×440 等比放入卡片 —— 小坞头像约 80px，气泡 / 搬运 / 欢呼 / 离场均在窗口内。
-    # 时间对应：录像 0.17s 是乱序态；0.95s 起小坞以气泡出现；1.2~4.4s 搬运；4.5s 欢呼；5.1s 离场。
-    # 本段从 b0 开始即播录像（+0.1s 对齐到乱序帧），6s 段长刚好覆盖完整整理并留 0.9s 收束。
     src = _real_frame(t - b0 + 0.1)
-    crop_box = (0, 58, 1300, 436)  # 1300×378
-    cropped = src.crop(crop_box).resize((1480, 440), Image.Resampling.LANCZOS)
-    win_x, win_y = 96, 300
-    win = rounded_image(cropped, 1480, 440, 26, border=(150, 196, 255, 150), border_w=2)
-    sh = Image.new("RGBA", (1480 + 120, 440 + 140), (0, 0, 0, 0))
-    ImageDraw.Draw(sh).rounded_rectangle([60, 66, 60 + 1480, 66 + 440], 34, fill=(0, 0, 0, 150))
-    sh = sh.filter(ImageFilter.GaussianBlur(36))
-    slide = (1 - ease_out((t - b0) / 0.55)) * 40
-    paste_center(img, sh, win_x + 740, win_y + 220 + 10 + slide, alpha=a0)
-    paste_center(img, win, win_x + 740, win_y + 220 + slide, alpha=a0)
-
-    # 右上气质短语（不与实机窗口重叠）
-    pill(img, W - 44, 178, "BEAUTIFUL DESKTOP", fnt=font_en(23), bg=(14, 34, 72, 120), border=(130, 205, 255, 72), pad_x=20, h=44, alpha=a0, anchor="r", dot=CYAN)
-    tip_x, tip_y = 1474, 262
-    paste_center(img, glass_panel(344, 120, 24, fill=(11, 24, 56, 176), border=(130, 190, 255, 80)), tip_x + 172, tip_y + 60, alpha=a0)
-    dd = ImageDraw.Draw(img)
-    dd.ellipse([tip_x + 24, tip_y + 30, tip_x + 34, tip_y + 40], fill=CYAN + (int(245 * a0),))
-    dd.text((tip_x + 46, tip_y + 35), "桌面，回归秩序", font=font_cn(28, "Bold"), fill=(242, 250, 255, int(245 * a0)), anchor="lm")
-    dd.text((tip_x + 46, tip_y + 78), "小坞接过整理", font=font_cn(21, "Medium"), fill=(170, 197, 234, int(225 * a0)), anchor="lm")
-
-    # 底部一行说明（真实 AppDock 实机画面）
-    ImageDraw.Draw(img).text((112, 770), "AppDock 实机画面 · 小坞逐个搬运桌面组件", font=font_cn(22, "Medium"), fill=(150, 186, 235, int(200 * a0)))
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+    img.paste(src, (0, 0))
+    # 顶部细品牌条（半透明渐变，不遮挡 AppDock 顶栏）
+    bar = Image.new("RGBA", (W, 62), (0, 0, 0, 0))
+    for y in range(62):
+        a = int(150 * (1 - y / 62) ** 1.6)
+        ImageDraw.Draw(bar).line([(0, y), (W, y)], fill=(6, 12, 30, a))
+    img.alpha_composite(bar, (0, 0))
+    paste_center(img, app_icon(40), 104, 30)
+    d = ImageDraw.Draw(img)
+    d.text((134, 29), "AppDock", font=font_en(28), fill=(245, 251, 255, 240), anchor="lm")
+    d.text((W - 110, 30), "桌面整理 · 实机演示", font=font_cn(22, "Medium"), fill=(206, 226, 250, 225), anchor="rm")
+    # 底部细说明条
+    foot = Image.new("RGBA", (W, 44), (0, 0, 0, 0))
+    for y in range(44):
+        a = int(150 * (y / 44) ** 1.6)
+        ImageDraw.Draw(foot).line([(0, y), (W, y)], fill=(6, 12, 30, a))
+    img.alpha_composite(foot, (0, H - 44))
+    d = ImageDraw.Draw(img)
+    d.text((44, H - 21), "AppDock 真实界面 · 小坞对话框整理桌面", font=font_cn(21, "Medium"), fill=(198, 220, 248, 225), anchor="lm")
     return img
 
 
@@ -1044,7 +1036,8 @@ def render_feature(t: float) -> Image.Image:
 def render_ending(t: float) -> Image.Image:
     img = frame_base(t, (100, 130, 250))
     t0 = feature_end()
-    u = (t - t0) / max(1e-6, DATA["duration"] - t0)
+    # 片尾约 6.5s：r2/star 等动画按 0→1 的 0-1 进度快速完成
+    u = clamp((t - t0) / max(1e-6, DATA["duration"] - t0))
     x = 150
     a = smooth(u / 0.10)
     paste_center(img, avatar_frame("cheer", 1, 128), x + 66, 168, alpha=a, scale=1.0)
@@ -1109,15 +1102,17 @@ def hook_end() -> float:
 
 
 def tidy_begin() -> float:
-    return _lines()["tidy"]["start"] - 0.12
+    # 实机流程段：紧接 vision 段，固定 7.65s（与 build.say 配音 7.77s 对齐）
+    return 7.65
 
 
 def feature_begin() -> float:
-    return _lines()["feature"]["start"] - 0.12
+    # 实机流程段占 14.65s：7.65 → 22.3（END_START）
+    return DATA["ending_start"] - 0.12
 
 
 def feature_end() -> float:
-    return _lines()["end"]["start"] - 0.12
+    return DATA["ending_start"] - 0.12
 
 
 def init_data():
@@ -1131,7 +1126,6 @@ SEGMENTS = [
     ("hook", 0.0, hook_end(), render_hook),
     ("vision", hook_end(), tidy_begin(), render_vision),
     ("tidy", tidy_begin(), feature_begin(), render_tidy),
-    ("feature", feature_begin(), feature_end(), render_feature),
     ("ending", feature_end(), DATA["duration"], render_ending),
 ]
 

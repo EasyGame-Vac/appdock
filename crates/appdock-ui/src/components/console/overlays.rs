@@ -1,8 +1,6 @@
 //! 控制台浮层：文件夹面板 / 重命名 / 统一操作菜单（App、文件夹、小组件）/
 //! 桌面空白右键功能菜单 / 背景面板 / 撤销条。
 
-use std::time::Duration;
-
 use rune::tok::TextStyle;
 use rune::{
     Align, Color, Cursor, Drag, El, Phase, ScrollSpec, Transition, Tx, col, el, icon, row,
@@ -159,44 +157,46 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
         for app in chunk {
             let app_id = app.id.clone();
             let drag_app_id = app.id.clone();
-            let menu_app_id = app.id.clone();
-            let long_app_id = app.id.clone();
-            let icon_el = crate::art::app_icon_tile(s, app, 56.0, 15.0, 17.0);
-            let tile = col()
-                .role("button")
-                .label(format!("启动 {}", app.name))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .items_center()
-                .gap(6.0)
-                .padding(8.0)
-                .radius(10.0)
-                .hover_fill(overlay(0.05))
-                .press_scale(0.97)
-                .click_slop(FOLDER_DRAG_SLOP)
-                .on_drag(folder_app_drag_handler(folder_id, drag_app_id))
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.console.folder_panel = None;
-                    s.console_launch_app(&app_id);
-                })
-                .on_secondary_press(move |s: &mut AppState, p: rune::PointerPress, _tx: &mut Tx| {
-                    s.console_open_app_menu_at(&menu_app_id, [p.x, p.y, 0.0, 0.0]);
-                })
-                .long_press_delay(Duration::from_millis(480))
-                .on_long_press(move |s: &mut AppState, p, _tx: &mut Tx| {
-                    s.console_open_app_menu_at(&long_app_id, [p.window_x, p.window_y, 0.0, 0.0]);
-                })
-                .child(icon_el)
-                .child(
-                    text(app.name.clone())
-                        .font(T_MICRO)
-                        .color(foreground())
-                        .align(Align::Center)
-                        .truncate()
-                        .w_full(),
-                );
+            let icon_el = super::app_icon::shell(
+                s,
+                app,
+                56.0,
+                &format!("folder-panel-icon-{}-{}", folder_id, app.id),
+                true,
+            );
+            let tile = super::app_icon::attach_menu(
+                col().role("button")
+                    .label(format!("启动 {}", app.name))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .items_center()
+                    .gap(6.0)
+                    .padding(8.0)
+                    .radius(10.0)
+                    .hover_fill(overlay(0.05))
+                    .hover_group()
+                    .press_group()
+                    .hover_motion(HOVER_IN, HOVER_OUT)
+                    .press_motion(PRESS_IN, PRESS_OUT)
+                    .click_slop(FOLDER_DRAG_SLOP)
+                    .on_drag(folder_app_drag_handler(folder_id, drag_app_id)),
+                &app.id,
+            )
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                s.console.folder_panel = None;
+                s.app_icon_press(&app_id, None);
+            })
+            .child(icon_el)
+            .child(
+                text(app.name.clone())
+                    .font(T_MICRO)
+                    .color(foreground())
+                    .align(Align::Center)
+                    .truncate()
+                    .w_full(),
+            );
             line = line.child(el().grow(1.0).min_w(0.0).child(tile));
         }
         for _ in chunk.len()..4 {
@@ -709,11 +709,14 @@ fn menu_divider() -> El {
 }
 
 pub fn app_action_menu(s: &AppState) -> El {
+    app_action_menu_in(s,s.console.root_rect)
+}
+
+pub(super) fn app_action_menu_in(s:&AppState,root_rect:[f32;4]) -> El {
     let Some(menu) = s.console.app_menu.as_ref() else {
         return el().size(0.0, 0.0);
     };
     let menu_w = 300.0f32;
-    let root_rect = s.console.root_rect;
     let win_l = root_rect[0];
     let win_t = root_rect[1];
     let win_r = root_rect[0] + root_rect[2];
@@ -746,6 +749,18 @@ pub fn app_action_menu(s: &AppState) -> El {
                 status.to_string(),
             );
             let mut rows: Vec<El> = Vec::new();
+            #[cfg(windows)]
+            for (index,window) in menu.windows.iter().cloned().enumerate() {
+                let label = if window.minimized {"还原"} else {"切换"};
+                rows.push(menu_row(
+                    format!("app-menu-window-{index}"), &icons::GRID, accent_color(),
+                    format!("{label} · {}",window.title), true, false,
+                    move |s,_| {
+                        s.console_close_app_menu();
+                        if let Err(e)=window.activate(){s.bar_error(e);}
+                    },
+                ));
+            }
             let detail_id = app_id.clone();
             rows.push(menu_row(
                 "app-menu-detail".into(),
@@ -952,10 +967,9 @@ pub fn app_action_menu(s: &AppState) -> El {
         }
     };
 
-    let row_count = rows.iter().filter(|_| true).count() as f32;
-    // rows 中分隔线高度约为 9 + 上下各 2，其余行 46 + gap；统一用固定间距排版。
-    let has_divider = row_count > 2.0;
-    let menu_h = 10.0 + 10.0 + 54.0 + row_count * 48.0 + if has_divider { 8.0 } else { 0.0 };
+    let max_height = (root_rect[3] - 24.0).max(1.0);
+    let natural = 80.0 + rows.len() as f32 * 40.0;
+    let menu_h = natural.min(max_height);
     let anchor = menu.anchor;
     let is_point = anchor[2] <= 1.0 && anchor[3] <= 1.0;
     let left = if is_point {
@@ -978,9 +992,12 @@ pub fn app_action_menu(s: &AppState) -> El {
     }
     let top = top.clamp(win_t + 12.0, (win_b - menu_h - 12.0).max(win_t + 12.0));
 
-    let mut list = col().key("app-menu-list").w_full().gap(2.0).child(header);
+    let mut list = col().key("app-menu-list").w_full().gap(2.0).child(header.shrink_by(0.0));
     for row_el in rows {
-        list = list.child(row_el);
+        list = list.child(row_el.shrink_by(0.0));
+    }
+    if natural > max_height {
+        list = list.max_h(max_height).scroll(ScrollSpec {stick_bottom:false});
     }
     let card = list
         .key("app-action-menu")
@@ -1090,9 +1107,9 @@ pub fn desktop_context_menu(s: &AppState) -> El {
             &icons::PLUS,
             hex(0xfb7185),
             "添加…",
-            |s, _tx| {
+            |s, tx| {
                 s.console_close_desktop_menu();
-                s.console_open_picker();
+                s.show_picker(tx);
             },
         ))
         .child(function_menu_row(

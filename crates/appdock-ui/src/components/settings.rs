@@ -21,8 +21,10 @@ const SETTINGS_H: f32 = 640.0;
 
 fn section_title(section: SettingsSection) -> &'static str {
     match section {
-        SettingsSection::Appearance => "外观与桌面",
-        SettingsSection::Behavior => "扫描与运行",
+        SettingsSection::Appearance => "外观",
+        SettingsSection::Desktop => "桌面",
+        SettingsSection::BottomBar => "底部栏",
+        SettingsSection::Behavior => "软件与运行",
         SettingsSection::Ai => "AI 与助手",
         SettingsSection::Plugins => "插件",
         SettingsSection::About => "关于",
@@ -32,6 +34,8 @@ fn section_title(section: SettingsSection) -> &'static str {
 fn section_icon(section: SettingsSection) -> &'static rune::Icon {
     match section {
         SettingsSection::Appearance => &icons::DESIGN,
+        SettingsSection::Desktop => &icons::MONITOR,
+        SettingsSection::BottomBar => &icons::GRID,
         SettingsSection::Behavior => &icons::REFRESH,
         SettingsSection::Ai => &icons::SPARKLE,
         SettingsSection::Plugins => &icons::PUZZLE,
@@ -917,8 +921,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .child(section_label("配色主题"))
         .child(palette_cards)
         .child(plugin_theme_ui)
-        .child(section_label("桌面网格"))
-        .child(grid_size_control(s, accent))
         .child(section_label("界面透明度"))
         .child(ui_opacity_control(s, accent))
         .child(section_label("动效"))
@@ -958,9 +960,15 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
             col().w_full().child(motion_buttons)
         });
 
-    /* ---------- 扫描与运行 ---------- */
+    /* ---------- 桌面 ---------- */
+    use crate::desktop_host::Host;
+    let session = &s.console.desktop_session;
+    let preview_active = session.active();
+    let embedded = s.embedded_desktop;
+    let big_picture = s.big_picture;
     let watch_running = s.prefs.watch_running;
     let show_store = s.prefs.show_store_apps;
+    let auto_check_updates = s.prefs.auto_check_updates;
     let current_window_mode = s.prefs.window_mode;
     let mut window_mode_buttons = row()
         .w_full()
@@ -971,29 +979,33 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         .border(1.0, overlay(0.06));
     for mode in WindowMode::ALL {
         let selected = current_window_mode == mode;
-        window_mode_buttons = window_mode_buttons.child(
-            el().key(format!("window-mode-option-{}", mode.key()))
-                .role("button")
-                .label(format!("窗口模式：{}", mode.label()))
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .grow(1.0)
-                .h(34.0)
-                .radius(8.0)
-                .center()
-                .fill(if selected { panel_bg() } else { Color::TRANSPARENT })
-                .border(1.0, if selected { overlay(0.08) } else { Color::TRANSPARENT })
-                .hover_fill(if selected { panel_bg() } else { overlay(0.04) })
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_window_mode(mode))
-                .child(
-                    text(mode.label())
-                        .font(T_SMALL)
-                        .color(if selected { foreground() } else { text2() }),
-                ),
-        );
+        let mut button = el()
+            .key(format!("window-mode-option-{}", mode.key()))
+            .role("button")
+            .label(format!("窗口模式：{}", mode.label()))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .h(34.0)
+            .radius(8.0)
+            .center()
+            .fill(if selected { panel_bg() } else { Color::TRANSPARENT })
+            .border(1.0, if selected { overlay(0.08) } else { Color::TRANSPARENT })
+            .hover_fill(if selected { panel_bg() } else { overlay(0.04) })
+            .child(
+                text(mode.label())
+                    .font(T_SMALL)
+                    .color(if selected { foreground() } else { text2() }),
+            );
+        if !preview_active && !big_picture {
+            button = button.on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_window_mode(mode));
+        } else {
+            button = button.opacity(0.55);
+        }
+        window_mode_buttons = window_mode_buttons.child(button);
     }
-    let window_mode_section = col()
+    let mut window_mode_section = col()
         .w_full()
         .gap(6.0)
         .child(section_label("窗口模式"))
@@ -1005,6 +1017,15 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .wrap()
                 .px(2.0),
         );
+    if preview_active {
+        window_mode_section = window_mode_section.child(
+            text("桌面预览激活时临时使用桌面底置显示；退出预览后恢复上面的窗口模式。")
+                .font(T_MICRO)
+                .color(muted())
+                .wrap()
+                .px(2.0),
+        );
+    }
     // 布局与窗口大小：桌面布局会随窗口尺寸变化，这里可把当前布局 + 窗口大小一起保存/恢复。
     let (cur_w, cur_h) = s.current_window_size();
     let saved_summary = s.console.saved_layout.as_ref().map(|saved| {
@@ -1049,8 +1070,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .wrap()
                 .px(2.0),
         );
-    use crate::desktop_host::Host;
-    let session = &s.console.desktop_session;
     let mut choices = row().w_full().flex_wrap().gap(6.0);
     for (key, host) in [
         ("host-window", Host::Application),
@@ -1058,29 +1077,44 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         ("host-work-area", Host::WorkArea),
     ] {
         let selected = session.host() == host;
-        let mut button = surface_button(key, host.label(), !s.big_picture);
+        let mut button = surface_button(key, host.label(), !big_picture);
         if selected {
             button = button.fill(accent.alpha(0.14)).border(1.0, accent.alpha(0.5));
-        } else if !s.big_picture {
+        } else if !big_picture {
             button = button.on_press(move |s: &mut AppState, tx: &mut Tx| s.switch_host(host, tx));
         }
         choices = choices.child(button);
     }
-    let hint = if s.big_picture {
+    let big_picture_btn = surface_button(
+        "settings-big-picture",
+        if embedded {
+            "退出副屏桌面"
+        } else if preview_active {
+            "退出桌面预览"
+        } else if big_picture {
+            "退出全屏"
+        } else {
+            "全屏模式"
+        },
+        true,
+    )
+    .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx));
+    let hint = if big_picture && !preview_active && !embedded {
         "请先按 F11 退出全屏，再选择桌面预览。"
     } else {
-        "小窗或铺满当前屏幕，失焦后置底。预览共享控制台布局，编辑会保存。按 Esc 返回应用窗口。Windows 任务栏与桌面图标保持原样。"
+        "所选模式会保存并在下次启动时恢复。小窗或铺满工作区，失焦后置底。预览共享控制台布局，编辑会保存。按 Esc 返回应用窗口。Windows 任务栏与桌面图标保持原样。"
     };
     let preview = col().w_full().gap(6.0)
-        .child(section_label("桌面预览 · 仅本次运行"))
+        .child(section_label("桌面预览"))
         .child(choices)
         .child(text(hint).font(T_MICRO).color(muted()).wrap())
-        .child(toggle_row("preview-dock", "独立桌面与预览显示固定应用栏", !session.hide_dock, accent,
-            |s| s.console.desktop_session.hide_dock = !s.console.desktop_session.hide_dock))
-        .child(toggle_row("preview-assistant", "预览时显示小坞", !session.hide_assistant, accent,
-            |s| s.console.desktop_session.hide_assistant = !s.console.desktop_session.hide_assistant));
+        .child(row().w_full().flex_wrap().gap(8.0).child(big_picture_btn))
+        .child(toggle_row("preview-dock", "预览与独立桌面显示固定应用栏", s.prefs.preview_show_dock, accent,
+            |s| s.set_preview_show_dock(!s.prefs.preview_show_dock)))
+        .child(toggle_row("preview-assistant", "预览时显示小坞", s.prefs.preview_show_assistant, accent,
+            |s| s.set_preview_show_assistant(!s.prefs.preview_show_assistant)));
     let mut surface = col().w_full().gap(6.0).child(section_label("独立桌面 · 实验性"));
-    if cfg!(windows) && !s.embedded_desktop && s.settings_section == SettingsSection::Behavior {
+    if cfg!(windows) && !embedded && s.settings_section == SettingsSection::Desktop {
         let mut screens = row().w_full().flex_wrap().gap(6.0);
         for (i, display) in rune::displays().into_iter().enumerate() {
             let running = session.surfaces.contains(display.position);
@@ -1094,30 +1128,42 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         surface = surface.child(text("可同时开启多个屏幕，各自翻页。组件仅展示，编辑请回控制台。点击屏幕右上角关闭，或从托盘全部关闭。")
             .font(T_MICRO).color(muted()).wrap()).child(screens);
     }
-    let mut behavior = col().w_full().gap(8.0);
-    if s.embedded_desktop {
-        let fill = s.prefs.secondary_fill;
-        let mut modes = row().w_full().gap(6.0).flex_wrap();
-        for (key, label, value) in [("secondary-compact", "紧凑 Dock", false), ("secondary-fill", "铺满副屏", true)] {
-            let mut button = surface_button(key, label, true);
-            if fill == value {
-                button = button.fill(accent.alpha(0.16)).border(1.0, accent.alpha(0.5));
-            }
-            modes = modes.child(button.on_press(move |s: &mut AppState| s.set_secondary_fill(value)));
-        }
-        behavior = behavior.child(section_label("副屏桌面 · 窗口最大化时")).child(modes)
-            .child(text(if fill { "窗口铺满副屏。鼠标移至屏幕底边中央唤出应用栏。" } else {
-                "在副屏底部预留区显示小图标，窗口还原后恢复桌面大图标。"
-            }).font(T_SMALL).color(text2()).wrap())
-            .child(text("仅影响副屏。切换后，已最大化的窗口可能需要还原再最大化。")
-                .font(T_MICRO).color(muted()).wrap());
+    let grid_section = col()
+        .w_full()
+        .gap(6.0)
+        .child(section_label("桌面网格"))
+        .child(grid_size_control(s, accent));
+    let mut desktop = col().w_full().gap(16.0).child(grid_section);
+    if !embedded && !preview_active {
+        desktop = desktop.child(save_layout_section);
     }
-    if !s.embedded_desktop { behavior = behavior.child(surface).child(preview); }
-    if !session.active() && !s.embedded_desktop {
-        behavior = behavior.child(window_mode_section).child(save_layout_section);
+    if embedded {
+        desktop = desktop.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(section_label("副屏桌面"))
+                .child(text("AppDock 铺满可用工作区，保留 Windows 任务栏。其他窗口最大化时会覆盖桌面应用栏。")
+                    .font(T_SMALL).color(text2()).wrap()),
+        );
+    } else {
+        desktop = desktop
+            .child(preview)
+            .child(window_mode_section)
+            .child(surface);
     }
-    let behavior = behavior
-        .child(section_label("扫描与运行"))
+    let bottom_bar = col().w_full().gap(8.0)
+        .child(section_label("底部栏图标"))
+        .child(toggle_row("bar-reorder", "允许拖动固定应用排序", s.prefs.dock_reorder, accent,
+            |s| s.set_dock_reorder(!s.prefs.dock_reorder)))
+        .child(toggle_row("bar-running", "显示未固定的运行中应用", s.prefs.dock_running, accent,
+            |s| s.set_dock_running(!s.prefs.dock_running)))
+        .child(text("检测运行中的软件在「软件与运行」中设置。单击应用图标返回最近使用的窗口，右键可选择其他窗口或管理应用。")
+            .font(T_MICRO).color(muted()).wrap());
+    let behavior = col()
+        .w_full()
+        .gap(8.0)
+        .child(section_label("软件扫描与运行"))
         .child(
             col()
                 .w_full()
@@ -1139,6 +1185,14 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                     show_store,
                     accent,
                     |s| s.set_show_store_apps(!s.prefs.show_store_apps),
+                ))
+                .child(el().w_full().h(1.0).fill(overlay(0.055)))
+                .child(toggle_row(
+                    "pref-auto-check-updates",
+                    "自动检查软件更新",
+                    auto_check_updates,
+                    accent,
+                    |s| s.set_auto_check_updates(!s.prefs.auto_check_updates),
                 )),
         );
 
@@ -1158,20 +1212,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
     } else {
         scan_btn.on_press(|s: &mut AppState, _tx: &mut Tx| s.dock.scan())
     };
-    let big_picture_btn = surface_button(
-        "settings-big-picture",
-        if s.embedded_desktop {
-            "退出副屏桌面"
-        } else if session.active() {
-            "退出桌面预览"
-        } else if s.big_picture {
-            "退出全屏"
-        } else {
-            "全屏模式"
-        },
-        true,
-    )
-    .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx));
     let actions = col()
         .w_full()
         .gap(8.0)
@@ -1181,8 +1221,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 .w_full()
                 .flex_wrap()
                 .gap(8.0)
-                .child(scan_btn)
-                .child(big_picture_btn),
+                .child(scan_btn),
         );
 
     /* ---------- AI 接入（OpenCode） ---------- */
@@ -1618,6 +1657,8 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
 
     let selected_content = match selected_section {
         SettingsSection::Appearance => appearance,
+        SettingsSection::Desktop => desktop,
+        SettingsSection::BottomBar => bottom_bar,
         SettingsSection::Behavior => col()
             .w_full()
             .gap(16.0)
