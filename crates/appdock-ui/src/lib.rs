@@ -558,8 +558,6 @@ pub struct Preferences {
     pub layout_tidy_animation: bool,
     /// 整理桌面动画的速度倍率（越小越慢，默认 0.85×）。
     pub layout_tidy_speed: f32,
-    /// 窗口展示模式：普通窗口 / 隐藏任务栏 / 桌面底置。
-    pub window_mode: WindowMode,
     /// MCP 全局权限策略：询问（默认）/ 谨慎 / 全权负责。
     pub mcp_permission_mode: ai::McpPermissionMode,
     /// 按工具覆盖：工具名 -> "direct" | "confirm"；为空表示跟随全局策略。
@@ -568,6 +566,8 @@ pub struct Preferences {
     pub telemetry_enabled: bool,
     /// 桌面预览 / 铺满工作区选中的宿主模式；启动时恢复。
     pub desktop_host: desktop_host::Host,
+    /// 桌面预览 / 铺满工作区选中的显示器，按物理桌面坐标 `(x, y)` 匹配；`None` 表示主屏。
+    pub desktop_display: Option<(i32, i32)>,
     /// 预览与独立桌面是否显示固定应用栏。
     pub preview_show_dock: bool,
     /// 预览时是否显示小坞。
@@ -592,11 +592,11 @@ impl Default for Preferences {
             assistant_model: String::new(),
             layout_tidy_animation: true,
             layout_tidy_speed: 0.85,
-            window_mode: WindowMode::Normal,
             mcp_permission_mode: ai::McpPermissionMode::Ask,
             mcp_tool_overrides: std::collections::HashMap::new(),
             telemetry_enabled: true,
             desktop_host: desktop_host::Host::Application,
+            desktop_display: None,
             preview_show_dock: true,
             preview_show_assistant: true,
             dock_reorder: true,
@@ -649,7 +649,7 @@ impl Preferences {
 
     fn serialize(&self) -> String {
         let mut out = format!(
-            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nwindow_mode={}\nmcp_permission_mode={}\ntelemetry_enabled={}\n",
+            "theme={}\ncolor_theme={}\nplugin_theme={}\nauto_check_updates={}\nwatch_running={}\nshow_store_apps={}\nmotion={}\nui_opacity={:.3}\nlanguage={}\nai_enabled={}\nassistant_model={}\nlayout_tidy_animation={}\nlayout_tidy_speed={:.2}\nmcp_permission_mode={}\ntelemetry_enabled={}\n",
             self.theme.key(),
             self.color_theme.key(),
             self.plugin_theme
@@ -666,13 +666,17 @@ impl Preferences {
             self.assistant_model,
             u8::from(self.layout_tidy_animation),
             self.layout_tidy_speed,
-            self.window_mode.key(),
             self.mcp_permission_mode.key(),
             u8::from(self.telemetry_enabled),
         );
+        let display = self
+            .desktop_display
+            .map(|(x, y)| format!("{x},{y}"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "desktop_host={}\npreview_show_dock={}\npreview_show_assistant={}\n",
+            "desktop_host={}\ndesktop_display={}\npreview_show_dock={}\npreview_show_assistant={}\n",
             self.desktop_host.key(),
+            display,
             u8::from(self.preview_show_dock),
             u8::from(self.preview_show_assistant),
         ));
@@ -743,6 +747,12 @@ impl Preferences {
                         prefs.desktop_host = host;
                     }
                 }
+                "desktop_display" => {
+                    let parsed = value.split_once(',').and_then(|(x, y)| {
+                        Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
+                    });
+                    prefs.desktop_display = parsed;
+                }
                 "preview_show_dock" => prefs.preview_show_dock = flag.unwrap_or(true),
                 "preview_show_assistant" => prefs.preview_show_assistant = flag.unwrap_or(true),
                 // Legacy key from the retired compact secondary bar; ignored on load.
@@ -792,11 +802,8 @@ impl Preferences {
                         prefs.layout_tidy_speed = v.clamp(0.3, 2.5);
                     }
                 }
-                "window_mode" => {
-                    if let Some(mode) = WindowMode::from_key(value) {
-                        prefs.window_mode = mode;
-                    }
-                }
+                // Presentation is unified under `desktop_host`; legacy window mode is ignored.
+                "window_mode" => {}
                 "mcp_permission_mode" => {
                     prefs.mcp_permission_mode = ai::McpPermissionMode::parse(Some(value));
                 }
@@ -2419,13 +2426,6 @@ impl AppState {
         }
     }
 
-    pub fn set_window_mode(&mut self, mode: WindowMode) {
-        if self.prefs.window_mode == mode {
-            return;
-        }
-        let _ = self.update_prefs(|prefs| prefs.window_mode = mode);
-    }
-
     pub fn set_layout_tidy_animation(&mut self, on: bool) {
         if self
             .update_prefs(|prefs| prefs.layout_tidy_animation = on)
@@ -3341,27 +3341,6 @@ impl AppState {
             ToastIcon::Check,
             "已恢复默认布局与窗口大小（1440×900）",
         );
-    }
-
-    /// 用保存的布局 + 窗口大小初始化本次会话（启动时自动调用）：
-    /// 仅还原当时保存的「布局 + 窗口尺寸」，不影响之后的自由调整；窗口尺寸由 `restore` 统一应用。
-    pub fn apply_saved_layout_on_startup(&mut self, tx: &mut Tx) -> bool {
-        let Some(saved) = self.console.saved_layout.clone() else {
-            return false;
-        };
-        self.console.apply_saved_layout(&saved);
-        // WorkArea host is restored by maximizing to the desktop work area; applying the
-        // saved normal-window size in the same startup pass leaves a 1px unpainted strip.
-        if self.prefs.desktop_host == desktop_host::Host::WorkArea {
-            return true;
-        }
-        let target = [
-            saved.window_width.max(1) as f32,
-            saved.window_height.max(1) as f32,
-        ];
-        self.console.pending_window_size = Some(target);
-        tx.resize_window_instant((target[0], target[1]));
-        true
     }
 
     /// 窗口几何回调入口：同步内容区尺寸，并记录 `observed_window` 供「保存布局」使用。
@@ -9773,9 +9752,9 @@ mod preference_tests {
             assistant_model: String::new(),
             layout_tidy_animation: true,
             layout_tidy_speed: 0.7,
-            window_mode: WindowMode::DesktopBottom,
             telemetry_enabled: false,
             desktop_host: desktop_host::Host::WorkArea,
+            desktop_display: Some((1920, 0)),
             preview_show_dock: false,
             preview_show_assistant: false,
             dock_reorder: false,
@@ -9788,13 +9767,10 @@ mod preference_tests {
         };
         let text = p.serialize();
         assert_eq!(Preferences::parse(&text), p);
+        // Retired window-mode key is ignored without affecting the unified display host.
         assert_eq!(
-            Preferences::parse("window_mode=tool\n").window_mode,
-            WindowMode::ToolWindow
-        );
-        assert_eq!(
-            Preferences::parse("window_mode=unknown\n").window_mode,
-            WindowMode::Normal
+            Preferences::parse("window_mode=desktop\n").desktop_host,
+            desktop_host::Host::Application
         );
 
         let messy = "# comment\nunknown=1\ntheme=light\ncolor_theme=rose\nwatch_running=no\nshow_store_apps=maybe\nauto_check_updates=1\n";
@@ -9829,6 +9805,14 @@ mod preference_tests {
         assert_eq!(
             Preferences::parse("secondary_fill=1\n").desktop_host,
             desktop_host::Host::Application
+        );
+        assert_eq!(
+            Preferences::parse("desktop_display=1920,-120\n").desktop_display,
+            Some((1920, -120))
+        );
+        assert_eq!(
+            Preferences::parse("desktop_display=bad\n").desktop_display,
+            None
         );
         assert_eq!(
             Preferences::parse("color_theme=unknown\n").color_theme,

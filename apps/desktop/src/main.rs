@@ -99,6 +99,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let embedded = EMBEDDED.load(Ordering::Relaxed);
     if !embedded {
         changed |= restored_saved_layout_once(s, tx);
+        changed |= s.poll_desktop_host(tx);
     } else if s.console.root_rect[2] > 0.0 && INITIAL_PAGE.load(Ordering::Relaxed) > 0 {
         let page = INITIAL_PAGE.swap(0, Ordering::Relaxed) as usize - 1;
         s.console_glide_to_page(page.min(s.console.page_count().saturating_sub(1)), tx);
@@ -110,7 +111,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         // keep normal-mode windows out of a stale WS_EX_TOPMOST state.
         let big_picture = s.big_picture;
         let was_big_picture = WAS_BIG_PICTURE.swap(big_picture, Ordering::Relaxed);
-        let window_mode = s.console.desktop_session.window_mode(s.prefs.window_mode);
+        let window_mode = s.console.desktop_session.window_mode();
         let mode_code = window_mode.code();
         let mode_changed = LAST_WINDOW_MODE.swap(mode_code, Ordering::Relaxed) != mode_code;
         let slot = (now.max(0.0) * 4.0) as u64;
@@ -185,7 +186,9 @@ fn setup(s: &mut AppState, waker: rune::Waker) {
     telemetry_event("app.started", serde_json::json!({"source":"normal"}));
 }
 
-/// 启动后首次进入 poll 时，按已保存的「布局 + 窗口大小」还原（一次性）。
+/// 启动后首次进入 poll 时恢复持久化的桌面显示宿主（一次性）。
+/// 当前布局已自动保存在 console.ini；历史 `saved_layout` 快照只通过设置页手动恢复，
+/// 不再在启动时覆盖用户之后新增或调整的桌面内容。
 fn restored_saved_layout_once(s: &mut AppState, tx: &mut Tx) -> bool {
     if rune::is_headless() {
         return false;
@@ -194,9 +197,7 @@ fn restored_saved_layout_once(s: &mut AppState, tx: &mut Tx) -> bool {
         return false;
     }
     RESTORED_SAVED_LAYOUT.store(true, Ordering::Relaxed);
-    let layout = s.apply_saved_layout_on_startup(tx);
-    let host = s.restore_persisted_host(tx);
-    layout || host
+    s.restore_persisted_host(tx)
 }
 
 fn app_on_quit(s: &mut AppState, _tx: &mut Tx) {
@@ -1033,7 +1034,19 @@ fn main() {
             s.on_window_geometry(geometry, tx);
             false
         });
-    let normal = |app: App<AppState>| app.titlebar(rune::Titlebar::new(appdock_ui::components::topbar::TOPBAR_HEIGHT));
+    let normal = |app: App<AppState>| {
+        app.titlebar(rune::Titlebar::new(appdock_ui::components::topbar::TOPBAR_HEIGHT))
+            .on_window(|window| {
+                #[cfg(windows)]
+                let _ = window.with_raw_handle(|raw| {
+                    if let rune::raw_window_handle::RawWindowHandle::Win32(win) = raw.as_raw() {
+                        appdock_icons::register_main_window(win.hwnd.get());
+                    }
+                });
+                #[cfg(not(windows))]
+                let _ = window;
+            })
+    };
     #[cfg(all(windows,debug_assertions))]
     let app = if !headless && appdock_core::profile::is_dev() && std::env::var_os("APPDOCK_DEV_SECONDARY_DESKTOP").as_deref()==Some(std::ffi::OsStr::new("1")) {
         let mut options = rune::WindowOptions::default().windows(|w| w.tool_window(true).skip_taskbar(true));

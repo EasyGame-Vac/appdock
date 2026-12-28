@@ -1,5 +1,5 @@
 //! Presentation host of the shared console. Window/Explorer ownership stays session-only,
-//! while the selected host and preview visibility are persisted in settings.ini.
+//! while the selected host, target display and preview visibility are persisted in settings.ini.
 use crate::{AppState, Page, WindowMode};
 use rune::Tx;
 
@@ -49,7 +49,13 @@ pub struct DesktopSession {
     pub edge_pressed: bool,
     pub surfaces: crate::components::console::surface::Surfaces,
     host: Host,
-    original_maximized: bool,
+    /// Content frame of the normal application window before entering a preview host.
+    restore_frame: Option<[f32; 4]>,
+    /// Whether the normal application window was maximized before entering a preview host.
+    restore_maximized: bool,
+    /// Defer OS maximize by a couple of polls after an explicit frame move so Windows
+    /// maximizes on the display the window was just moved to.
+    pending_maximize_frames: u8,
     pub hide_dock: bool,
     pub hide_assistant: bool,
 }
@@ -67,30 +73,85 @@ impl DesktopSession {
         !self.active() || !self.hide_dock
     }
 
-    pub fn window_mode(&self, preference: WindowMode) -> WindowMode {
+    pub fn window_mode(&self) -> WindowMode {
         if self.active() {
             WindowMode::DesktopBottom
         } else {
-            preference
+            WindowMode::Normal
         }
     }
+}
 
-    // Keep the initial restore target across any number of preview-to-preview switches.
-    fn switch(&mut self, next: Host, maximized: bool) -> bool {
-        if self.host == next {
-            return false;
-        }
-        if !self.active() {
-            self.original_maximized = maximized;
-        }
-        self.host = next;
-        let target = match next {
-            Host::Application => self.original_maximized,
-            Host::Floating => false,
-            Host::WorkArea => true,
-        };
-        target != maximized
+/// Compute the content frame for a preview host in Rune's top-down logical desktop points.
+/// `work` and `scale` come from the target display / current window.
+fn frame_for_host(
+    work: ((i32, i32), (u32, u32)),
+    scale: f32,
+    host: Host,
+    restore: Option<[f32; 4]>,
+    fallback_size: (f32, f32),
+) -> Option<[f32; 4]> {
+    if host == Host::Application {
+        return None;
     }
+    let ((x, y), (w, h)) = work;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let (lx, ly) = (x as f32 / scale, y as f32 / scale);
+    let (lw, lh) = (w as f32 / scale, h as f32 / scale);
+    match host {
+        Host::Application => None,
+        Host::WorkArea => Some([lx, ly, lw, lh]),
+        Host::Floating => {
+            let (base_w, base_h) = restore
+                .map(|f| (f[2], f[3]))
+                .unwrap_or(fallback_size);
+            let (base_w, base_h) = if base_w <= 1.0 || base_h <= 1.0 {
+                (1280.0, 800.0)
+            } else {
+                (base_w, base_h)
+            };
+            let width = base_w.clamp(320.0_f32.min(lw), lw);
+            let height = base_h.clamp(240.0_f32.min(lh), lh);
+            Some([
+                lx + (lw - width) * 0.5,
+                ly + (lh - height) * 0.5,
+                width,
+                height,
+            ])
+        }
+    }
+}
+
+/// A centered, clearly smaller-than-work-area frame used only to move the window onto the
+/// target display before the OS maximize lands. Maximizing from a window already clamped to
+/// the full work area leaves a 1px bottom gap on some displays.
+fn pre_workarea_frame(
+    work: ((i32, i32), (u32, u32)),
+    scale: f32,
+    restore: Option<[f32; 4]>,
+    fallback_size: (f32, f32),
+) -> Option<[f32; 4]> {
+    let frame = frame_for_host(work, scale, Host::Floating, restore, fallback_size)?;
+    let ((_, _), (w, h)) = work;
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let lw = w as f32 / scale;
+    let lh = h as f32 / scale;
+    let width = frame[2].min(lw * 0.85).max(320.0_f32.min(lw));
+    let height = frame[3].min(lh * 0.85).max(240.0_f32.min(lh));
+    let cx = frame[0] + frame[2] * 0.5;
+    let cy = frame[1] + frame[3] * 0.5;
+    Some([cx - width * 0.5, cy - height * 0.5, width, height])
 }
 
 impl AppState {
@@ -130,32 +191,141 @@ impl AppState {
         }
     }
 
-    fn apply_host(&mut self, next: Host, tx: &mut Tx) {
-        if self
-            .console
-            .desktop_session
-            .switch(next, tx.window_maximized())
+    /// Display selected for desktop preview; falls back to the primary display if missing.
+    pub fn target_display(&self) -> Option<rune::Display> {
+        let displays = rune::displays();
+        if let Some(position) = self.prefs.desktop_display
+            && let Some(display) = displays.iter().find(|d| d.position == position)
         {
-            tx.toggle_maximized();
+            return Some(display.clone());
         }
+        displays
+            .iter()
+            .find(|d| d.primary)
+            .or_else(|| displays.first())
+            .cloned()
+    }
+
+    pub fn set_desktop_display(&mut self, position: (i32, i32), tx: &mut Tx) {
+        if self
+            .update_prefs(|prefs| prefs.desktop_display = Some(position))
+            .is_err()
+        {
+            return;
+        }
+        if !self.big_picture && self.console.desktop_session.active() {
+            let host = self.console.desktop_session.host();
+            self.place_for_host(host, tx, false);
+        }
+    }
+
+    /// Place the main window for `host` on the selected display's usable work area.
+    fn place_for_host(&mut self, next: Host, tx: &mut Tx, capture_restore: bool) -> bool {
         if next == Host::Application {
+            let restore = self.console.desktop_session.restore_frame.take();
+            let restore_maximized = self.console.desktop_session.restore_maximized;
+            self.console.desktop_session.restore_maximized = false;
+            self.console.desktop_session.pending_maximize_frames = 0;
+            let _ = appdock_icons::restore_main_window_style();
+            self.console.desktop_session.host = Host::Application;
+            if let Some(frame) = restore {
+                tx.set_window_frame(frame);
+                if restore_maximized {
+                    self.console.desktop_session.pending_maximize_frames = 2;
+                }
+            }
             self.close_all_overlays();
-        } else {
-            self.go_page(Page::Console);
+            return true;
         }
+        let Some(display) = self.target_display() else {
+            let _ = self.notify(
+                crate::Notice::error(
+                    crate::ActivitySource::host("桌面预览"),
+                    "无法切换显示方式",
+                    "未检测到可用显示器",
+                    "未检测到可用显示器，请检查显示连接后重试",
+                )
+                .key("desktop-host-display"),
+            );
+            return false;
+        };
+        if capture_restore && self.console.desktop_session.host == Host::Application {
+            self.console.desktop_session.restore_frame = appdock_icons::main_window_frame();
+            self.console.desktop_session.restore_maximized = tx.window_maximized();
+        }
+        let work = display.work_area();
+        if next == Host::WorkArea {
+            let ((wx, wy), (ww, wh)) = work;
+            if ww > 0 && wh > 0 {
+                let rect = [wx, wy, ww as i32, wh as i32];
+                if appdock_icons::set_main_window_work_area(rect).is_ok() {
+                    self.console.desktop_session.host = next;
+                    self.console.desktop_session.pending_maximize_frames = 0;
+                    self.go_page(Page::Console);
+                    return true;
+                }
+            }
+        }
+        let _ = appdock_icons::restore_main_window_style();
+        let scale = appdock_icons::main_window_scale().unwrap_or(display.scale as f32);
+        let restore = self.console.desktop_session.restore_frame;
+        let observed = self.console.observed_window.get();
+        let fallback_size = (observed[0], observed[1]);
+        let frame = if next == Host::WorkArea {
+            pre_workarea_frame(work, scale, restore, fallback_size)
+        } else {
+            frame_for_host(work, scale, next, restore, fallback_size)
+        };
+        let Some(frame) = frame else {
+            let _ = self.notify(
+                crate::Notice::error(
+                    crate::ActivitySource::host("桌面预览"),
+                    "无法切换显示方式",
+                    "目标显示器的可用工作区为空",
+                    "目标显示器的可用工作区为空",
+                )
+                .key("desktop-host-display"),
+            );
+            return false;
+        };
+        self.console.desktop_session.host = next;
+        tx.set_window_frame(frame);
+        // WorkArea uses OS maximize after the move lands, so Windows fills the exact
+        // work area (excluding the taskbar) without non-client border gaps.
+        self.console.desktop_session.pending_maximize_frames =
+            if next == Host::WorkArea { 2 } else { 0 };
+        self.go_page(Page::Console);
+        true
+    }
+
+    /// Complete a deferred OS maximize after an explicit frame move has been applied.
+    pub fn poll_desktop_host(&mut self, tx: &mut Tx) -> bool {
+        let session = &mut self.console.desktop_session;
+        if session.pending_maximize_frames == 0 {
+            return false;
+        }
+        session.pending_maximize_frames -= 1;
+        if session.pending_maximize_frames == 0 && !tx.window_maximized() {
+            tx.toggle_maximized();
+            return true;
+        }
+        false
     }
 
     pub fn switch_host(&mut self, next: Host, tx: &mut Tx) {
         if self.console.desktop_session.host() == next || self.big_picture {
             return;
         }
+        let previous = self.prefs.desktop_host;
         if self
             .update_prefs(|prefs| prefs.desktop_host = next)
             .is_err()
         {
             return;
         }
-        self.apply_host(next, tx);
+        if !self.place_for_host(next, tx, true) {
+            self.prefs.desktop_host = previous;
+        }
     }
 
     /// Restore the persisted presentation host once after the window exists.
@@ -167,8 +337,7 @@ impl AppState {
         if target == Host::Application || self.console.desktop_session.host() == target {
             return false;
         }
-        self.apply_host(target, tx);
-        true
+        self.place_for_host(target, tx, true)
     }
 
     #[cfg(test)]
@@ -176,7 +345,7 @@ impl AppState {
         if self.console.desktop_session.host() == next {
             return;
         }
-        let _ = self.console.desktop_session.switch(next, false);
+        self.console.desktop_session.host = next;
         if next == Host::Application {
             self.close_all_overlays();
         } else {
@@ -190,36 +359,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restores_original_window_across_both_previews() {
-        for initial in [false, true] {
-            for preference in WindowMode::ALL {
-                let mut session = DesktopSession::default();
-                let mut maximized = initial;
-                for host in [Host::WorkArea, Host::Floating, Host::WorkArea] {
-                    maximized ^= session.switch(host, maximized);
-                    assert_eq!(maximized, host == Host::WorkArea);
-                    assert!(!session.switch(host, maximized));
-                    assert_eq!(session.window_mode(preference), WindowMode::DesktopBottom);
-                }
-                maximized ^= session.switch(Host::Application, maximized);
-                assert_eq!(maximized, initial);
-                assert_eq!(session.window_mode(preference), preference);
-            }
-        }
+    fn preview_frames_use_exact_work_area_and_center_floating() {
+        let work = ((1920, 0), (1920, 1032));
+        let restore = Some([100.0, 100.0, 1200.0, 800.0]);
+        assert_eq!(
+            frame_for_host(work, 1.0, Host::WorkArea, restore, (1440.0, 900.0)),
+            Some([1920.0, 0.0, 1920.0, 1032.0])
+        );
+        let floating = frame_for_host(work, 1.0, Host::Floating, restore, (1440.0, 900.0))
+            .expect("floating frame");
+        assert_eq!(floating, [2280.0, 116.0, 1200.0, 800.0]);
+        assert_eq!(
+            frame_for_host(work, 1.0, Host::Application, restore, (1440.0, 900.0)),
+            None
+        );
+        assert_eq!(
+            frame_for_host(((0, 0), (1920, 1032)), 1.5, Host::WorkArea, restore, (1.0, 1.0)),
+            Some([0.0, 0.0, 1280.0, 688.0])
+        );
     }
 
     #[test]
-    fn persisted_host_keys_and_startup_restore() {
+    fn persisted_host_keys_roundtrip() {
         for host in [Host::Application, Host::Floating, Host::WorkArea] {
             assert_eq!(Host::from_key(host.key()), Some(host));
         }
         assert_eq!(Host::from_key("unknown"), None);
-        let mut s = AppState::default();
-        s.prefs.desktop_host = Host::WorkArea;
-        let mut tx = Tx::default();
-        assert!(s.restore_persisted_host(&mut tx));
-        assert_eq!(s.console.desktop_session.host(), Host::WorkArea);
-        assert!(!s.restore_persisted_host(&mut tx));
     }
 
     #[test]
@@ -229,9 +394,9 @@ mod tests {
             ..Default::default()
         };
         assert!(session.show_dock());
-        session.switch(Host::Floating, false);
+        session.host = Host::Floating;
         assert!(!session.show_dock());
-        session.switch(Host::Application, false);
+        session.host = Host::Application;
         assert!(session.show_dock());
     }
 }

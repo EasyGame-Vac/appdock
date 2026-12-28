@@ -9,7 +9,28 @@
 pub mod dock_windows;
 
 #[cfg(windows)]
-pub use win::place_desktop_surface;
+pub use win::{
+    main_window_frame, main_window_scale, place_desktop_surface, register_main_window,
+    restore_main_window_style, set_main_window_work_area,
+};
+#[cfg(not(windows))]
+pub fn register_main_window(_raw: isize) {}
+#[cfg(not(windows))]
+pub fn main_window_frame() -> Option<[f32; 4]> {
+    None
+}
+#[cfg(not(windows))]
+pub fn main_window_scale() -> Option<f32> {
+    None
+}
+#[cfg(not(windows))]
+pub fn set_main_window_work_area(_rect: [i32; 4]) -> Result<(), String> {
+    Err("仅支持 Windows".into())
+}
+#[cfg(not(windows))]
+pub fn restore_main_window_style() -> Result<(), String> {
+    Ok(())
+}
 
 #[cfg(windows)]
 mod desktop;
@@ -100,9 +121,10 @@ mod win {
     use std::ptr::null_mut;
 
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
-        GetDIBits, GetObjectW, HBITMAP, HDC, ReleaseDC,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, DIB_RGB_COLORS, DeleteObject,
+        GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, ReleaseDC, ScreenToClient,
     };
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
@@ -110,22 +132,177 @@ mod win {
         SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGetFileInfoW,
         SHGetImageList, SHParseDisplayName,
     };
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetIconInfo,
-        GetWindowLongW, GetWindowThreadProcessId, HICON, HWND_BOTTOM, HWND_NOTOPMOST, ICONINFO,
-        IsWindowVisible, PrivateExtractIconsW, SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowLongW, SetWindowPos,
-        ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        DestroyIcon, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect,
+        GetForegroundWindow, GetIconInfo, GetParent, GetWindowLongPtrW, GetWindowLongW,
+        GetWindowThreadProcessId, HICON, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, ICONINFO,
+        IsWindow, IsWindowVisible, PrivateExtractIconsW, SW_HIDE, SW_SHOW, SW_SHOWNA,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+        SetParent, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WS_CAPTION,
+        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME, WS_VISIBLE,
     };
     use windows_sys::core::GUID;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
     static CLEARED_TOP_MOST: AtomicUsize = AtomicUsize::new(0);
     static APPLY_HIDE_TASKBAR: AtomicBool = AtomicBool::new(false);
     static APPLY_BOTTOM_MOST: AtomicBool = AtomicBool::new(false);
     static APPLY_FORCE_BOTTOM: AtomicBool = AtomicBool::new(false);
     static APPLIED_WINDOW_MODE: AtomicUsize = AtomicUsize::new(0);
+    static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
+    /// Restored GWL_STYLE for the normal application window (without WS_MAXIMIZE).
+    static MAIN_STYLE: AtomicIsize = AtomicIsize::new(0);
+    static WORKAREA_STYLE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    pub fn register_main_window(raw: isize) {
+        MAIN_WINDOW.store(raw, Ordering::Relaxed);
+        let hwnd = raw as HWND;
+        // SAFETY: read the style of this process's freshly created main window only.
+        if raw != 0 && unsafe { IsWindow(hwnd) } != 0 {
+            // SAFETY: read-only style query on a live window owned by this process.
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as usize;
+            MAIN_STYLE.store((style & !(WS_MAXIMIZE as usize)) as isize, Ordering::Relaxed);
+        }
+    }
+
+    /// Host the main window as a child of Explorer's desktop (`Progman`/`WorkerW`) at the
+    /// selected work area. This keeps AppDock visible when Windows shows the desktop (Win+D)
+    /// while preserving the native taskbar. Restore with `restore_main_window_style`.
+    pub fn set_main_window_work_area(rect: [i32; 4]) -> Result<(), String> {
+        let hwnd = main_window().ok_or_else(|| "主窗口尚未就绪".to_string())?;
+        let [x, y, w, h] = rect;
+        let base = MAIN_STYLE.load(Ordering::Relaxed);
+        if w <= 0 || h <= 0 || base == 0 {
+            return Err("目标工作区无效".into());
+        }
+        let host = super::desktop::desktop_host()?;
+        let mut pt = POINT { x, y };
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: read-only geometry queries on Explorer's desktop host and our window.
+        unsafe {
+            if ScreenToClient(host, &mut pt) == 0
+                || GetClientRect(host, &mut client) == 0
+                || pt.x < 0
+                || pt.y < 0
+                || pt.x + w > client.right
+                || pt.y + h > client.bottom
+            {
+                return Err("Explorer 桌面未覆盖所选屏幕".into());
+            }
+        }
+        let style = ((base as usize)
+            & !(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+                | WS_MAXIMIZE | WS_POPUP) as usize)
+            | (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN) as usize;
+        // SAFETY: only our own main window is reparented and resized; Explorer is not modified.
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+            windows_sys::Win32::Foundation::SetLastError(0);
+            SetParent(hwnd, host);
+            if GetParent(hwnd) != host {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            if SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                pt.x,
+                pt.y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+        WORKAREA_STYLE_ACTIVE.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn restore_main_window_style() -> Result<(), String> {
+        if !WORKAREA_STYLE_ACTIVE.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let hwnd = main_window().ok_or_else(|| "主窗口尚未就绪".to_string())?;
+        let base = MAIN_STYLE.load(Ordering::Relaxed);
+        if base == 0 {
+            return Ok(());
+        }
+        // SAFETY: restore only this process's registered main window to a normal top-level window.
+        unsafe {
+            windows_sys::Win32::Foundation::SetLastError(0);
+            SetParent(hwnd, std::ptr::null_mut());
+            if !GetParent(hwnd).is_null() {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            SetWindowLongPtrW(hwnd, GWL_STYLE, base);
+            if SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+                    | SWP_FRAMECHANGED,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+        Ok(())
+    }
+
+    fn main_window() -> Option<HWND> {
+        let raw = MAIN_WINDOW.load(Ordering::Relaxed);
+        let hwnd = raw as HWND;
+        // SAFETY: read-only validation of a handle registered by this process's own window callback.
+        if raw == 0 || unsafe { IsWindow(hwnd) } == 0 {
+            None
+        } else {
+            Some(hwnd)
+        }
+    }
+
+    pub fn main_window_scale() -> Option<f32> {
+        let hwnd = main_window()?;
+        // SAFETY: read-only DPI query on a validated window owned by this process.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        Some(if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 })
+    }
+
+    /// Current main-window content frame in top-down logical desktop points (`[x, y, w, h]`).
+    pub fn main_window_frame() -> Option<[f32; 4]> {
+        let hwnd = main_window()?;
+        let scale = main_window_scale().unwrap_or(1.0).max(0.1);
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut origin = POINT { x: 0, y: 0 };
+        // SAFETY: read-only geometry queries on a validated window owned by this process.
+        unsafe {
+            if GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
+                return None;
+            }
+        }
+        Some([
+            origin.x as f32 / scale,
+            origin.y as f32 / scale,
+            (rect.right - rect.left).max(1) as f32 / scale,
+            (rect.bottom - rect.top).max(1) as f32 / scale,
+        ])
+    }
 
     pub(super) const SURFACE: *const u8 = c"AppDock.DesktopSurface".as_ptr().cast();
 

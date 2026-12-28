@@ -676,7 +676,9 @@ fn picker_failed(s: &mut AppState, reason: &str, _: &mut Tx) {
 
 impl AppState {
     pub fn show_picker(&mut self, tx: &mut Tx) {
-        if !self.embedded_desktop {
+        let embedded_host = self.embedded_desktop
+            || self.console.desktop_session.host() == crate::desktop_host::Host::WorkArea;
+        if !embedded_host {
             self.console_open_picker();
             tx.focus("picker-search", true);
             return;
@@ -687,15 +689,23 @@ impl AppState {
             window.open();
             return;
         }
-        let mut screens = rune::displays().into_iter().filter(|d| !d.primary);
-        let (Some(screen), None) = (screens.next(), screens.next()) else {
-            return picker_failed(self, "无法确定唯一副屏", tx);
+        let screen = if self.embedded_desktop {
+            let mut screens = rune::displays().into_iter().filter(|d| !d.primary);
+            let (Some(screen), None) = (screens.next(), screens.next()) else {
+                return picker_failed(self, "无法确定唯一副屏", tx);
+            };
+            screen
+        } else {
+            let Some(screen) = self.target_display() else {
+                return picker_failed(self, "未检测到可用显示器", tx);
+            };
+            screen
         };
         let ((x, y), (width, height)) = screen.work_area();
         let scale = screen.scale;
         let w = ((1020.0 * scale) as u32).min(width.saturating_sub(32));
         let h = ((720.0 * scale) as u32).min(height.saturating_sub(32));
-        if w == 0 || h == 0 { return picker_failed(self, "副屏工作区过小", tx); }
+        if w == 0 || h == 0 { return picker_failed(self, "目标屏幕工作区过小", tx); }
         let mut options = rune::WindowOptions::default();
         options.borderless = true;
         options.resizable = false;
