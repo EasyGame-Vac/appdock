@@ -823,6 +823,9 @@ pub struct FolderDrag {
 #[derive(Clone, Debug)]
 pub struct DockDrag {
     pub app_id: String,
+    /// 指针按下时的起点，用于计算排序位移。
+    pub origin: [f32; 2],
+    /// 当前指针位置，用于跟手拖拽预览。
     pub pointer: [f32; 2],
     pub active: bool,
     pub pitch: f32,

@@ -318,7 +318,6 @@ fn launcher(s: &AppState, ids: &[String], width: f32, height: f32, folder: bool)
                     app,
                     side,
                     &format!("surface-icon-visual-{id}"),
-                    true,
                 )
                 .inert(),
             );

@@ -304,7 +304,6 @@ fn render_app_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost: b
         app,
         icon_side,
         &format!("app-icon-{item_id}"),
-        true,
     );
     let inner = col()
         .w_full()
@@ -535,7 +534,6 @@ fn render_folder_item(s: &AppState, item: &DeskItem, w_px: f32, h_px: f32, ghost
                             app,
                             mini,
                             &format!("folder-icon-{item_id}-{idx}"),
-                            mini >= 22.0,
                         ));
                     if show_names {
                         slot = slot.child(

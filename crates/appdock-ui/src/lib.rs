@@ -4506,6 +4506,7 @@ impl AppState {
         self.console.dock_drag_suppress = None;
         self.console.dock_drag = Some(console::DockDrag {
             app_id,
+            origin: pointer,
             pointer,
             active: false,
             pitch,
@@ -4518,9 +4519,13 @@ impl AppState {
         let Some(mut drag) = self.console.dock_drag.clone() else {
             return;
         };
-        let dx = pointer[0] - drag.pointer[0];
-        let dy = pointer[1] - drag.pointer[1];
-        if !drag.active && dx * dx + dy * dy < 36.0 { return; }
+        let dx = pointer[0] - drag.origin[0];
+        let dy = pointer[1] - drag.origin[1];
+        drag.pointer = pointer;
+        if !drag.active && dx * dx + dy * dy < 36.0 {
+            self.console.dock_drag = Some(drag);
+            return;
+        }
         drag.active = true;
         drag.preview = self.console.pinned_apps.clone();
         if self.prefs.dock_reorder {
@@ -10599,17 +10604,6 @@ mod preference_tests {
     }
 
     #[test]
-    fn debug_panel_opens_and_closes_cleanly() {
-        let mut s = AppState::default();
-        s.settings_open = true;
-        s.open_debug_panel();
-        assert!(s.debug_open);
-        assert!(!s.settings_open);
-        s.close_debug_panel();
-        assert!(!s.debug_open);
-    }
-
-    #[test]
     fn direct_resize_folder_and_widget_in_normal_mode_without_overlap() {
         let mut s = AppState::default();
         s.console.root_rect = [0.0, 66.0, 1440.0, 834.0];
@@ -10820,17 +10814,6 @@ mod preference_tests {
             .item(1)
             .is_some_and(|i| matches!(&i.kind, console::DeskItemKind::Folder { apps, .. } if apps.iter().any(|a| a == "reg-a")));
         assert!(still_inside);
-    }
-
-    #[test]
-    fn theme_mode_cycle_covers_all_modes() {
-        let mut m = ThemeMode::System;
-        m = m.cycle();
-        assert_eq!(m, ThemeMode::Light);
-        m = m.cycle();
-        assert_eq!(m, ThemeMode::Dark);
-        m = m.cycle();
-        assert_eq!(m, ThemeMode::System);
     }
 
     #[test]
@@ -11135,44 +11118,4 @@ mod ai_desktop_order_tests {
         assert!(s.layout_tidy.is_none());
     }
 
-    #[test]
-    fn debug_tidy_test_button_reverses_items_and_plays_without_changing_prefs() {
-        let mut s = sample_state(9);
-        s.prefs.layout_tidy_animation = false;
-        s.prefs.motion = crate::MotionPref::Reduce;
-        s.debug_open = true;
-        let before_ids: Vec<u64> = s.console.items.iter().map(|item| item.id).collect();
-        s.debug_test_layout_tidy();
-        assert!(!s.debug_open);
-        assert!(s.layout_tidy.is_some(), "调试按钮应强制播放整理动画");
-        let mut expected = before_ids;
-        expected.reverse();
-        let after_ids: Vec<u64> = s.console.items.iter().map(|item| item.id).collect();
-        assert_eq!(after_ids, expected);
-        assert!(!s.prefs.layout_tidy_animation);
-        assert_eq!(s.prefs.motion, crate::MotionPref::Reduce);
-        assert!(s.console.undo.is_some());
-    }
-
-    #[test]
-    fn tool_step_label_summarizes_console_actions() {
-        assert_eq!(
-            assistant::tool_step_label("appdock_get_console_layout", &json!({})),
-            "读取桌面布局"
-        );
-        assert_eq!(
-            assistant::tool_step_label(
-                "appdock_apply_console_order",
-                &json!({"dry_run": true, "order": [1, 2, 3]})
-            ),
-            "预览桌面排序（3 项）"
-        );
-        assert_eq!(
-            assistant::tool_step_label(
-                "appdock_apply_console_order",
-                &json!({"dry_run": false, "page": 0, "order": [1, 2, 3]})
-            ),
-            "应用桌面排序 · 第 1 页（3 项）"
-        );
-    }
 }

@@ -162,7 +162,6 @@ pub fn folder_panel(s: &AppState, viewport: Viewport) -> El {
                 app,
                 56.0,
                 &format!("folder-panel-icon-{}-{}", folder_id, app.id),
-                true,
             );
             let tile = super::app_icon::attach_menu(
                 col().role("button")

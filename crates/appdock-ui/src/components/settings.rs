@@ -1031,20 +1031,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         }
         choices = choices.child(button);
     }
-    let big_picture_btn = surface_button(
-        "settings-big-picture",
-        if embedded {
-            "退出副屏桌面"
-        } else if preview_active {
-            "退出桌面预览"
-        } else if big_picture {
-            "退出全屏"
-        } else {
-            "全屏模式"
-        },
-        true,
-    )
-    .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_big_picture(tx));
     let hint = if big_picture && !preview_active && !embedded {
         "请先按 F11 退出全屏，再切换显示方式。"
     } else {
@@ -1103,26 +1089,10 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
             .font(T_MICRO).color(muted()).wrap().px(2.0))
         .child(text("所选显示方式与目标屏幕会保存并在下次启动时自动恢复；预览模式共享当前桌面布局，按 Esc 返回应用窗口。")
             .font(T_MICRO).color(muted()).wrap().px(2.0))
-        .child(row().w_full().flex_wrap().gap(8.0).child(big_picture_btn))
-        .child(toggle_row("preview-dock", "预览与独立桌面显示固定应用栏", s.prefs.preview_show_dock, accent,
+        .child(toggle_row("preview-dock", "预览时显示底部应用栏", s.prefs.preview_show_dock, accent,
             |s| s.set_preview_show_dock(!s.prefs.preview_show_dock)))
         .child(toggle_row("preview-assistant", "预览时显示小坞", s.prefs.preview_show_assistant, accent,
             |s| s.set_preview_show_assistant(!s.prefs.preview_show_assistant)));
-    let mut surface = col().w_full().gap(6.0).child(section_label("独立桌面 · 实验性"));
-    if cfg!(windows) && !embedded && s.settings_section == SettingsSection::Desktop {
-        let mut screens = row().w_full().flex_wrap().gap(6.0);
-        for (i, display) in rune::displays().into_iter().enumerate() {
-            let running = session.surfaces.contains(display.position);
-            let label = format!("{}{} {} · {} × {}", if running { "关闭" } else { "开启" }, if display.primary { "主屏" } else { "副屏" }, i+1, display.size.0, display.size.1);
-            screens = screens.child(el().key(format!("surface-screen-{i}"))
-                .role("button").label(label.clone()).cursor(Cursor::Pointer).focusable(true).press_on_return()
-                .h(36.0).px(12.0).radius(9.0).center().fill(if running {accent.alpha(0.18)} else {overlay(0.06)}).hover_fill(overlay(0.12))
-                .child(text(label).font(T_SMALL).color(foreground()))
-                .on_press(move |s: &mut AppState, tx: &mut Tx| crate::components::console::surface::toggle(s,tx,display.id.clone(),display.position)));
-        }
-        surface = surface.child(text("可同时开启多个屏幕，各自翻页。组件仅展示，编辑请回控制台。点击屏幕右上角关闭，或从托盘全部关闭。")
-            .font(T_MICRO).color(muted()).wrap()).child(screens);
-    }
     let grid_section = col()
         .w_full()
         .gap(6.0)
@@ -1142,7 +1112,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                     .font(T_SMALL).color(text2()).wrap()),
         );
     } else {
-        desktop = desktop.child(preview).child(surface);
+        desktop = desktop.child(preview);
     }
     let bottom_bar = col().w_full().gap(8.0)
         .child(section_label("底部栏图标"))

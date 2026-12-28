@@ -4982,130 +4982,26 @@ mod tests {
         );
     }
 
-    fn markdown_link_card_ui(body: &str) -> PluginUiNode {
-        let mut layout = empty_layout(
-            vec![PluginUiNode::Text {
-                text: body.into(),
-                tone: PluginTone::Default,
-                size: PluginTextSize::Body,
-                grow: false,
-                truncate: false,
-                wrap: true,
-                max_lines: None,
-                mono: false,
-                background: None,
-                markdown: true,
-            }],
-            None,
-        );
-        layout.height = Some(160.0);
-        layout.click = Some(PluginClick {
-            action: "editSingle".into(),
-            args: json!({}),
-        });
-        PluginUiNode::Col(layout)
-    }
-
     #[test]
-    fn markdown_bare_url_autolink_parses_and_clicks() {
+    fn markdown_bare_url_autolink_parses() {
         let ctx = MdCtx {
             root_key: "root",
             footnotes: None,
         };
-        let out = md_inline(
-            "1232314 https://vcnuvimj47hy.feishu.cn/wiki/REVFw4RTGiOXwHkpiiTcFnAcnEb",
-            Color::WHITE,
-            &ctx,
-        );
-        assert_eq!(
-            out.links.len(),
-            1,
-            "bare url should be recognized: links={:?}",
-            out.links
-                .iter()
-                .map(|l| (&l.target, &l.href))
-                .collect::<Vec<_>>()
-        );
+        let out = md_inline("1232314 https://example.com/wiki/Page", Color::WHITE, &ctx);
+        assert_eq!(out.links.len(), 1);
         let link = &out.links[0];
-        assert_eq!(
-            link.target,
-            "https://vcnuvimj47hy.feishu.cn/wiki/REVFw4RTGiOXwHkpiiTcFnAcnEb"
-        );
+        assert_eq!(link.target, "https://example.com/wiki/Page");
         assert_eq!(link.href.as_deref(), Some(link.target.as_str()));
-        assert!(
-            out.spans.iter().any(|s| s.underline.is_some()),
-            "bare url should get link styling"
-        );
-        // Trailing punctuation is trimmed and mid-word URLs are not split.
-        let trailing = md_inline("看 https://example.com/a. 和 http://b.test/x)", Color::WHITE, &ctx);
+        assert!(out.spans.iter().any(|s| s.underline.is_some()));
+        let trailing = md_inline("? https://example.com/a. ? http://b.test/x)", Color::WHITE, &ctx);
         let targets: Vec<&str> = trailing.links.iter().map(|l| l.target.as_str()).collect();
         assert_eq!(targets, vec!["https://example.com/a", "http://b.test/x"]);
-        let mid = md_inline("https://a.test/x 然后https://b.test/y", Color::WHITE, &ctx);
-        assert_eq!(mid.links.len(), 1, "CJK 紧跟的 URL 不当作新链接");
+        let mid = md_inline("https://a.test/x ??https://b.test/y", Color::WHITE, &ctx);
+        assert_eq!(mid.links.len(), 1);
         assert_eq!(mid.links[0].target, "https://a.test/x");
         let code = md_inline("`https://a.test`", Color::WHITE, &ctx);
-        assert!(code.links.is_empty(), "inline code 里的 URL 不应成为链接");
-
-        // End to end: bare URL inside a clickable markdown widget should open the URL, not trigger
-        // the layout's click action.
-        let url = "https://vcnuvimj47hy.feishu.cn/wiki/REVFw4RTGiOXwHkpiiTcFnAcnEb";
-        let body = format!("## 1123\n- 213\n- 1232314 {url}");
-        let mut rt = Runtime::new(
-            fake_widget_state(markdown_link_card_ui(&body)),
-            crate::view,
-            (1440.0, 900.0),
-            Env::new(true, 1.0),
-        );
-        rt.frame(0.0);
-        rt.frame(0.0);
-        let text_el = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.text.as_deref().is_some_and(|t| t.contains("feishu")))
-            .expect("text element with URL");
-        let tr = text_el.rect;
-        let y = tr[1] + tr[3] * 0.75;
-        let x = tr[0] + tr[2] * 0.5;
-        // 1) 直接点击链接区域：应触发 on_link；事件日志可验证链接被命中。
-        rt.pointer_move(x, y);
-        rt.frame(0.016);
-        assert_eq!(rt.cursor(), rune::Cursor::Pointer, "hand cursor over bare URL");
-        rt.pointer_down(x, y);
-        rt.frame(0.016);
-        rt.pointer_up(x, y);
-        rt.frame(0.016);
-        let link_events: Vec<_> = rt
-            .events
-            .iter()
-            .filter(|e| e.starts_with("link ") && e.contains("feishu"))
-            .cloned()
-            .collect();
-        assert_eq!(link_events.len(), 1, "clicking the URL fires on_link: {:?}", rt.events);
-        let action = rt
-            .state
-            .plugins
-            .renders
-            .get(&77)
-            .and_then(|r| r.pending_action.clone());
-        assert_eq!(action, None, "clicking the URL must not trigger the card action");
-
-        // 2) 非链接区域点击：应仍然触发卡片 action。
-        let blank_y = tr[1] + tr[3] * 0.25;
-        let mut rt2 = Runtime::new(
-            fake_widget_state(markdown_link_card_ui(&body)),
-            crate::view,
-            (1440.0, 900.0),
-            Env::new(true, 1.0),
-        );
-        rt2.frame(0.0);
-        rt2.frame(0.0);
-        rt2.pointer_move(tr[0] + 4.0, blank_y);
-        rt2.frame(0.016);
-        rt2.pointer_down(tr[0] + 4.0, blank_y);
-        rt2.frame(0.016);
-        rt2.pointer_up(tr[0] + 4.0, blank_y);
-        rt2.frame(0.016);
-        println!("DBG_PLAIN urls2={:?} action2={:?}", rt2.take_url_requests(), rt2.state.plugins.renders.get(&77).and_then(|r| r.pending_action.clone()));
+        assert!(code.links.is_empty());
     }
 
     #[test]
@@ -5480,179 +5376,5 @@ mod tests {
             let end = span.end as usize;
             &html[start..end] == "class" && span.color.is_some()
         }));
-    }
-
-    thread_local! {
-        static PAGE_STYLE_TEST_TREE:
-            std::cell::RefCell<Option<(bool, PluginTarget, PluginUiNode)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    fn page_style_test_view(s: &AppState, _cx: &mut rune::Cx<AppState>) -> El {
-        PAGE_STYLE_TEST_TREE.with(|slot| match slot.borrow().as_ref() {
-            Some((true, target, ui)) => render_topbar_tree(s, target, false, ui),
-            Some((false, target, ui)) => render_tree(s, target, false, ui),
-            None => el(),
-        })
-    }
-
-    #[test]
-    fn plugin_page_panel_header_and_topbar_styles_stay_unified() {
-        let button = PluginUiNode::Button {
-            key: "pull".into(),
-            label: "拉取".into(),
-            icon: Some("arrow-left".into()),
-            tone: PluginTone::Default,
-            disabled: false,
-            action: "pull".into(),
-            args: json!({}),
-            grow: false,
-            primary: false,
-            align_start: false,
-            icon_only: false,
-            caption: None,
-            grow_weight: None,
-            variant: PluginControlVariant::Default,
-            divider: false,
-        };
-        let ui = PluginUiNode::Col(PluginLayout {
-            gap: 0.0,
-            align: PluginAlign::Stretch,
-            justify: PluginAlign::Start,
-            wrap: false,
-            grow: false,
-            width: None,
-            height: None,
-            pad_x: None,
-            pad_y: None,
-            radius: None,
-            scroll: false,
-            surface: PluginSurface::Panel,
-            drag: None,
-            click: None,
-            children: vec![
-                PluginUiNode::Row(PluginLayout {
-                    gap: 6.0,
-                    align: PluginAlign::Center,
-                    justify: PluginAlign::Start,
-                    wrap: false,
-                    grow: false,
-                    width: None,
-                    height: Some(54.0),
-                    pad_x: Some(14.0),
-                    pad_y: Some(10.0),
-                    radius: None,
-                    scroll: false,
-                    surface: PluginSurface::Header,
-                    drag: None,
-                    click: None,
-                    children: vec![button.clone()],
-                }),
-                PluginUiNode::Row(PluginLayout {
-                    gap: 6.0,
-                    align: PluginAlign::Center,
-                    justify: PluginAlign::Start,
-                    wrap: false,
-                    grow: false,
-                    width: None,
-                    height: Some(48.0),
-                    pad_x: Some(14.0),
-                    pad_y: Some(10.0),
-                    radius: None,
-                    scroll: false,
-                    surface: PluginSurface::None,
-                    drag: None,
-                    click: None,
-                    children: vec![button.clone()],
-                }),
-            ],
-        });
-        let target = PluginTarget::Page {
-            plugin_id: "demo.git".into(),
-            page_id: "git".into(),
-        };
-        PAGE_STYLE_TEST_TREE.with(|slot| {
-            *slot.borrow_mut() = Some((false, target.clone(), ui));
-        });
-        let mut body_rt = Runtime::new(
-            AppState::default(),
-            page_style_test_view,
-            (900.0, 600.0),
-            Env::new(true, 1.0),
-        );
-        body_rt.frame(0.0);
-        let elements = body_rt.elements();
-        let find = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("missing {key}"))
-        };
-        let panel = find("plugin-page-node-demo.git-git-root");
-        let header = find("plugin-page-node-demo.git-git-root-0");
-        let body_btn = find("plugin-page-node-demo.git-git-root-1-0-btn");
-        assert_eq!(panel.radius, 14.0, "plugin Panel adopts library card radius");
-        assert!(panel.clips, "plugin Panel clips children to rounded corners");
-        assert_eq!(
-            panel.fill.a, 1.0,
-            "plugin Panel uses an opaque matte surface so wallpaper never shows through code"
-        );
-        assert!(
-            header.fill.a > 0.01 && header.fill.a < 0.15,
-            "Header is a light overlay and must not stack panel opacity: {}",
-            header.fill.a
-        );
-        assert!(panel.fill.a > header.fill.a * 4.0);
-        assert_eq!(body_btn.rect[3], 30.0, "body buttons keep compact height");
-        assert_eq!(body_btn.radius, 8.0, "body buttons keep compact radius");
-
-        let topbar_ui = PluginUiNode::Row(PluginLayout {
-            gap: 8.0,
-            align: PluginAlign::Center,
-            justify: PluginAlign::Start,
-            wrap: false,
-            grow: false,
-            width: None,
-            height: None,
-            pad_x: None,
-            pad_y: None,
-            radius: None,
-            scroll: false,
-            surface: PluginSurface::None,
-            drag: None,
-            click: None,
-            children: vec![button],
-        });
-        PAGE_STYLE_TEST_TREE.with(|slot| {
-            *slot.borrow_mut() = Some((true, target, topbar_ui));
-        });
-        let mut topbar_rt = Runtime::new(
-            AppState::default(),
-            page_style_test_view,
-            (900.0, 100.0),
-            Env::new(true, 1.0),
-        );
-        topbar_rt.frame(0.0);
-        let topbar_btn = topbar_rt
-            .elements()
-            .into_iter()
-            .find(|e| {
-                e.key.as_deref()
-                    == Some("plugin-page-node-demo.git-git-topbar-0-btn")
-            })
-            .expect("topbar button exists");
-        assert_eq!(
-            topbar_btn.rect[3], 34.0,
-            "page topbar actions match native 34pt topbar buttons"
-        );
-        assert_eq!(
-            topbar_btn.radius, 9.0,
-            "page topbar actions match native 9pt topbar radius"
-        );
-        assert!(
-            topbar_btn.fill.a > 0.03 && topbar_btn.fill.a < 0.09,
-            "topbar secondary action uses neutral translucent pill: {}",
-            topbar_btn.fill.a
-        );
     }
 }

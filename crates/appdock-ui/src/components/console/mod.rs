@@ -120,7 +120,6 @@ fn dock_bar(s: &AppState) -> El {
             app,
             icon_side,
             &format!("dock-icon-{}", app.id),
-            true,
         );
         let is_dragging = dragging_dock_id.as_deref() == Some(app.id.as_str());
         let mut btn = el().key(format!("console-dock-{}", app.id))
@@ -1005,6 +1004,28 @@ pub fn console_view(s: &AppState, reduced_motion: bool) -> El {
                 .frame_motion(Anim::INSTANT)
                 .transition(Transition::none())
                 .child(items::render_ghost(s, &ghost_item, ghost_w, ghost_h)),
+        );
+    }
+    if let Some(drag) = s.console.dock_drag.as_ref().filter(|d| d.active)
+        && let Some(app) = s.dock.app(&drag.app_id)
+    {
+        let dock = crate::console::dock_layout(
+            (s.console.root_rect[2] - 48.0).max(120.0),
+            dock_ids(s).len(),
+        );
+        let side = dock.icon;
+        let left = drag.pointer[0] - s.console.root_rect[0] - side * 0.5;
+        let top = drag.pointer[1] - s.console.root_rect[1] - side * 0.5;
+        root = root.child(
+            el().key("console-dock-drag-ghost")
+                .pin(Some(left), Some(top), None, None)
+                .size(side, side)
+                .inert()
+                .opacity(1.0)
+                .scale(1.08)
+                .frame_motion(Anim::INSTANT)
+                .transition(Transition::none())
+                .child(app_icon::shell(s, app, side, "dock-drag-ghost",)),
         );
     }
     root

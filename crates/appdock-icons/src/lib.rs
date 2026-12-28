@@ -238,9 +238,11 @@ mod win {
         }
         // SAFETY: restore only this process's registered main window to a normal top-level window.
         unsafe {
+            // SetParent(null) assigns the desktop window as parent while WS_CHILD is still set;
+            // success returns the previous parent (our Explorer desktop host).
             windows_sys::Win32::Foundation::SetLastError(0);
-            SetParent(hwnd, std::ptr::null_mut());
-            if !GetParent(hwnd).is_null() {
+            let previous = SetParent(hwnd, std::ptr::null_mut());
+            if previous.is_null() && std::io::Error::last_os_error().raw_os_error() != Some(0) {
                 return Err(std::io::Error::last_os_error().to_string());
             }
             SetWindowLongPtrW(hwnd, GWL_STYLE, base);

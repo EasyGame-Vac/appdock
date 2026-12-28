@@ -577,16 +577,13 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
             bar = bar.child(console_actions());
         }
         return bar.child(action_button(
-            "preview-settings", &icons::GEAR, "桌面预览设置".into(), "桌面预览设置",
+            "preview-settings", &icons::GEAR, "设置".into(), "设置",
             s.settings_open, None, |s, _| {
                 let open = !s.settings_open;
                 s.close_all_overlays();
                 s.settings_open = open;
                 s.settings_section = crate::SettingsSection::Desktop;
             },
-        )).child(action_button(
-            "preview-exit", &icons::EXIT_FULLSCREEN, "退出桌面预览".into(), "退出桌面预览（Esc）",
-            false, None, |s, tx| s.switch_host(crate::desktop_host::Host::Application, tx),
         ));
     }
     bar = bar.child(brand()).child(page_selector(s));
