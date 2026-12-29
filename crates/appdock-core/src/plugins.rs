@@ -99,6 +99,15 @@ pub struct PluginWidgetDef {
     pub hide_header: bool,
 }
 
+/// 插件页声明的键盘快捷键：命中时向该插件页派发对应 `action`。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginKeyShortcut {
+    /// Rune 和弦写法，例如 `mod+z`、`mod+shift+z`、`ctrl+enter`。
+    pub chord: String,
+    pub action: String,
+    pub args: Value,
+}
+
 /// 插件提供的独立页面（与「控制台」「软件库」同级的顶级导航入口）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginPageDef {
@@ -109,7 +118,12 @@ pub struct PluginPageDef {
     pub refresh_secs: f64,
     /// `true` 时宿主给页面一个占满剩余高度、不滚动的容器，由插件自行用布局 `scroll` 控制滚动区域。
     pub fill: bool,
+    /// 页面级键盘快捷键（最多 32 个）。
+    pub shortcuts: Vec<PluginKeyShortcut>,
 }
+
+/// 单页最多声明的键盘快捷键数量。
+pub const PLUGIN_PAGE_SHORTCUTS_MAX: usize = 32;
 
 /// 单个插件可声明的最多语言包数量。
 pub const PLUGIN_LOCALES_MAX: usize = 16;
@@ -555,6 +569,51 @@ fn valid_id(s: &str) -> bool {
         && !s.starts_with('.')
 }
 
+fn parse_page_shortcuts(page: &Value, page_id: &str) -> Result<Vec<PluginKeyShortcut>, String> {
+    let arr = match page.get("shortcuts") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return Err(format!("page {page_id} 的 shortcuts 必须是数组")),
+    };
+    if arr.len() > PLUGIN_PAGE_SHORTCUTS_MAX {
+        return Err(format!(
+            "page {page_id} 的 shortcuts 最多 {PLUGIN_PAGE_SHORTCUTS_MAX} 项"
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    let mut seen = HashSet::new();
+    for (index, item) in arr.iter().enumerate() {
+        let label = format!("page {page_id} shortcuts[{index}]");
+        let chord = item
+            .get("chord")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control))
+            .ok_or_else(|| format!("{label} 缺少合法 chord（非空字符串，最多 64 字符）"))?;
+        let normalized = chord.to_ascii_lowercase();
+        if !seen.insert(normalized) {
+            return Err(format!("{label} 的 chord 重复：{chord}"));
+        }
+        let action = item
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+            .ok_or_else(|| format!("{label} 缺少合法 action（非空字符串，最多 128 字符）"))?;
+        let args = match item.get("args") {
+            None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+            Some(v @ Value::Object(_)) => v.clone(),
+            Some(_) => return Err(format!("{label} 的 args 必须是对象")),
+        };
+        out.push(PluginKeyShortcut {
+            chord: chord.to_string(),
+            action: action.to_string(),
+            args,
+        });
+    }
+    Ok(out)
+}
+
 fn parse_u8_field(v: &Value, key: &str, default: u8, min: u8, max: u8) -> Result<u8, String> {
     match v.get(key) {
         None | Some(Value::Null) => Ok(default),
@@ -747,6 +806,7 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
                 n
             }
         };
+        let shortcuts = parse_page_shortcuts(item, &pid)?;
         pages.push(PluginPageDef {
             id: pid,
             title,
@@ -754,6 +814,7 @@ pub fn parse_manifest(value: &Value, dir: &Path) -> Result<PluginManifest, Strin
             icon,
             refresh_secs,
             fill: item.get("fill").and_then(Value::as_bool).unwrap_or(false),
+            shortcuts,
         });
     }
 
@@ -2081,6 +2142,8 @@ pub struct PluginDrag {
 pub struct PluginClick {
     pub action: String,
     pub args: Value,
+    /// 可选：点击后把焦点移到当前插件界面中 key 匹配的输入框（并全选内容）。
+    pub focus: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2653,11 +2716,25 @@ fn parse_layout_click(obj: &Value) -> Result<Option<PluginClick>, String> {
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err("布局 args 必须是对象".into()),
     };
+    let focus = match obj.get("focus") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 128 {
+                return Err("布局 focus 必须是非空字符串（最多 128 字符）".into());
+            }
+            Some(trimmed.to_string())
+        }
+        Some(_) => return Err("布局 focus 必须是字符串".into()),
+    };
     match action {
-        Some(action) => Ok(Some(PluginClick { action, args })),
+        Some(action) => Ok(Some(PluginClick { action, args, focus })),
         None => {
             if obj.get("args").is_some() {
                 return Err("布局 args 需要同时提供 action".into());
+            }
+            if focus.is_some() {
+                return Err("布局 focus 需要同时提供 action".into());
             }
             Ok(None)
         }
@@ -4139,6 +4216,25 @@ mod tests {
         filled["pages"][0]["fill"] = json!(true);
         assert!(parse_manifest(&filled, Path::new(".")).unwrap().pages[0].fill);
 
+        let mut with_shortcuts = value.clone();
+        with_shortcuts["pages"][0]["shortcuts"] = json!([
+            {"chord": "mod+z", "action": "undo"},
+            {"chord": "mod+y", "action": "redo", "args": {"source": "shortcut"}}
+        ]);
+        let shortcut_manifest = parse_manifest(&with_shortcuts, Path::new(".")).unwrap();
+        assert_eq!(shortcut_manifest.pages[0].shortcuts.len(), 2);
+        assert_eq!(shortcut_manifest.pages[0].shortcuts[0].chord, "mod+z");
+        assert_eq!(shortcut_manifest.pages[0].shortcuts[1].args["source"], "shortcut");
+        let mut duplicate_shortcut = with_shortcuts.clone();
+        duplicate_shortcut["pages"][0]["shortcuts"][1]["chord"] = json!("MOD+Z");
+        assert!(parse_manifest(&duplicate_shortcut, Path::new(".")).unwrap_err().contains("重复"));
+        let mut bad_shortcut = with_shortcuts.clone();
+        bad_shortcut["pages"][0]["shortcuts"][0]["action"] = json!("");
+        assert!(parse_manifest(&bad_shortcut, Path::new(".")).is_err());
+        let mut bad_shortcut_args = with_shortcuts;
+        bad_shortcut_args["pages"][0]["shortcuts"][0]["args"] = json!([1]);
+        assert!(parse_manifest(&bad_shortcut_args, Path::new(".")).unwrap_err().contains("args"));
+
         let mut bad = value.clone();
         bad["pages"][0]["icon"] = json!("not-a-real-icon");
         assert!(parse_manifest(&bad, Path::new(".")).unwrap_err().contains("未知图标"));
@@ -4781,6 +4877,28 @@ mod tests {
             "ui": {"type": "col", "args": {"a": 1}, "children": []}
         });
         assert!(parse_render_response(&orphan_args).unwrap_err().contains("action"));
+        let with_focus = json!({
+            "ok": true,
+            "ui": {"type": "col", "action": "selectCell", "focus": "formula", "children": []}
+        });
+        let focused = parse_render_response(&with_focus).unwrap().ui;
+        let PluginUiNode::Col(focused_layout) = focused else {
+            panic!("expected col");
+        };
+        assert_eq!(
+            focused_layout.click.expect("click").focus.as_deref(),
+            Some("formula")
+        );
+        let bad_focus = json!({
+            "ok": true,
+            "ui": {"type": "col", "action": "selectCell", "focus": "", "children": []}
+        });
+        assert!(parse_render_response(&bad_focus).unwrap_err().contains("focus"));
+        let orphan_focus = json!({
+            "ok": true,
+            "ui": {"type": "col", "focus": "formula", "children": []}
+        });
+        assert!(parse_render_response(&orphan_focus).unwrap_err().contains("focus"));
     }
 
     #[test]

@@ -40,6 +40,9 @@
 | `icon` | 否 | `sparkle` | 顶栏页面图标，必须在图标白名单内 |
 | `refreshSecs` | 否 | `0` | 自动重新 `render` 间隔，0 表示不自动刷新（0..=3600 秒） |
 | `fill` | 否 | `false` | `true` 时宿主给页面一个占满剩余高度、不滚动的容器，由插件自己用 `scroll` 控制滚动区域；`false` 时页面外层提供滚动容器 |
+| `shortcuts` | 否 | `[]` | 页面级键盘快捷键，最多 32 项；每项 `{ "chord": "mod+z", "action": "undo", "args": {} }`，`chord` 使用 Rune 和弦写法（`mod` 在 Windows/Linux 为 Ctrl），命中时宿主向该插件页派发 `action` |
+
+布局节点的点击动作还支持可选 `focus`（输入框 key）：`{ "action": "selectCell", "args": {}, "focus": "formula" }`。点击后会派发 action，同时把焦点移到当前插件界面中 key 匹配的输入框并全选内容。
 
 ### 通用字段
 
@@ -47,6 +50,7 @@
 - `apiVersion`：当前必须为 `1`。
 - `id` 不能以 `core.` 开头；`widgets` 与 `pages` 互斥。
 - `themes` / `locales` 可选（见 [theme.md](theme.md)、[locale.md](locale.md)），可与 `pages` 共存；`mcpTools` 也可与页面共存（见 [README.md](README.md#插件级-mcp-工具)）。
+- `shortcuts`：页面级键盘快捷键，声明在 `pages[]` 项中；命中后向该插件页派发对应 `action` / `args`。快捷键只在当前插件页激活时生效，并会拦截对应组合键，不再交给聚焦的输入框处理；按住键盘产生的重复事件不触发。示例：`mod+z`、`mod+y`、`mod+shift+z`。使用该字段须在清单与索引中声明相应的 `minAppVersion`。
 
 ## 2. 页面身份与导航
 

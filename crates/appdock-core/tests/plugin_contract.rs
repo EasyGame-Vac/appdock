@@ -36,6 +36,15 @@ fn contract_manifest_fixtures_parse_as_v1() {
     assert_eq!(page.pages[0].id, "board");
     assert_eq!(page.pages[0].refresh_secs, 15.0);
     assert!(page.pages[0].fill);
+    assert_eq!(page.pages[0].shortcuts.len(), 2);
+    assert_eq!(page.pages[0].shortcuts[0].chord, "mod+z");
+    assert_eq!(page.pages[0].shortcuts[0].action, "undo");
+    assert_eq!(page.pages[0].shortcuts[1].chord, "mod+shift+z");
+    assert_eq!(page.pages[0].shortcuts[1].action, "redo");
+    assert_eq!(
+        page.pages[0].shortcuts[1].args.get("source"),
+        Some(&Value::String("keyboard".into()))
+    );
 
     let theme = parse_manifest(&fixture("manifest_theme.json"), Path::new("fixture")).unwrap();
     assert_eq!(theme.id, "contract.theme");

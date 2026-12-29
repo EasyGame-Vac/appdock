@@ -13,7 +13,20 @@
       "description": "固定页面样例",
       "icon": "code",
       "refreshSecs": 15,
-      "fill": true
+      "fill": true,
+      "shortcuts": [
+        {
+          "chord": "mod+z",
+          "action": "undo"
+        },
+        {
+          "chord": "mod+shift+z",
+          "action": "redo",
+          "args": {
+            "source": "keyboard"
+          }
+        }
+      ]
     }
   ]
 }

@@ -5,9 +5,9 @@
 
 use crate::i18n::text;
 use appdock_core::plugins::{PluginSurface, PluginUiNode};
-use rune::{Align, Cursor, El, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
+use rune::{Align, Chord, Cursor, El, KeyEvent, LoopSpec, ScrollSpec, Tx, col, el, icon, row};
 
-use crate::AppState;
+use crate::{AppState, Page};
 use crate::components::common::accent_ink;
 use crate::components::console::widgets::{
     PluginTarget, render_topbar_tree, render_tree, render_tree_at,
@@ -18,6 +18,61 @@ use crate::theme::*;
 
 fn plugin_accent() -> rune::Color {
     crate::theme::accent()
+}
+
+fn shortcut_overlay_open(s: &AppState) -> bool {
+    s.settings_open
+        || s.debug_open
+        || s.activity_open
+        || s.market.open
+        || s.assistant.open
+        || s.ai_confirm.is_some()
+        || s.console_widget_modal.is_some()
+        || s.detail_modal.is_some()
+        || s.nav_menu_open
+}
+
+fn dispatch_page_shortcut(
+    s: &mut AppState,
+    plugin_id: &str,
+    page_id: &str,
+    ev: &KeyEvent,
+    tx: &Tx,
+) -> bool {
+    if tx.key_repeat() || shortcut_overlay_open(s) {
+        return false;
+    }
+    let Some(shortcuts) = s
+        .plugins
+        .enabled_page_def(plugin_id, page_id)
+        .map(|def| def.shortcuts.clone())
+    else {
+        return false;
+    };
+    if shortcuts.is_empty() {
+        return false;
+    }
+    for shortcut in shortcuts {
+        let Ok(chord) = Chord::parse(&shortcut.chord) else {
+            continue;
+        };
+        if chord.matches_tx(ev, tx) {
+            s.plugin_page_action(plugin_id, page_id, shortcut.action, shortcut.args);
+            return true;
+        }
+    }
+    false
+}
+
+/// 当前激活插件页声明的键盘快捷键兜底入口（焦点不在插件页控件上时由窗口 `on_key` 调用）。
+pub fn plugin_page_shortcut(s: &mut AppState, ev: &KeyEvent, tx: &Tx) -> bool {
+    if s.page != Page::Plugin {
+        return false;
+    }
+    let Some((plugin_id, page_id)) = s.active_plugin_page.clone() else {
+        return false;
+    };
+    dispatch_page_shortcut(s, &plugin_id, &page_id, ev, tx)
 }
 
 fn page_prefix(plugin_id: &str, page_id: &str) -> String {
@@ -361,6 +416,17 @@ pub fn plugin_page(s: &AppState, plugin_id: &str, page_id: &str) -> El {
         .gap(0.0)
         .transition(rise_transition())
         .child(shell);
+    if s
+        .plugins
+        .enabled_page_def(plugin_id, page_id)
+        .is_some_and(|def| !def.shortcuts.is_empty())
+    {
+        let shortcut_plugin_id = plugin_id.to_string();
+        let shortcut_page_id = page_id.to_string();
+        root = root.on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            dispatch_page_shortcut(s, &shortcut_plugin_id, &shortcut_page_id, ev, tx)
+        });
+    }
 
     // 下拉选择器展开时，用透明点击层承接外部点击：关闭菜单并吞掉这次点击；菜单本身已 raise 到最上层。
     if s.plugin_select_open.is_some() {

@@ -142,24 +142,6 @@ fn inspect(target: HWND) -> Result<Stack, String> {
     Ok(stack)
 }
 
-/// Explorer's native desktop host (`Progman` or the `WorkerW` holding `SHELLDLL_DefView`).
-pub(super) fn desktop_host() -> Result<HWND, String> {
-    let mut stack = Stack::default();
-    // SAFETY: callbacks only mutate the stack for this synchronous EnumWindows call.
-    unsafe {
-        let shell = GetShellWindow();
-        if shell.is_null() || GetWindowThreadProcessId(shell, &mut stack.shell_pid) == 0 {
-            return Err("Windows Shell 暂不可用".into());
-        }
-        EnumWindows(Some(collect), &mut stack as *mut Stack as LPARAM);
-    }
-    if stack.desktop.is_null() {
-        Err("未找到 Explorer 桌面视图".into())
-    } else {
-        Ok(stack.desktop)
-    }
-}
-
 /// A bottom-mode console must stay above its own desktop surfaces. Avoid a repeated
 /// demote/repair cycle between the main-window timer and the surface timer.
 pub(super) fn above_surfaces(hwnd: HWND) -> bool {

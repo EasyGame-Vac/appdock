@@ -1508,6 +1508,10 @@ impl PluginState {
             };
             if let Some(edit) = inputs.get_mut(key) {
                 edit.replace_text(text);
+                if edit.focused {
+                    edit.anchor = 0;
+                    edit.focus = edit.text.len();
+                }
             }
         }
     }

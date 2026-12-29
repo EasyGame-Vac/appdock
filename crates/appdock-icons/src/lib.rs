@@ -122,7 +122,7 @@ mod win {
 
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, DIB_RGB_COLORS, DeleteObject,
-        GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, ReleaseDC, ScreenToClient,
+        GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, ReleaseDC,
     };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::System::Com::{
@@ -136,7 +136,7 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DestroyIcon, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect,
         GetForegroundWindow, GetIconInfo, GetParent, GetWindowLongPtrW, GetWindowLongW,
-        GetWindowThreadProcessId, HICON, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, ICONINFO,
+        GetWindowThreadProcessId, HICON, HWND_BOTTOM, HWND_NOTOPMOST, ICONINFO,
         IsWindow, IsWindowVisible, PrivateExtractIconsW, SW_HIDE, SW_SHOW, SW_SHOWNA,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         SetParent, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WS_CAPTION,
@@ -168,9 +168,10 @@ mod win {
         }
     }
 
-    /// Host the main window as a child of Explorer's desktop (`Progman`/`WorkerW`) at the
-    /// selected work area. This keeps AppDock visible when Windows shows the desktop (Win+D)
-    /// while preserving the native taskbar. Restore with `restore_main_window_style`.
+    /// Place the main window as a borderless top-level window over the selected work area.
+    /// Cross-process `WS_CHILD` reparenting into Explorer's desktop host loses keyboard/IME
+    /// input, so keep AppDock as its own foregroundable top-level window and rely on the
+    /// DesktopBottom window mode for bottom-most / no-taskbar behavior.
     pub fn set_main_window_work_area(rect: [i32; 4]) -> Result<(), String> {
         let hwnd = main_window().ok_or_else(|| "主窗口尚未就绪".to_string())?;
         let [x, y, w, h] = rect;
@@ -178,43 +179,21 @@ mod win {
         if w <= 0 || h <= 0 || base == 0 {
             return Err("目标工作区无效".into());
         }
-        let host = super::desktop::desktop_host()?;
-        let mut pt = POINT { x, y };
-        let mut client = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        // SAFETY: read-only geometry queries on Explorer's desktop host and our window.
-        unsafe {
-            if ScreenToClient(host, &mut pt) == 0
-                || GetClientRect(host, &mut client) == 0
-                || pt.x < 0
-                || pt.y < 0
-                || pt.x + w > client.right
-                || pt.y + h > client.bottom
-            {
-                return Err("Explorer 桌面未覆盖所选屏幕".into());
-            }
-        }
         let style = ((base as usize)
             & !(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
-                | WS_MAXIMIZE | WS_POPUP) as usize)
-            | (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN) as usize;
-        // SAFETY: only our own main window is reparented and resized; Explorer is not modified.
+                | WS_MAXIMIZE | WS_CHILD) as usize)
+            | (WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN) as usize;
+        // SAFETY: only our own main window is restyled and positioned; Explorer is not modified.
         unsafe {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
-            windows_sys::Win32::Foundation::SetLastError(0);
-            SetParent(hwnd, host);
-            if GetParent(hwnd) != host {
-                return Err(std::io::Error::last_os_error().to_string());
+            if !GetParent(hwnd).is_null() {
+                SetParent(hwnd, std::ptr::null_mut());
             }
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             if SetWindowPos(
                 hwnd,
-                HWND_TOP,
-                pt.x,
-                pt.y,
+                HWND_BOTTOM,
+                x,
+                y,
                 w,
                 h,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,

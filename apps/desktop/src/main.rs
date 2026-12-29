@@ -260,6 +260,11 @@ fn windows_update_hooks() {
 fn windows_update_hooks() {}
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !tx.text_focused()
+        && appdock_ui::components::plugin_page::plugin_page_shortcut(s, ev, tx)
+    {
+        return true;
+    }
     if matches!(ev.key, Key::Function(11)) || (ev.is_command('b') && ev.mods.shift) {
         s.toggle_big_picture(tx);
         return true;

@@ -353,6 +353,50 @@ fn dispatch_action(s: &mut AppState, target: &PluginTarget, action: String, args
     }
 }
 
+fn rendered_target_ui<'a>(s: &'a AppState, target: &PluginTarget) -> Option<&'a PluginUiNode> {
+    match target {
+        PluginTarget::Widget(item_id) => s.plugins.renders.get(item_id)?.ui.as_ref(),
+        PluginTarget::Page { plugin_id, page_id } => {
+            s.plugins.page_state(plugin_id, page_id)?.ui.as_ref()
+        }
+    }
+}
+
+fn find_input_field_key(
+    node: &PluginUiNode,
+    path: &str,
+    target: &PluginTarget,
+    input_key: &str,
+) -> Option<String> {
+    match node {
+        PluginUiNode::Input { key, .. } if key == input_key => {
+            Some(target.node_key(&format!("{path}-input-{key}")))
+        }
+        PluginUiNode::Col(layout) | PluginUiNode::Row(layout) => layout
+            .children
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| {
+                find_input_field_key(child, &format!("{path}-{index}"), target, input_key)
+            }),
+        PluginUiNode::Dialog(dialog) => dialog
+            .children
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| {
+                find_input_field_key(child, &format!("{path}-{index}"), target, input_key)
+            }),
+        PluginUiNode::Split(split) => split
+            .children
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| {
+                find_input_field_key(child, &format!("{path}-{index}"), target, input_key)
+            }),
+        _ => None,
+    }
+}
+
 /// VS Code 式行操作组合键：`Alt+↑/↓` 移动行，`Alt+Shift+↑/↓` 复制行（多行输入框专用）。
 ///
 /// 返回 `None` 表示不是行操作组合键，按键应继续走默认处理；`Some(changed)` 表示组合键
@@ -748,6 +792,10 @@ fn render_layout(
         let target = ctx.target.clone();
         let action = click.action.clone();
         let args = click.args.clone();
+        let focus_key = click.focus.as_deref().and_then(|input_key| {
+            rendered_target_ui(s, &target)
+                .and_then(|ui| find_input_field_key(ui, "root", &target, input_key))
+        });
         node = node
             .role("button")
             .label(action.clone())
@@ -756,8 +804,12 @@ fn render_layout(
             .cursor(Cursor::Pointer)
             .radius(layout.radius.unwrap_or(8.0))
             .hover_fill(overlay(0.055))
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 dispatch_action(s, &target, action.clone(), args.clone());
+                if let Some(field_key) = &focus_key {
+                    tx.focus(field_key.clone(), false);
+                    tx.select_all_text(field_key.clone());
+                }
             });
     }
     node
@@ -4949,6 +5001,7 @@ mod tests {
         layout.click = Some(PluginClick {
             action: "editSingle".into(),
             args: json!({"from": "preview"}),
+            focus: None,
         });
         PluginUiNode::Col(layout)
     }
