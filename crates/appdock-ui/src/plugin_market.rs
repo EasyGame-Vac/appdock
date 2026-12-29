@@ -610,6 +610,13 @@ impl PluginMarketState {
         }
     }
 
+    /// 手动重新扫描已记录的添加来源；同一会话内重新打开添加页默认复用上次结果。
+    pub fn refresh_add_sources(&mut self) {
+        self.add_sources.clear();
+        self.add_history_error = None;
+        self.restore_add_sources_history();
+    }
+
     /// 填入一个来源字符串并立即扫描（用于「选择本地目录」与官方仓库快捷入口）。
     pub fn queue_add_source(&mut self, input: &str) {
         self.add_input = TextEdit::default();
@@ -777,8 +784,6 @@ impl PluginMarketState {
         self.add_input = TextEdit::default();
         self.add_input_error = None;
         self.add_history_error = None;
-        self.add_source_history.clear();
-        self.add_sources.clear();
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -832,8 +837,6 @@ impl PluginMarketState {
         self.add_input = TextEdit::default();
         self.add_input_error = None;
         self.add_history_error = None;
-        self.add_source_history.clear();
-        self.add_sources.clear();
         self.preview = None;
         self.preview_loading = false;
         self.preview_error = None;
@@ -1628,6 +1631,25 @@ mod tests {
         assert_eq!(state.tab, MarketTab::Installed);
         state.open_add(MarketTab::Installed);
         assert_eq!(state.tab, MarketTab::Local);
+    }
+
+    #[test]
+    fn reopens_add_panel_with_cached_sources() {
+        let mut state = PluginMarketState::new();
+        state.history_persistence = false;
+        state.add_sources.push(AddPluginSource {
+            id: 1,
+            input: "D:\\plugins".into(),
+            loading: false,
+            error: None,
+            errors: Vec::new(),
+            entries: Vec::new(),
+        });
+        state.open_dialog(MarketTab::Installed);
+        state.close();
+        state.open_add(MarketTab::Local);
+        assert_eq!(state.add_sources.len(), 1);
+        assert_eq!(state.add_sources[0].input, "D:\\plugins");
     }
 
     #[test]

@@ -5788,8 +5788,7 @@ impl AppState {
     }
 
     pub fn plugin_market_open(&mut self, tab: MarketTab) {
-        self.console.picker_open = false;
-        self.console.app_menu = None;
+        self.close_all_overlays();
         self.repair_plugin_sources();
         self.report_plugin_load_errors(false);
         self.market.open_dialog(tab);

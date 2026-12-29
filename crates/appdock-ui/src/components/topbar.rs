@@ -242,8 +242,8 @@ fn action_button(
     button
 }
 
-fn actions(s: &AppState) -> El {
-    let plugins_btn = action_button(
+fn plugins_button(s: &AppState) -> El {
+    action_button(
         "topbar-plugins",
         &icons::PUZZLE,
         "插件管理".into(),
@@ -259,7 +259,11 @@ fn actions(s: &AppState) -> El {
                 s.close_plugin_market(tx);
             }
         },
-    );
+    )
+}
+
+fn actions(s: &AppState) -> El {
+    let plugins_btn = plugins_button(s);
     let unread = s.activity.unread_count();
     let active_tasks = s.activity.active_task_count();
     let activity_total = unread + active_tasks;
@@ -576,15 +580,17 @@ pub fn topbar(s: &AppState, insets: ChromeInsets, window_width: f32) -> El {
         if !s.console.edit_mode {
             bar = bar.child(console_actions());
         }
-        return bar.child(action_button(
-            "preview-settings", &icons::GEAR, "设置".into(), "设置",
-            s.settings_open, None, |s, _| {
-                let open = !s.settings_open;
-                s.close_all_overlays();
-                s.settings_open = open;
-                s.settings_section = crate::SettingsSection::Desktop;
-            },
-        ));
+        return bar
+            .child(plugins_button(s))
+            .child(action_button(
+                "preview-settings", &icons::GEAR, "设置".into(), "设置",
+                s.settings_open, None, |s, _| {
+                    let open = !s.settings_open;
+                    s.close_all_overlays();
+                    s.settings_open = open;
+                    s.settings_section = crate::SettingsSection::Desktop;
+                },
+            ));
     }
     bar = bar.child(brand()).child(page_selector(s));
     if let Some((plugin_id, page_id)) = s.active_external_plugin_page()

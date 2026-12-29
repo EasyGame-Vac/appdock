@@ -1235,6 +1235,13 @@ fn add_plugin_panel(s: &AppState) -> El {
                         );
                     },
                 ))
+                .child(small_button(
+                    "market-add-refresh",
+                    "刷新来源",
+                    true,
+                    false,
+                    |s: &mut AppState, _tx: &mut Tx| s.market.refresh_add_sources(),
+                ))
 
         );
 
