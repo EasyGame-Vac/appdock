@@ -10,8 +10,8 @@ pub mod dock_windows;
 
 #[cfg(windows)]
 pub use win::{
-    main_window_frame, main_window_scale, place_desktop_surface, register_main_window,
-    restore_main_window_style, set_main_window_work_area,
+    main_window_frame, main_window_scale, place_desktop_surface, reassert_main_window_work_area,
+    register_main_window, restore_main_window_style, set_main_window_work_area,
 };
 #[cfg(not(windows))]
 pub fn register_main_window(_raw: isize) {}
@@ -25,6 +25,10 @@ pub fn main_window_scale() -> Option<f32> {
 }
 #[cfg(not(windows))]
 pub fn set_main_window_work_area(_rect: [i32; 4]) -> Result<(), String> {
+    Err("仅支持 Windows".into())
+}
+#[cfg(not(windows))]
+pub fn reassert_main_window_work_area(_rect: [i32; 4]) -> Result<(), String> {
     Err("仅支持 Windows".into())
 }
 #[cfg(not(windows))]
@@ -203,6 +207,13 @@ mod win {
             }
         }
         WORKAREA_STYLE_ACTIVE.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// 切到铺满工作区后延迟重设一次窗口位置与层级（底部任务栏/透明任务栏重绘瞬态兜底）。
+    pub fn reassert_main_window_work_area(rect: [i32; 4]) -> Result<(), String> {
+        set_main_window_work_area(rect)?;
+        let _ = apply_own_window_mode(true, true, true);
         Ok(())
     }
 

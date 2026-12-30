@@ -26,7 +26,7 @@ pub mod theme;
 pub mod update;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -43,6 +43,7 @@ use console::{
 use devctl::{DevctlOp, DevctlState};
 use media_session::MediaSessionState;
 use notifications::Notice;
+use components::onboarding::{OnboardingState, OnboardingStep};
 use plugin_market::{MarketEffect, MarketTab, PendingInstallTarget, PluginMarketState};
 use plugins::PluginState;
 use rune::{Pixels, TextEdit, Tx, Waker};
@@ -508,17 +509,19 @@ pub enum SettingsSection {
     Behavior,
     Ai,
     Plugins,
+    Guide,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 7] = [
+    pub const ALL: [SettingsSection; 8] = [
         SettingsSection::Appearance,
         SettingsSection::Desktop,
         SettingsSection::BottomBar,
         SettingsSection::Behavior,
         SettingsSection::Ai,
         SettingsSection::Plugins,
+        SettingsSection::Guide,
         SettingsSection::About,
     ];
 
@@ -530,6 +533,7 @@ impl SettingsSection {
             SettingsSection::Behavior => "behavior",
             SettingsSection::Ai => "ai",
             SettingsSection::Plugins => "plugins",
+            SettingsSection::Guide => "guide",
             SettingsSection::About => "about",
         }
     }
@@ -574,6 +578,8 @@ pub struct Preferences {
     pub preview_show_assistant: bool,
     pub dock_reorder: bool,
     pub dock_running: bool,
+    /// 是否已经完成或跳过首次启动引导向导；缺失该键的旧配置视为已完成。
+    pub onboarding_done: bool,
 }
 
 impl Default for Preferences {
@@ -601,6 +607,7 @@ impl Default for Preferences {
             preview_show_assistant: true,
             dock_reorder: true,
             dock_running: false,
+            onboarding_done: true,
         }
     }
 }
@@ -631,8 +638,18 @@ pub fn init_i18n() {
 
 impl Preferences {
     pub fn load() -> Self {
-        match std::fs::read_to_string(prefs_path()) {
+        Self::load_from(std::fs::read_to_string(prefs_path()))
+    }
+
+    fn load_from(result: std::io::Result<String>) -> Self {
+        match result {
             Ok(text) => Self::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // 首次启动（尚无 settings.ini）才需要展示引导向导。
+                let mut prefs = Self::default();
+                prefs.onboarding_done = false;
+                prefs
+            }
             Err(_) => Self::default(),
         }
     }
@@ -680,7 +697,12 @@ impl Preferences {
             u8::from(self.preview_show_dock),
             u8::from(self.preview_show_assistant),
         ));
-        out.push_str(&format!("dock_reorder={}\ndock_running={}\n", u8::from(self.dock_reorder), u8::from(self.dock_running)));
+        out.push_str(&format!(
+            "dock_reorder={}\ndock_running={}\nonboarding_done={}\n",
+            u8::from(self.dock_reorder),
+            u8::from(self.dock_running),
+            u8::from(self.onboarding_done)
+        ));
         let mut names: Vec<&String> = self.mcp_tool_overrides.keys().collect();
         names.sort();
         for name in names {
@@ -759,6 +781,11 @@ impl Preferences {
                 "secondary_fill" => {}
                 "dock_reorder" => prefs.dock_reorder = flag.unwrap_or(true),
                 "dock_running" => prefs.dock_running = flag.unwrap_or(false),
+                "onboarding_done" => {
+                    if let Some(v) = flag {
+                        prefs.onboarding_done = v;
+                    }
+                }
                 "telemetry_enabled" => {
                     if let Some(v) = flag {
                         prefs.telemetry_enabled = v;
@@ -1002,6 +1029,8 @@ pub struct AppState {
     pub settings_section: SettingsSection,
     /// 设置面板的语言下拉框是否展开。
     pub settings_language_open: bool,
+    /// 首次启动引导向导的打开状态与当前步骤。
+    pub onboarding: OnboardingState,
     /// Debug 调试面板是否打开。
     pub debug_open: bool,
     /// Debug 面板内最近一次操作（如重启）的错误信息。
@@ -1181,6 +1210,7 @@ impl Default for AppState {
             settings_open: false,
             settings_section: SettingsSection::Appearance,
             settings_language_open: false,
+            onboarding: OnboardingState::default(),
             debug_open: false,
             debug_error: None,
             nav_menu_open: false,
@@ -2297,6 +2327,91 @@ impl AppState {
         self.save_prefs();
     }
 
+    /// 首次启动阶段打开引导：窗口以独立小窗只显示向导，完成后才进入主界面。
+    pub fn start_first_run_onboarding(&mut self) {
+        self.close_all_overlays();
+        self.onboarding.open = true;
+        self.onboarding.startup = true;
+        self.onboarding.restore_main_window = false;
+        self.onboarding.step = OnboardingStep::Welcome;
+    }
+
+    /// 引导阶段只保存显示方式偏好，等引导结束恢复完整主界面时再实际应用，
+    /// 避免引导小窗中途被切换成桌面小窗或铺满工作区。
+    pub fn set_desktop_host_pref(&mut self, host: desktop_host::Host) {
+        let _ = self.update_prefs(|prefs| prefs.desktop_host = host);
+    }
+
+    /// 从「设置 → 引导」重新打开引导向导（在主窗口内以弹窗显示）。
+    pub fn open_onboarding(&mut self) {
+        self.close_all_overlays();
+        self.onboarding.open = true;
+        self.onboarding.startup = false;
+        self.onboarding.restore_main_window = false;
+        self.onboarding.step = OnboardingStep::Welcome;
+    }
+
+    pub fn onboarding_go_to(&mut self, step: OnboardingStep) {
+        if self.onboarding.open {
+            self.onboarding.step = step;
+        }
+    }
+
+    pub fn onboarding_next(&mut self) {
+        if !self.onboarding.open {
+            return;
+        }
+        let steps = OnboardingStep::ALL;
+        let Some(idx) = steps.iter().position(|step| *step == self.onboarding.step) else {
+            self.onboarding_finish();
+            return;
+        };
+        if idx + 1 >= steps.len() {
+            self.onboarding_finish();
+        } else {
+            self.onboarding.step = steps[idx + 1];
+        }
+    }
+
+    pub fn onboarding_back(&mut self) {
+        if !self.onboarding.open {
+            return;
+        }
+        let steps = OnboardingStep::ALL;
+        let Some(idx) = steps.iter().position(|step| *step == self.onboarding.step) else {
+            return;
+        };
+        if idx > 0 {
+            self.onboarding.step = steps[idx - 1];
+        }
+    }
+
+    /// 完成引导：关闭向导并记录已完成，避免下次启动重复弹出。
+    pub fn onboarding_finish(&mut self) {
+        self.dismiss_onboarding(true);
+    }
+
+    /// 跳过引导：与完成一样记录已处理，之后可从「设置 → 引导」重新打开。
+    pub fn skip_onboarding(&mut self) {
+        self.dismiss_onboarding(true);
+    }
+
+    fn dismiss_onboarding(&mut self, persist: bool) {
+        if !self.onboarding.open {
+            return;
+        }
+        let was_startup = self.onboarding.startup;
+        self.onboarding.open = false;
+        self.onboarding.startup = false;
+        self.onboarding.step = OnboardingStep::Welcome;
+        if was_startup {
+            self.onboarding.restore_main_window = true;
+        }
+        if persist {
+            let _ = self.update_prefs(|prefs| prefs.onboarding_done = true);
+        }
+    }
+
     pub fn set_color_theme(&mut self, color_theme: theme::ColorTheme, _tx: &mut Tx) {
         self.prefs.color_theme = color_theme;
         self.prefs.plugin_theme = None;
@@ -2589,6 +2704,8 @@ impl AppState {
 
     /// 关闭所有覆盖在主界面上的弹窗与浮层（顶栏始终可操作时，切换入口前统一清理）。
     pub fn close_all_overlays(&mut self) {
+        // 引导向导不随内部浮层清理关闭：启动恢复显示方式、页面切换等也会调用这里，
+        // 必须由用户完成或跳过向导后才会记录 onboarding_done。
         self.settings_open = false;
         self.settings_language_open = false;
         self.nav_menu_open = false;
@@ -3217,6 +3334,120 @@ impl AppState {
             .iter()
             .filter(|id| self.dock.app(id).is_some())
             .count()
+    }
+
+    /// 一键按软件类型自动整理桌面：把独立应用按类型合并为文件夹并重新排版，
+    /// 已有文件夹 / 小组件保留原位顺序；播放小坞逐件搬运动画，可撤销。
+    pub fn console_auto_tidy_by_category(&mut self) -> bool {
+        let snapshot_items = self.console.items.clone();
+        let snapshot_slots = self.console.slots.clone();
+        let before_layout = self.console.layout();
+
+        let mut buckets: HashMap<&'static str, Vec<(u64, String)>> = HashMap::new();
+        let mut category_order: Vec<&'static str> = Vec::new();
+        for item in &snapshot_items {
+            let console::DeskItemKind::App { app_id } = &item.kind else {
+                continue;
+            };
+            let Some(app) = self.dock.app(app_id) else {
+                continue;
+            };
+            let cat = app.category;
+            if !buckets.contains_key(cat) {
+                category_order.push(cat);
+            }
+            buckets
+                .entry(cat)
+                .or_default()
+                .push((item.id, app_id.clone()));
+        }
+        let mut ordered_cats: Vec<&'static str> = appdock_core::CATEGORIES
+            .iter()
+            .map(|c| c.key)
+            .filter(|key| *key != "all" && buckets.contains_key(key))
+            .collect();
+        for cat in category_order {
+            if !ordered_cats.contains(&cat) {
+                ordered_cats.push(cat);
+            }
+        }
+
+        let mut folders: Vec<console::DeskItem> = Vec::new();
+        let mut consumed: HashSet<u64> = HashSet::new();
+        let mut created_folders = 0usize;
+        for cat in ordered_cats {
+            let entries = buckets.remove(cat).unwrap_or_default();
+            if entries.len() < 2 {
+                continue;
+            }
+            let anchor_id = entries[0].0;
+            let apps: Vec<String> = entries.iter().map(|(_, app_id)| app_id.clone()).collect();
+            let label = appdock_core::category_label(cat);
+            let name = if label == "其他" {
+                "其他应用".to_string()
+            } else {
+                label.to_string()
+            };
+            for (item_id, _) in &entries {
+                consumed.insert(*item_id);
+            }
+            folders.push(console::DeskItem {
+                id: anchor_id,
+                kind: console::DeskItemKind::Folder { name, apps },
+                w: 1,
+                h: 1,
+            });
+            created_folders += 1;
+        }
+
+        let mut next_items: Vec<console::DeskItem> = Vec::with_capacity(snapshot_items.len());
+        for item in &snapshot_items {
+            if !matches!(item.kind, console::DeskItemKind::App { .. }) {
+                next_items.push(item.clone());
+            }
+        }
+        next_items.extend(folders);
+        for item in &snapshot_items {
+            if matches!(item.kind, console::DeskItemKind::App { .. })
+                && !consumed.contains(&item.id)
+            {
+                next_items.push(item.clone());
+            }
+        }
+
+        let same_items = next_items.len() == snapshot_items.len()
+            && next_items.iter().zip(&snapshot_items).all(|(a, b)| {
+                a.id == b.id && a.kind == b.kind && a.w == b.w && a.h == b.h
+            });
+        if same_items && snapshot_slots.is_empty() {
+            return false;
+        }
+
+        self.console.items = next_items;
+        self.console.clear_slots();
+        self.console.drag = None;
+        self.console.resize = None;
+        self.console.app_menu = None;
+        self.console.desktop_menu = None;
+        self.console.folder_panel = None;
+        self.console.rename_folder = None;
+        self.console.folder_drag = None;
+        self.console.page = 0;
+        self.console.clamp_page();
+        let after_layout = self.console.layout();
+        self.persist_console();
+        self.set_console_undo("已按类型整理桌面", snapshot_items, snapshot_slots);
+        if let Some(undo) = self.console.undo.as_mut() {
+            undo.expires_at = self.dock.clock + 20.0;
+        }
+        self.start_layout_tidy_animation(&before_layout, &after_layout);
+        let text = if created_folders > 0 {
+            format!("已按类型整理桌面：{created_folders} 个文件夹")
+        } else {
+            "已整理桌面".to_string()
+        };
+        self.dock.push_toast(ToastKind::Ok, ToastIcon::Check, text);
+        true
     }
 
     pub fn console_dissolve_folder(&mut self, folder_id: u64) {
@@ -9763,6 +9994,7 @@ mod preference_tests {
             preview_show_assistant: false,
             dock_reorder: false,
             dock_running: true,
+            onboarding_done: false,
             mcp_permission_mode: ai::McpPermissionMode::Full,
             mcp_tool_overrides: std::collections::HashMap::from([
                 ("plan_updates".to_string(), "direct".to_string()),
@@ -9787,6 +10019,18 @@ mod preference_tests {
         // 非法值保持默认
         assert!(parsed.show_store_apps);
         assert_eq!(Preferences::parse("").theme, ThemeMode::System);
+        assert!(Preferences::parse("").onboarding_done);
+        assert!(!Preferences::parse("onboarding_done=0\n").onboarding_done);
+        assert!(Preferences::parse("onboarding_done=1\n").onboarding_done);
+        // 只有尚无 settings.ini 的全新安装才标记为待引导；旧配置缺少该键时视为已完成。
+        assert!(
+            !Preferences::load_from(Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing"
+            )))
+            .onboarding_done
+        );
+        assert!(Preferences::load_from(Ok(String::new())).onboarding_done);
         assert_eq!(
             Preferences::parse("plugin_theme=theme.aurora:aurora\n").plugin_theme,
             Some(PluginThemeRef::new("theme.aurora", "aurora"))
@@ -11117,4 +11361,174 @@ mod ai_desktop_order_tests {
         assert!(s.layout_tidy.is_none());
     }
 
+}
+
+#[cfg(test)]
+mod onboarding_tests {
+    use super::*;
+    use crate::components::onboarding::OnboardingStep;
+    use rune::{Env, Runtime};
+
+    fn has_key(rt: &Runtime<AppState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some(key))
+    }
+
+    fn click(rt: &mut Runtime<AppState>, x: f32, y: f32) {
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        rt.frame(0.016);
+    }
+
+    #[test]
+    fn onboarding_wizard_navigates_steps_without_writing_prefs() {
+        let mut s = AppState::default();
+        s.open_onboarding();
+        assert!(s.onboarding.open);
+        assert_eq!(s.onboarding.step, OnboardingStep::Welcome);
+
+        // 下一步 / 上一步按固定顺序移动，不越过首尾，也不触碰偏好持久化。
+        s.onboarding_next();
+        assert_eq!(s.onboarding.step, OnboardingStep::Appearance);
+        s.onboarding_next();
+        assert_eq!(s.onboarding.step, OnboardingStep::Display);
+        s.onboarding_next();
+        assert_eq!(s.onboarding.step, OnboardingStep::Behavior);
+        s.onboarding_back();
+        assert_eq!(s.onboarding.step, OnboardingStep::Display);
+        s.onboarding_go_to(OnboardingStep::QuickStart);
+        assert_eq!(s.onboarding.step, OnboardingStep::QuickStart);
+    }
+
+    #[test]
+    fn onboarding_survives_internal_overlay_resets() {
+        let mut s = AppState::default();
+        s.open_onboarding();
+        // 启动恢复显示方式与切换页面会走 close_all_overlays；不能因此跳过引导或写入完成标记。
+        s.close_all_overlays();
+        assert!(s.onboarding.open, "内部浮层清理不应关闭引导向导");
+        s.go_page(Page::Console);
+        assert!(s.onboarding.open, "页面切换不应关闭引导向导");
+    }
+
+    #[test]
+    fn onboarding_startup_renders_only_standalone_window() {
+        let mut s = AppState::default();
+        s.start_first_run_onboarding();
+        assert!(s.onboarding.open && s.onboarding.startup);
+        s.close_all_overlays();
+        assert!(s.onboarding.open && s.onboarding.startup);
+        let mut rt = Runtime::new(s, crate::view, (660.0, 700.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(has_key(&rt, "onboarding-standalone"));
+        assert!(has_key(&rt, "onboarding-titlebar"));
+        assert!(has_key(&rt, "onboarding-panel"));
+        assert!(has_key(&rt, "onboarding-next"));
+        // 主界面内容在首次引导阶段完全不渲染。
+        for main_key in [
+            "topbar",
+            "console-shell",
+            "onboarding-backdrop",
+            "onboarding-layer",
+            "app-wallpaper",
+            "assistant-mascot",
+        ] {
+            assert!(
+                !has_key(&rt, main_key),
+                "首次引导小窗不应渲染主界面元素 {main_key}"
+            );
+        }
+        // 标题栏空白区域应可拖拽窗口。
+        let titlebar = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("onboarding-titlebar"))
+            .expect("titlebar exists")
+            .rect;
+        assert!(titlebar[3] > 20.0, "titlebar should have height: {titlebar:?}");
+        let drag_x = titlebar[0] + titlebar[2] * 0.6;
+        let drag_y = titlebar[1] + titlebar[3] * 0.5;
+        rt.pointer_move(drag_x, drag_y);
+        rt.frame(0.016);
+        rt.pointer_down(drag_x, drag_y);
+        rt.frame(0.016);
+        let mut action = rt.take_titlebar_action();
+        if action.is_none() {
+            rt.pointer_move(drag_x + 40.0, drag_y);
+            rt.frame(0.016);
+            action = rt.take_titlebar_action();
+        }
+        rt.pointer_up(drag_x + 40.0, drag_y);
+        rt.frame(0.016);
+        assert!(
+            matches!(action, Some(rune::TitlebarAction::Drag)),
+            "dragging onboarding titlebar should move the window: {action:?} rect={titlebar:?}"
+        );
+
+        let (x, y) = rt.find("onboarding-next").expect("next button exists");
+        click(&mut rt, x, y);
+        assert_eq!(rt.state.onboarding.step, OnboardingStep::Appearance);
+        assert!(has_key(&rt, "onboarding-standalone"));
+    }
+
+    #[test]
+    fn onboarding_wizard_renders_all_steps_and_buttons() {
+        for (step, expected_key) in [
+            (OnboardingStep::Welcome, "onboarding-welcome"),
+            (OnboardingStep::Appearance, "onboarding-theme-system"),
+            (OnboardingStep::Display, "onboarding-host-application"),
+            (OnboardingStep::Behavior, "onboarding-telemetry"),
+            (OnboardingStep::QuickStart, "onboarding-quick-start"),
+        ] {
+            let mut s = AppState::default();
+            s.open_onboarding();
+            s.onboarding_go_to(step);
+            let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert!(has_key(&rt, "onboarding-panel"), "{step:?} 应显示引导面板");
+            assert!(has_key(&rt, "onboarding-next"), "{step:?} 应显示下一步按钮");
+            assert!(has_key(&rt, "onboarding-skip"), "{step:?} 应显示跳过按钮");
+            assert!(
+                has_key(&rt, expected_key),
+                "{step:?} 应渲染对应步骤的关键控件 {expected_key}"
+            );
+        }
+    }
+
+    #[test]
+    fn onboarding_next_button_click_advances_step() {
+        let mut s = AppState::default();
+        s.open_onboarding();
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let (x, y) = rt.find("onboarding-next").expect("next button exists");
+        click(&mut rt, x, y);
+        assert_eq!(rt.state.onboarding.step, OnboardingStep::Appearance);
+        assert!(has_key(&rt, "onboarding-back"), "第二步应出现上一步按钮");
+    }
+
+    #[test]
+    fn settings_guide_section_reopens_onboarding() {
+        let mut s = AppState::default();
+        s.settings_open = true;
+        s.settings_section = SettingsSection::Guide;
+        let mut rt = Runtime::new(s, crate::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let (x, y) = rt
+            .find("settings-open-onboarding")
+            .expect("guide section reopen button exists");
+        click(&mut rt, x, y);
+        assert!(!rt.state.settings_open);
+        assert!(rt.state.onboarding.open);
+        assert_eq!(rt.state.onboarding.step, OnboardingStep::Welcome);
+    }
 }

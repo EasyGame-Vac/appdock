@@ -64,6 +64,7 @@ static INITIAL_PAGE: AtomicU64 = AtomicU64::new(0);
 static LAST_WINDOW_MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 static WAS_BIG_PICTURE: AtomicBool = AtomicBool::new(false);
 static RESTORED_SAVED_LAYOUT: AtomicBool = AtomicBool::new(false);
+static PENDING_HOST_RESTORE_FRAMES: AtomicU8 = AtomicU8::new(0);
 static LAST_UPDATE_TELEMETRY: OnceLock<Mutex<String>> = OnceLock::new();
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
@@ -98,6 +99,27 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if !rune::is_headless() {changed |= s.poll_bar_windows(now);}
     let embedded = EMBEDDED.load(Ordering::Relaxed);
     if !embedded {
+        // 首次引导结束时把独立小窗恢复为完整主界面窗口，再应用持久化的显示方式。
+        if s.onboarding.restore_main_window {
+            s.onboarding.restore_main_window = false;
+            if !rune::is_headless() {
+                tx.resize_window_instant((1440.0, 900.0));
+                tx.center_window();
+            }
+            PENDING_HOST_RESTORE_FRAMES.store(4, Ordering::Relaxed);
+            changed = true;
+        }
+        let pending_frames = PENDING_HOST_RESTORE_FRAMES.load(Ordering::Relaxed);
+        if pending_frames > 0 {
+            if pending_frames == 1 {
+                PENDING_HOST_RESTORE_FRAMES.store(0, Ordering::Relaxed);
+                let _ = restored_saved_layout_once(s, tx);
+            } else {
+                PENDING_HOST_RESTORE_FRAMES.store(pending_frames - 1, Ordering::Relaxed);
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            changed = true;
+        }
         changed |= restored_saved_layout_once(s, tx);
         changed |= s.poll_desktop_host(tx);
     } else if s.console.root_rect[2] > 0.0 && INITIAL_PAGE.load(Ordering::Relaxed) > 0 {
@@ -182,6 +204,9 @@ fn setup(s: &mut AppState, waker: rune::Waker) {
         s.prefetch_plugin_pages(0.0);
     }
     s.dock.start_initial_scan();
+    if !rune::is_headless() && !s.embedded_desktop && !s.prefs.onboarding_done {
+        s.start_first_run_onboarding();
+    }
     telemetry_installation();
     telemetry_event("app.started", serde_json::json!({"source":"normal"}));
 }
@@ -191,6 +216,13 @@ fn setup(s: &mut AppState, waker: rune::Waker) {
 /// 不再在启动时覆盖用户之后新增或调整的桌面内容。
 fn restored_saved_layout_once(s: &mut AppState, tx: &mut Tx) -> bool {
     if rune::is_headless() {
+        return false;
+    }
+    // 独立引导小窗阶段与恢复主窗口尺寸期间不应用持久化显示方式。
+    if s.onboarding.startup
+        || s.onboarding.restore_main_window
+        || PENDING_HOST_RESTORE_FRAMES.load(Ordering::Relaxed) > 0
+    {
         return false;
     }
     if RESTORED_SAVED_LAYOUT.load(Ordering::Relaxed) {
@@ -528,6 +560,123 @@ fn scene_console_folder(s: &mut AppState) {
     }
 }
 
+/// 录制用：只保留系统自带软件的判断（按扫描到的显示名）。
+fn promo_is_builtin_app(name: &str) -> bool {
+    matches!(
+        name.trim().to_lowercase().as_str(),
+        "microsoft edge"
+            | "microsoft store"
+            | "settings"
+            | "设置"
+            | "notepad"
+            | "记事本"
+            | "paint"
+            | "画图"
+            | "photos"
+            | "照片"
+            | "calculator"
+            | "计算器"
+            | "camera"
+            | "相机"
+            | "clock"
+            | "时钟"
+            | "sound recorder"
+            | "录音机"
+            | "media player"
+            | "媒体播放器"
+            | "windows media player"
+            | "snipping tool"
+            | "截图工具"
+            | "terminal"
+            | "终端"
+            | "file explorer"
+            | "文件资源管理器"
+            | "outlook"
+            | "microsoft to do"
+            | "clipchamp"
+            | "microsoft clipchamp"
+            | "sticky notes"
+            | "便笺"
+            | "windows powershell"
+            | "powershell"
+            | "xbox"
+            | "game bar"
+            | "solitaire & casual games"
+            | "dev home"
+            | "power automate"
+            | "phone link"
+    )
+}
+
+/// 录制用桌面初始化：只展示系统自带软件，并去掉本地项目 / 笔记组件（仅保留音乐组件）。
+/// 只改内存状态，不写本机配置。
+fn promo_prepare_console(s: &mut AppState) {
+    prime_console(s);
+    s.console.items.retain(|i| {
+        matches!(
+            &i.kind,
+            appdock_ui::console::DeskItemKind::Plugin { plugin_id, .. } if plugin_id == "core.music"
+        )
+    });
+    s.console.retain_slots();
+    s.dock.items.retain(|a| promo_is_builtin_app(&a.name));
+}
+
+/// 录制用：两页手机桌面初始状态（系统自带应用与内存布局，不写配置）。
+/// 页面 0 保留音乐小组件与少量图标，其余应用排到页面 1；后续由 `--script` 真实滑动翻页。
+fn scene_promo_pages(s: &mut AppState) {
+    promo_prepare_console(s);
+    let count = s.dock.items.len();
+    add_demo_apps(s, count);
+    let apps: Vec<u64> = s
+        .console
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, appdock_ui::console::DeskItemKind::App { .. }))
+        .map(|i| i.id)
+        .collect();
+    let keep = if apps.len() > 10 { 8 } else { apps.len() / 2 };
+    let move_ids: Vec<u64> = apps.into_iter().skip(keep).collect();
+    if !move_ids.is_empty() {
+        let layout = s.console.layout();
+        let cols = layout.metrics.cols.max(1);
+        for (idx, id) in move_ids.into_iter().enumerate() {
+            let slot = appdock_ui::console::GridSlot {
+                page: 1,
+                col: idx % cols,
+                row: idx / cols,
+            };
+            let _ = s.console.place_item_at_slot(&layout, id, slot);
+        }
+    }
+}
+
+/// 录制用：桌面已有一个文件夹与若干待拖入的系统自带应用（仅初始状态），
+/// 后续由 `--script` 真实拖拽到文件夹上。
+fn scene_promo_folder(s: &mut AppState) {
+    promo_prepare_console(s);
+    add_demo_apps(s, 8);
+    let apps: Vec<u64> = s
+        .console
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, appdock_ui::console::DeskItemKind::App { .. }))
+        .map(|i| i.id)
+        .take(2)
+        .collect();
+    if apps.len() == 2
+        && let Some(fid) = s.console.merge_apps_to_folder(apps[0], apps[1])
+    {
+        let _ = s.console.rename_folder(fid, "工具");
+    }
+}
+
+/// 录制用：干净的系统自带应用桌面（音乐组件 + 一页应用），用于右键菜单与合并文件夹镜头。
+fn scene_promo_desktop(s: &mut AppState) {
+    promo_prepare_console(s);
+    add_demo_apps(s, 12);
+}
+
 fn scene_detail_modal(s: &mut AppState) {
     s.dock.prime_blocking();
     let _ = s.sync_console_desktop();
@@ -648,6 +797,17 @@ fn scene_settings_language(s: &mut AppState) {
     s.dock.prime_blocking();
     s.settings_open = true;
     s.settings_language_open = true;
+}
+
+fn scene_onboarding(s: &mut AppState) {
+    prime_console(s);
+    s.open_onboarding();
+}
+
+fn scene_onboarding_step(s: &mut AppState, step: appdock_ui::components::onboarding::OnboardingStep) {
+    prime_console(s);
+    s.open_onboarding();
+    s.onboarding_go_to(step);
 }
 
 fn scene_activity(s: &mut AppState) {
@@ -958,6 +1118,17 @@ fn main() {
     appdock_ui::init_i18n();
 
     let headless = rune::is_headless();
+    let dev_secondary = appdock_core::profile::is_dev()
+        && std::env::var_os("APPDOCK_DEV_SECONDARY_DESKTOP").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+    let first_run_onboarding =
+        !headless && !dev_secondary && !appdock_ui::Preferences::load().onboarding_done;
+    // 首次启动先以独立小窗展示引导，完成后才恢复为完整主界面尺寸。
+    let initial_window_size = if first_run_onboarding {
+        (660.0, 700.0)
+    } else {
+        (1440.0, 900.0)
+    };
     let app_id = appdock_core::profile::app_id();
     let app_name = appdock_core::profile::app_name();
     rune::set_app_id(app_id);
@@ -996,6 +1167,9 @@ fn main() {
             ("console-picker", scene_console_picker),
             ("console-menu", scene_console_menu),
             ("console-folder", scene_console_folder),
+            ("promo-pages", scene_promo_pages),
+            ("promo-folder", scene_promo_folder),
+            ("promo-desktop", scene_promo_desktop),
             // 录制用：确定性“乱 → 整”桌面 + 真实整理动画（仅开发版；见 scene_console_tidy 注释）。
             ("console-tidy", scene_console_tidy),
             ("console-modal", scene_detail_modal),
@@ -1018,6 +1192,25 @@ fn main() {
             ("hero-update", scene_hero_update),
             ("settings", scene_settings),
             ("settings-language", scene_settings_language),
+            ("onboarding", scene_onboarding),
+            ("onboarding-appearance", |s| {
+                scene_onboarding_step(
+                    s,
+                    appdock_ui::components::onboarding::OnboardingStep::Appearance,
+                )
+            }),
+            ("onboarding-behavior", |s| {
+                scene_onboarding_step(
+                    s,
+                    appdock_ui::components::onboarding::OnboardingStep::Behavior,
+                )
+            }),
+            ("onboarding-quickstart", |s| {
+                scene_onboarding_step(
+                    s,
+                    appdock_ui::components::onboarding::OnboardingStep::QuickStart,
+                )
+            }),
             ("activity", scene_activity),
             ("activity-tasks", scene_activity_tasks),
             ("toast", scene_toast),
@@ -1027,7 +1220,7 @@ fn main() {
         setup: Some(setup),
         ..AppSpec::new(
             window_title(),
-            (1440.0, 900.0),
+            initial_window_size,
             AppState::default,
             appdock_ui::view,
         )

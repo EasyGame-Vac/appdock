@@ -374,6 +374,18 @@ fn actions(s: &AppState) -> El {
 }
 
 fn console_actions() -> El {
+    let tidy_btn = action_button(
+        "topbar-auto-tidy",
+        &icons::SPARKLE,
+        "一键整理".into(),
+        "按类型分文件夹并整理桌面",
+        false,
+        None,
+        |s: &mut AppState, _tx: &mut Tx| {
+            s.close_all_overlays();
+            s.console_auto_tidy_by_category();
+        },
+    );
     let edit_btn = action_button(
         "topbar-edit-desktop",
         &icons::EDIT,
@@ -403,6 +415,7 @@ fn console_actions() -> El {
         .no_window_drag()
         .gap(4.0)
         .items_center()
+        .child(tidy_btn)
         .child(edit_btn)
         .child(add_btn)
 }

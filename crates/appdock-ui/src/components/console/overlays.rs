@@ -1059,7 +1059,7 @@ pub fn desktop_context_menu(s: &AppState) -> El {
         return el().size(0.0, 0.0);
     };
     let menu_w = 268.0f32;
-    let row_count = 3.0f32;
+    let row_count = 4.0f32;
     let menu_h = 20.0 + row_count * 54.0 + 6.0;
     let root_rect = s.console.root_rect;
     let win_l = root_rect[0];
@@ -1091,6 +1091,16 @@ pub fn desktop_context_menu(s: &AppState) -> El {
                 s.console_close_desktop_menu();
             }
         })
+        .child(function_menu_row(
+            "desktop-fn-auto-tidy",
+            &icons::SPARKLE,
+            hex(0x14b8a6),
+            "一键整理",
+            |s, _tx| {
+                s.console_close_desktop_menu();
+                s.console_auto_tidy_by_category();
+            },
+        ))
         .child(function_menu_row(
             "desktop-fn-tidy",
             &icons::GRID,

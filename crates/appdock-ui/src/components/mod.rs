@@ -10,6 +10,7 @@ pub mod detail;
 pub mod drawer;
 pub mod library;
 pub mod modal;
+pub mod onboarding;
 pub mod plugin_dialog;
 pub mod plugin_market;
 pub mod plugin_page;
@@ -104,6 +105,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         rune::Color::BLACK
     });
+
+    // 首次启动引导阶段：窗口只显示独立的小型引导界面，主界面背景、顶栏、Dock 等全部不渲染。
+    if s.onboarding.open && s.onboarding.startup {
+        let (window_width, window_height) = cx.window_size();
+        return onboarding::onboarding_standalone(
+            s,
+            theme::Viewport::new(window_width, window_height),
+        );
+    }
 
     // 全屏模式复用同一套完整界面：按真实窗口尺寸整页缩放（1440×900 为 1.0 基准），
     // 再按缩放后的逻辑尺寸布局，让字号、图标、卡片、顶栏和弹窗一起铺满大屏。
@@ -229,6 +239,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.settings_open {
         backdrops.push(settings::settings_backdrop());
         panels.push(settings::settings_panel(s, viewport));
+    }
+    if s.onboarding.open {
+        backdrops.push(onboarding::onboarding_backdrop());
+        panels.push(onboarding::onboarding_panel(s, viewport));
     }
     if let Some(id) = s
         .detail_modal

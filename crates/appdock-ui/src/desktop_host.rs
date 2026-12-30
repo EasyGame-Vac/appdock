@@ -56,6 +56,9 @@ pub struct DesktopSession {
     /// Defer OS maximize by a couple of polls after an explicit frame move so Windows
     /// maximizes on the display the window was just moved to.
     pending_maximize_frames: u8,
+    /// 切到「铺满工作区」后延迟重设的位置与层级目标（等任务栏/窗口重绘稳定后兜底一次）。
+    pending_workarea: Option<[i32; 4]>,
+    pending_workarea_frames: u8,
     pub hide_dock: bool,
     pub hide_assistant: bool,
 }
@@ -226,6 +229,8 @@ impl AppState {
             let restore_maximized = self.console.desktop_session.restore_maximized;
             self.console.desktop_session.restore_maximized = false;
             self.console.desktop_session.pending_maximize_frames = 0;
+            self.console.desktop_session.pending_workarea = None;
+            self.console.desktop_session.pending_workarea_frames = 0;
             let _ = appdock_icons::restore_main_window_style();
             self.console.desktop_session.host = Host::Application;
             if let Some(frame) = restore {
@@ -254,6 +259,8 @@ impl AppState {
             self.console.desktop_session.restore_maximized = tx.window_maximized();
         }
         let work = display.work_area();
+        self.console.desktop_session.pending_workarea = None;
+        self.console.desktop_session.pending_workarea_frames = 0;
         if next == Host::WorkArea {
             let ((wx, wy), (ww, wh)) = work;
             if ww > 0 && wh > 0 {
@@ -261,6 +268,9 @@ impl AppState {
                 if appdock_icons::set_main_window_work_area(rect).is_ok() {
                     self.console.desktop_session.host = next;
                     self.console.desktop_session.pending_maximize_frames = 0;
+                    // 延迟几帧再重设一次位置/层级，避免切换瞬间任务栏透明重绘或层级错位。
+                    self.console.desktop_session.pending_workarea = Some(rect);
+                    self.console.desktop_session.pending_workarea_frames = 3;
                     self.go_page(Page::Console);
                     return true;
                 }
@@ -294,22 +304,48 @@ impl AppState {
         // work area (excluding the taskbar) without non-client border gaps.
         self.console.desktop_session.pending_maximize_frames =
             if next == Host::WorkArea { 2 } else { 0 };
+        if next == Host::WorkArea {
+            let ((wx, wy), (ww, wh)) = work;
+            if ww > 0 && wh > 0 {
+                // 等 OS 最大化落地后再重设一次位置与层级。
+                self.console.desktop_session.pending_workarea =
+                    Some([wx, wy, ww as i32, wh as i32]);
+                self.console.desktop_session.pending_workarea_frames = 4;
+            }
+        }
         self.go_page(Page::Console);
         true
     }
 
-    /// Complete a deferred OS maximize after an explicit frame move has been applied.
+    /// Complete a deferred OS maximize and reassert the work-area frame/z-order after it lands.
     pub fn poll_desktop_host(&mut self, tx: &mut Tx) -> bool {
         let session = &mut self.console.desktop_session;
-        if session.pending_maximize_frames == 0 {
-            return false;
+        let mut changed = false;
+        if session.pending_maximize_frames > 0 {
+            session.pending_maximize_frames -= 1;
+            if session.pending_maximize_frames == 0 && !tx.window_maximized() {
+                tx.toggle_maximized();
+                changed = true;
+            } else {
+                tx.wake_after(std::time::Duration::from_millis(16));
+                changed = true;
+            }
         }
-        session.pending_maximize_frames -= 1;
-        if session.pending_maximize_frames == 0 && !tx.window_maximized() {
-            tx.toggle_maximized();
-            return true;
+        if session.pending_workarea_frames > 0 {
+            session.pending_workarea_frames -= 1;
+            if session.pending_workarea_frames == 0 {
+                if session.host == Host::WorkArea
+                    && let Some(rect) = session.pending_workarea.take()
+                {
+                    let _ = appdock_icons::reassert_main_window_work_area(rect);
+                    changed = true;
+                }
+            } else {
+                tx.wake_after(std::time::Duration::from_millis(16));
+                changed = true;
+            }
         }
-        false
+        changed
     }
 
     pub fn switch_host(&mut self, next: Host, tx: &mut Tx) {

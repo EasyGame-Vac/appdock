@@ -26,6 +26,7 @@ fn section_title(section: SettingsSection) -> &'static str {
         SettingsSection::Behavior => "软件与运行",
         SettingsSection::Ai => "AI 与助手",
         SettingsSection::Plugins => "插件",
+        SettingsSection::Guide => "引导",
         SettingsSection::About => "关于",
     }
 }
@@ -38,6 +39,7 @@ fn section_icon(section: SettingsSection) -> &'static rune::Icon {
         SettingsSection::Behavior => &icons::REFRESH,
         SettingsSection::Ai => &icons::SPARKLE,
         SettingsSection::Plugins => &icons::PUZZLE,
+        SettingsSection::Guide => &icons::BRAND_STAR,
         SettingsSection::About => &icons::INFO,
     }
 }
@@ -1527,6 +1529,80 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                 ),
         );
 
+    /* ---------- 引导 ---------- */
+    let guide = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(10.0)
+                .radius(12.0)
+                .fill(panel_muted_bg())
+                .border(1.0, card_border())
+                .child(
+                    row()
+                        .items_center()
+                        .gap(11.0)
+                        .child(
+                            el().size(40.0, 40.0)
+                                .radius(11.0)
+                                .fill(accent.alpha(0.12))
+                                .center()
+                                .child(icon(&icons::BRAND_STAR, 20.0).color(accent_fg)),
+                        )
+                        .child(
+                            col()
+                                .gap(3.0)
+                                .child(
+                                    text("首次启动引导向导")
+                                        .font(TextStyle::new(13.0, 700.0))
+                                        .color(foreground()),
+                                )
+                                .child(
+                                    text(if s.prefs.onboarding_done {
+                                        "已完成首次引导"
+                                    } else {
+                                        "尚未完成首次引导"
+                                    })
+                                        .font(T_MICRO)
+                                        .color(muted()),
+                                ),
+                        ),
+                )
+                .child(
+                    text("引导会带你完成外观、桌面网格、常用行为与隐私设置，并介绍桌面和常用操作。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap(),
+                )
+                .child(
+                    text("首次启动时会自动打开；之后也可以随时从这里重新查看，不会重置已有设置。")
+                        .font(T_MICRO)
+                        .color(muted())
+                        .wrap(),
+                ),
+        )
+        .child(
+            el().key("settings-open-onboarding")
+                .role("button")
+                .label("重新打开引导向导")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(36.0)
+                .px(14.0)
+                .min_w(124.0)
+                .radius(9.0)
+                .center()
+                .fill(accent)
+                .hover_brightness(1.06)
+                .press_scale(0.985)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| s.open_onboarding())
+                .child(text("重新打开引导向导").font(T_BTN).color(Color::WHITE)),
+        );
+
     let selected_section = s.settings_section;
     let mut sidebar = col()
         .key("settings-nav")
@@ -1629,6 +1705,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
             .child(app_update),
         SettingsSection::Ai => ai_section,
         SettingsSection::Plugins => plugins,
+        SettingsSection::Guide => guide,
         SettingsSection::About => about,
     };
     let selected_icon = section_icon(selected_section);
