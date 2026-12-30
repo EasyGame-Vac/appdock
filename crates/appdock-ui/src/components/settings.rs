@@ -324,7 +324,8 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
         AppUpdateStatus::Checking => ("检查中…", false, false),
         AppUpdateStatus::Downloading { .. } => ("下载中…", false, false),
         AppUpdateStatus::Ready { .. } => ("重启并更新", true, true),
-        AppUpdateStatus::DownloadRequired { .. } => ("前往下载", true, true),
+        // 下载中断后优先在本应用内重试；仍可从旁边按钮打开浏览器手动下载。
+        AppUpdateStatus::DownloadRequired { .. } => ("重试", true, false),
         AppUpdateStatus::Installing { .. } => ("正在更新…", false, false),
         AppUpdateStatus::Disabled => ("不可用", false, false),
     };
@@ -336,6 +337,14 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
         } else {
             action_btn.on_press(|s: &mut AppState, tx: &mut Tx| s.app_check_updates(tx))
         };
+    }
+    let mut action_buttons = row().gap(8.0).items_center().child(action_btn);
+    if matches!(status, AppUpdateStatus::DownloadRequired { .. }) {
+        action_buttons = action_buttons.child(
+            surface_button("settings-app-update-browser", "前往下载", true).on_press(
+                |s: &mut AppState, tx: &mut Tx| s.app_install_update(tx),
+            ),
+        );
     }
 
     let is_error = matches!(status, AppUpdateStatus::Error(_));
@@ -351,44 +360,60 @@ fn app_update_section(s: &AppState, accent: Color) -> El {
         text2()
     };
 
+    let mut card = col()
+        .w_full()
+        .padding(14.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(panel_muted_bg())
+        .border(1.0, card_border())
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            text(format!("当前版本 v{}", update::CURRENT_VERSION))
+                                .font(T_SIDE_ITEM)
+                                .color(foreground()),
+                        )
+                        .child(
+                            text(s.update.status_text())
+                                .font(T_SMALL)
+                                .color(status_color)
+                                .wrap()
+                                .max_lines(3),
+                        ),
+                )
+                .child(action_buttons),
+        );
+    if let Some(frac) = s.update.progress_fraction() {
+        card = card.child(
+            el().key("settings-app-update-progress-track")
+                .w_full()
+                .h(5.0)
+                .radius(2.5)
+                .fill(overlay(0.10))
+                .child(
+                    el().key("settings-app-update-progress")
+                        .h(5.0)
+                        .w_frac(frac)
+                        .radius(2.5)
+                        .fill(accent),
+                ),
+        );
+    }
+
     col()
         .w_full()
         .gap(8.0)
         .child(section_label("AppDock 自身更新"))
-        .child(
-            col()
-                .w_full()
-                .padding(14.0)
-                .gap(10.0)
-                .radius(12.0)
-                .fill(panel_muted_bg())
-                .border(1.0, card_border())
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(10.0)
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(3.0)
-                                .child(
-                                    text(format!("当前版本 v{}", update::CURRENT_VERSION))
-                                        .font(T_SIDE_ITEM)
-                                        .color(foreground()),
-                                )
-                                .child(
-                                    text(s.update.status_text())
-                                        .font(T_SMALL)
-                                        .color(status_color)
-                                        .wrap()
-                                        .max_lines(3),
-                                ),
-                        )
-                        .child(action_btn),
-                )
-        )
+        .child(card)
 }
 
 fn small_chip_button(key: impl Into<String>, label: impl Into<String>, primary: bool, danger: bool) -> El {
@@ -1513,12 +1538,6 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
                         accent,
                         |s| s.set_telemetry_enabled(!s.prefs.telemetry_enabled),
                     ),
-                )
-                .child(
-                    text("仅收集版本、平台和功能事件，不收集桌面内容、软件列表、路径、笔记或密钥。")
-                        .font(T_MICRO)
-                        .color(muted())
-                        .wrap(),
                 )
                 .child(
                     text(format!("配置目录：{config_dir_label}"))

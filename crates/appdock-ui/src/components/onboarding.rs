@@ -628,18 +628,11 @@ fn step_behavior(s: &AppState, accent: Color) -> El {
         .child(toggle_row(
             "onboarding-telemetry",
             "帮助改进 AppDock",
-            "发送匿名产品统计，仅包含版本、平台和功能事件。",
+            "发送匿名产品统计，帮助改进 AppDock。",
             telemetry_enabled,
             accent,
             |s| s.set_telemetry_enabled(!s.prefs.telemetry_enabled),
         ))
-        .child(
-            text("不会收集桌面内容、软件列表、文件路径、笔记或密钥；可随时在设置中关闭。")
-                .font(T_MICRO)
-                .color(muted())
-                .wrap()
-                .px(2.0),
-        )
 }
 
 fn step_quickstart(accent: Color) -> El {
