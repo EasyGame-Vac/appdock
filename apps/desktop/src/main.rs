@@ -1114,11 +1114,12 @@ fn main() {
         // Retired helper argument must never start a second console.
         return;
     }
-    // 更新器/安装器的预启动开关必须在任何窗口、线程和单实例检查之前处理。
+    // 更新器/安装器的预启动开关必须在任何窗口、线程和单实例检查之前处理；
+    // `--apply-update` 的参数同时包含 `--version <ver>`，必须先于版本查询拦截。
+    windows_update_hooks();
     if handle_version_flag() {
         return;
     }
-    windows_update_hooks();
     rune::handoff::Handoff::new().init();
     appdock_ui::init_i18n();
 
