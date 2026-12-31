@@ -121,7 +121,7 @@ fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
         changed |= restored_saved_layout_once(s, tx);
-        changed |= s.poll_desktop_host(tx);
+        changed |= s.poll_desktop_host(tx, now);
     } else if s.console.root_rect[2] > 0.0 && INITIAL_PAGE.load(Ordering::Relaxed) > 0 {
         let page = INITIAL_PAGE.swap(0, Ordering::Relaxed) as usize - 1;
         s.console_glide_to_page(page.min(s.console.page_count().saturating_sub(1)), tx);
@@ -228,8 +228,13 @@ fn restored_saved_layout_once(s: &mut AppState, tx: &mut Tx) -> bool {
     if RESTORED_SAVED_LAYOUT.load(Ordering::Relaxed) {
         return false;
     }
+    if !s.restore_persisted_host(tx) {
+        // 主窗口或显示器枚举尚未就绪时下一帧重试，避免启动时静默停在应用窗口。
+        tx.wake_after(std::time::Duration::from_millis(100));
+        return true;
+    }
     RESTORED_SAVED_LAYOUT.store(true, Ordering::Relaxed);
-    s.restore_persisted_host(tx)
+    true
 }
 
 fn app_on_quit(s: &mut AppState, _tx: &mut Tx) {

@@ -76,7 +76,7 @@
     "铺满工作区": "Fill work area",
     "普通应用窗口，显示在任务栏和 Alt+Tab 中，可自由移动和缩放。": "A regular application window shown in the taskbar and Alt+Tab; move and resize it freely.",
     "桌面小窗：保持窗口大小，不占任务栏和 Alt+Tab，失焦后自动置底。": "Desktop widget: keeps the window size, stays out of the taskbar and Alt+Tab, and drops behind other windows on focus loss.",
-    "铺满工作区：最大化到 Windows 可用工作区并保留系统任务栏，失焦后置底。": "Fill work area: fills the Windows work area while keeping the system taskbar, and drops behind other windows on focus loss.",
+    "铺满工作区：铺满目标屏幕可用工作区并保留系统任务栏，桌面常驻显示（失焦置底，Win+D 不隐藏）。": "Fill work area: fills the target display's work area while keeping the system taskbar as a persistent desktop window (drops behind other apps on focus loss and stays visible with Win+D).",
     "用于桌面小窗与铺满工作区；可在设置中随时更改。": "Used by Desktop widget and Fill work area; you can change it anytime in Settings.",
     "所选显示方式会在引导结束后应用到完整的 AppDock 主界面。": "The selected display mode is applied to the full AppDock interface once the guide finishes.",
     "第 {} / {} 步": "Step {} of {}",

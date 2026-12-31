@@ -10,11 +10,16 @@ pub mod dock_windows;
 
 #[cfg(windows)]
 pub use win::{
-    main_window_frame, main_window_scale, place_desktop_surface, reassert_main_window_work_area,
-    register_main_window, restore_main_window_style, set_main_window_work_area,
+    enforce_main_window_work_area, main_window_frame, main_window_ready, main_window_scale,
+    place_desktop_surface, reassert_main_window_work_area, register_main_window,
+    restore_main_window_style, set_main_window_work_area,
 };
 #[cfg(not(windows))]
 pub fn register_main_window(_raw: isize) {}
+#[cfg(not(windows))]
+pub fn main_window_ready() -> bool {
+    false
+}
 #[cfg(not(windows))]
 pub fn main_window_frame() -> Option<[f32; 4]> {
     None
@@ -29,6 +34,10 @@ pub fn set_main_window_work_area(_rect: [i32; 4]) -> Result<(), String> {
 }
 #[cfg(not(windows))]
 pub fn reassert_main_window_work_area(_rect: [i32; 4]) -> Result<(), String> {
+    Err("仅支持 Windows".into())
+}
+#[cfg(not(windows))]
+pub fn enforce_main_window_work_area(_rect: [i32; 4]) -> Result<bool, String> {
     Err("仅支持 Windows".into())
 }
 #[cfg(not(windows))]
@@ -82,7 +91,9 @@ pub fn clear_own_topmost_windows() -> usize {
 /// - `bottom_most`: demotes the window to `HWND_BOTTOM` whenever `force_bottom` is true or no
 ///   window owned by this process is currently foreground.
 ///
-/// Always clears `WS_EX_TOPMOST` so normal / tool / desktop windows never stay pinned above apps.
+/// Work-area windows (owned by the Explorer desktop host) follow the desktop layer: they stay
+/// visible with Win+D / Show Desktop and behind normal apps after Alt+Tab. `WS_EX_TOPMOST` is
+/// always cleared so window modes never stay pinned above apps.
 /// Returns the number of windows whose style or z-order was updated.
 #[cfg(windows)]
 pub fn apply_own_window_mode(
@@ -138,15 +149,15 @@ mod win {
     };
     use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect,
-        GetForegroundWindow, GetIconInfo, GetParent, GetWindowLongPtrW, GetWindowLongW,
-        GetWindowThreadProcessId, HICON, HWND_BOTTOM, HWND_NOTOPMOST, ICONINFO,
-        IsWindow, IsWindowVisible, PrivateExtractIconsW, SW_HIDE, SW_SHOW, SW_SHOWNA,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-        SetParent, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WS_CAPTION,
-        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-        WS_THICKFRAME, WS_VISIBLE,
+        DestroyIcon, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetIconInfo,
+        GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+        GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HICON, HWND_BOTTOM, HWND_NOTOPMOST,
+        ICONINFO, IsIconic, IsWindow, IsWindowVisible, PrivateExtractIconsW, SetWindowLongPtrW,
+        SetWindowLongW, SetWindowPos, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
     use windows_sys::core::GUID;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
@@ -168,14 +179,19 @@ mod win {
         if raw != 0 && unsafe { IsWindow(hwnd) } != 0 {
             // SAFETY: read-only style query on a live window owned by this process.
             let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as usize;
-            MAIN_STYLE.store((style & !(WS_MAXIMIZE as usize)) as isize, Ordering::Relaxed);
+            // The creation hook runs before the window is first shown; keep WS_VISIBLE in the
+            // saved normal style so leaving a preview host always restores a visible window.
+            MAIN_STYLE.store(
+                ((style & !(WS_MAXIMIZE as usize)) | WS_VISIBLE as usize) as isize,
+                Ordering::Relaxed,
+            );
         }
     }
 
     /// Place the main window as a borderless top-level window over the selected work area.
-    /// Cross-process `WS_CHILD` reparenting into Explorer's desktop host loses keyboard/IME
-    /// input, so keep AppDock as its own foregroundable top-level window and rely on the
-    /// DesktopBottom window mode for bottom-most / no-taskbar behavior.
+    /// Cross-process `WS_CHILD` reparenting loses keyboard/IME input, so AppDock stays a
+    /// focusable top-level popup; making the desktop host its **owner** (GWLP_HWNDPARENT)
+    /// keeps it in the desktop layer for Win+D / Alt+Tab without an Explorer child window.
     pub fn set_main_window_work_area(rect: [i32; 4]) -> Result<(), String> {
         let hwnd = main_window().ok_or_else(|| "主窗口尚未就绪".to_string())?;
         let [x, y, w, h] = rect;
@@ -183,16 +199,20 @@ mod win {
         if w <= 0 || h <= 0 || base == 0 {
             return Err("目标工作区无效".into());
         }
+        let host = super::desktop::desktop_host()?;
         let style = ((base as usize)
             & !(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
                 | WS_MAXIMIZE | WS_CHILD) as usize)
             | (WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN) as usize;
-        // SAFETY: only our own main window is restyled and positioned; Explorer is not modified.
+        // SAFETY: only our own main window is restyled, reassigned to the desktop owner and
+        // positioned; Explorer is not modified.
         unsafe {
-            if !GetParent(hwnd).is_null() {
-                SetParent(hwnd, std::ptr::null_mut());
-            }
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+            windows_sys::Win32::Foundation::SetLastError(0);
+            let previous_owner = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, host as isize);
+            if previous_owner == 0 && std::io::Error::last_os_error().raw_os_error() != Some(0) {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
             if SetWindowPos(
                 hwnd,
                 HWND_BOTTOM,
@@ -200,7 +220,7 @@ mod win {
                 y,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             ) == 0
             {
                 return Err(std::io::Error::last_os_error().to_string());
@@ -208,6 +228,66 @@ mod win {
         }
         WORKAREA_STYLE_ACTIVE.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    pub fn main_window_ready() -> bool {
+        main_window().is_some()
+    }
+
+    /// Keep the borderless work-area window exactly over its target rectangle. Returns whether
+    /// the window was repaired. A window hidden from the tray stays hidden until the user opens
+    /// it again; minimized or externally resized windows are restored to the work area.
+    pub fn enforce_main_window_work_area(rect: [i32; 4]) -> Result<bool, String> {
+        let hwnd = main_window().ok_or_else(|| "主窗口尚未就绪".to_string())?;
+        let [x, y, w, h] = rect;
+        if w <= 0 || h <= 0 {
+            return Err("目标工作区无效".into());
+        }
+        // SAFETY: read-only visibility/geometry queries on our own live main window.
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return Ok(false);
+        }
+        // SAFETY: only restores this process's own minimized main window without activating it.
+        if unsafe { IsIconic(hwnd) } != 0 {
+            unsafe {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            if unsafe { IsIconic(hwnd) } != 0 {
+                unsafe {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+            }
+        }
+        let mut current: RECT = unsafe { zeroed() };
+        // SAFETY: `current` is a valid out pointer; style query is read-only.
+        let (ok_rect, style) = unsafe {
+            (
+                GetWindowRect(hwnd, &mut current) != 0,
+                GetWindowLongPtrW(hwnd, GWL_STYLE) as usize,
+            )
+        };
+        if !ok_rect {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let frameless = style & (WS_CAPTION | WS_THICKFRAME | WS_CHILD | WS_MAXIMIZE) as usize == 0
+            && style & WS_POPUP as usize != 0;
+        let Some(host) = super::desktop::desktop_host().ok() else {
+            return Ok(false);
+        };
+        // SAFETY: read-only owner query on our own window.
+        let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+        let matches = current.left == x
+            && current.top == y
+            && current.right == x + w
+            && current.bottom == y + h
+            && frameless
+            && owner == host
+            && WORKAREA_STYLE_ACTIVE.load(Ordering::Relaxed);
+        if matches {
+            return Ok(false);
+        }
+        set_main_window_work_area(rect)?;
+        Ok(true)
     }
 
     /// 切到铺满工作区后延迟重设一次窗口位置与层级（底部任务栏/透明任务栏重绘瞬态兜底）。
@@ -228,11 +308,9 @@ mod win {
         }
         // SAFETY: restore only this process's registered main window to a normal top-level window.
         unsafe {
-            // SetParent(null) assigns the desktop window as parent while WS_CHILD is still set;
-            // success returns the previous parent (our Explorer desktop host).
             windows_sys::Win32::Foundation::SetLastError(0);
-            let previous = SetParent(hwnd, std::ptr::null_mut());
-            if previous.is_null() && std::io::Error::last_os_error().raw_os_error() != Some(0) {
+            let previous_owner = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+            if previous_owner == 0 && std::io::Error::last_os_error().raw_os_error() != Some(0) {
                 return Err(std::io::Error::last_os_error().to_string());
             }
             SetWindowLongPtrW(hwnd, GWL_STYLE, base);
@@ -244,7 +322,7 @@ mod win {
                 0,
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
-                    | SWP_FRAMECHANGED,
+                    | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             ) == 0
             {
                 return Err(std::io::Error::last_os_error().to_string());
@@ -370,6 +448,10 @@ mod win {
         CLEARED_TOP_MOST.load(Ordering::Relaxed)
     }
 
+    fn class_is(buf: &[u16], name: &str) -> bool {
+        buf.len() == name.len() && buf.iter().zip(name.encode_utf16()).all(|(a, b)| *a == b)
+    }
+
     unsafe extern "system" fn apply_window_mode_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
         let own_pid = lparam as u32;
         let mut pid = 0u32;
@@ -384,8 +466,7 @@ mod win {
         if len <= 0 {
             return 1;
         }
-        let class = String::from_utf16_lossy(&class_buf[..len as usize]);
-        if class != "RuneWindow" {
+        if !class_is(&class_buf[..len as usize], "RuneWindow") {
             return 1;
         }
 
@@ -400,7 +481,7 @@ mod win {
 
         // SAFETY: read-only query on a live top-level window owned by this process.
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        let mut desired_ex = ex_style;
+        let mut desired_ex = ex_style & !(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_APPWINDOW);
         if hide_from_taskbar {
             desired_ex |= WS_EX_TOOLWINDOW;
             desired_ex &= !WS_EX_APPWINDOW;

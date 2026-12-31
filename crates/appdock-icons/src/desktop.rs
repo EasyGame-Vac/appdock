@@ -142,6 +142,18 @@ fn inspect(target: HWND) -> Result<Stack, String> {
     Ok(stack)
 }
 
+/// Top-level Explorer window (Progman or WorkerW) that hosts the desktop icon view.
+/// AppDock's work-area window uses it as an owner (not as a WS_CHILD parent), keeping the
+/// window in the desktop layer for Win+D / Alt+Tab while remaining a focusable top-level window.
+pub(super) fn desktop_host() -> Result<HWND, String> {
+    let stack = inspect(std::ptr::null_mut())?;
+    if stack.desktop.is_null() {
+        Err("未找到 Explorer 桌面视图".into())
+    } else {
+        Ok(stack.desktop)
+    }
+}
+
 /// A bottom-mode console must stay above its own desktop surfaces. Avoid a repeated
 /// demote/repair cycle between the main-window timer and the surface timer.
 pub(super) fn above_surfaces(hwnd: HWND) -> bool {

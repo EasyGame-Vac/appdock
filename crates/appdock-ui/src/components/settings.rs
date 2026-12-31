@@ -1064,7 +1064,7 @@ pub fn settings_panel(s: &AppState, viewport: Viewport) -> El {
         match selected_host {
             Host::Application => "普通应用窗口，显示在任务栏和 Alt+Tab 中，可自由移动和缩放。",
             Host::Floating => "桌面小窗：保持当前窗口大小，不占任务栏和 Alt+Tab，失焦后自动置底。",
-            Host::WorkArea => "铺满工作区：最大化到 Windows 可用工作区并保留系统任务栏，失焦后置底。",
+            Host::WorkArea => "铺满工作区：铺满目标屏幕可用工作区并保留系统任务栏，桌面常驻显示（失焦置底，Win+D 不隐藏）。",
         }
     };
     let target_pos = s.target_display().map(|display| display.position);

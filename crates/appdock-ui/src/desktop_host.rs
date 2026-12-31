@@ -59,6 +59,9 @@ pub struct DesktopSession {
     /// 切到「铺满工作区」后延迟重设的位置与层级目标（等任务栏/窗口重绘稳定后兜底一次）。
     pending_workarea: Option<[i32; 4]>,
     pending_workarea_frames: u8,
+    /// 当前铺满工作区的目标矩形；用于启动/恢复/外部几何变化后持续校准。
+    active_work_area: Option<[i32; 4]>,
+    next_workarea_check: f64,
     pub hide_dock: bool,
     pub hide_assistant: bool,
 }
@@ -130,31 +133,6 @@ fn frame_for_host(
             ])
         }
     }
-}
-
-/// A centered, clearly smaller-than-work-area frame used only to move the window onto the
-/// target display before the OS maximize lands. Maximizing from a window already clamped to
-/// the full work area leaves a 1px bottom gap on some displays.
-fn pre_workarea_frame(
-    work: ((i32, i32), (u32, u32)),
-    scale: f32,
-    restore: Option<[f32; 4]>,
-    fallback_size: (f32, f32),
-) -> Option<[f32; 4]> {
-    let frame = frame_for_host(work, scale, Host::Floating, restore, fallback_size)?;
-    let ((_, _), (w, h)) = work;
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let lw = w as f32 / scale;
-    let lh = h as f32 / scale;
-    let width = frame[2].min(lw * 0.85).max(320.0_f32.min(lw));
-    let height = frame[3].min(lh * 0.85).max(240.0_f32.min(lh));
-    let cx = frame[0] + frame[2] * 0.5;
-    let cy = frame[1] + frame[3] * 0.5;
-    Some([cx - width * 0.5, cy - height * 0.5, width, height])
 }
 
 impl AppState {
@@ -231,6 +209,8 @@ impl AppState {
             self.console.desktop_session.pending_maximize_frames = 0;
             self.console.desktop_session.pending_workarea = None;
             self.console.desktop_session.pending_workarea_frames = 0;
+            self.console.desktop_session.active_work_area = None;
+            self.console.desktop_session.next_workarea_check = 0.0;
             let _ = appdock_icons::restore_main_window_style();
             self.console.desktop_session.host = Host::Application;
             if let Some(frame) = restore {
@@ -241,6 +221,9 @@ impl AppState {
             }
             self.close_all_overlays();
             return true;
+        }
+        if !appdock_icons::main_window_ready() {
+            return false;
         }
         let Some(display) = self.target_display() else {
             let _ = self.notify(
@@ -263,29 +246,47 @@ impl AppState {
         self.console.desktop_session.pending_workarea_frames = 0;
         if next == Host::WorkArea {
             let ((wx, wy), (ww, wh)) = work;
-            if ww > 0 && wh > 0 {
-                let rect = [wx, wy, ww as i32, wh as i32];
-                if appdock_icons::set_main_window_work_area(rect).is_ok() {
-                    self.console.desktop_session.host = next;
-                    self.console.desktop_session.pending_maximize_frames = 0;
-                    // 延迟几帧再重设一次位置/层级，避免切换瞬间任务栏透明重绘或层级错位。
-                    self.console.desktop_session.pending_workarea = Some(rect);
-                    self.console.desktop_session.pending_workarea_frames = 3;
-                    self.go_page(Page::Console);
-                    return true;
-                }
+            if ww == 0 || wh == 0 {
+                let _ = self.notify(
+                    crate::Notice::error(
+                        crate::ActivitySource::host("桌面预览"),
+                        "无法切换显示方式",
+                        "目标显示器的可用工作区为空",
+                        "目标显示器的可用工作区为空",
+                    )
+                    .key("desktop-host-display"),
+                );
+                return false;
             }
+            let rect = [wx, wy, ww as i32, wh as i32];
+            if let Err(reason) = appdock_icons::set_main_window_work_area(rect) {
+                let _ = self.notify(
+                    crate::Notice::error(
+                        crate::ActivitySource::host("桌面预览"),
+                        "无法切换显示方式",
+                        "无法将窗口铺满目标工作区",
+                        reason,
+                    )
+                    .key("desktop-host-display"),
+                );
+                return false;
+            }
+            self.console.desktop_session.host = next;
+            self.console.desktop_session.pending_maximize_frames = 0;
+            self.console.desktop_session.active_work_area = Some(rect);
+            self.console.desktop_session.next_workarea_check = 0.0;
+            // 延迟几帧再重设一次位置/层级，避免切换瞬间任务栏透明重绘或层级错位。
+            self.console.desktop_session.pending_workarea = Some(rect);
+            self.console.desktop_session.pending_workarea_frames = 3;
+            self.go_page(Page::Console);
+            return true;
         }
         let _ = appdock_icons::restore_main_window_style();
         let scale = appdock_icons::main_window_scale().unwrap_or(display.scale as f32);
         let restore = self.console.desktop_session.restore_frame;
         let observed = self.console.observed_window.get();
         let fallback_size = (observed[0], observed[1]);
-        let frame = if next == Host::WorkArea {
-            pre_workarea_frame(work, scale, restore, fallback_size)
-        } else {
-            frame_for_host(work, scale, next, restore, fallback_size)
-        };
+        let frame = frame_for_host(work, scale, next, restore, fallback_size);
         let Some(frame) = frame else {
             let _ = self.notify(
                 crate::Notice::error(
@@ -299,26 +300,15 @@ impl AppState {
             return false;
         };
         self.console.desktop_session.host = next;
+        self.console.desktop_session.active_work_area = None;
+        self.console.desktop_session.next_workarea_check = 0.0;
         tx.set_window_frame(frame);
-        // WorkArea uses OS maximize after the move lands, so Windows fills the exact
-        // work area (excluding the taskbar) without non-client border gaps.
-        self.console.desktop_session.pending_maximize_frames =
-            if next == Host::WorkArea { 2 } else { 0 };
-        if next == Host::WorkArea {
-            let ((wx, wy), (ww, wh)) = work;
-            if ww > 0 && wh > 0 {
-                // 等 OS 最大化落地后再重设一次位置与层级。
-                self.console.desktop_session.pending_workarea =
-                    Some([wx, wy, ww as i32, wh as i32]);
-                self.console.desktop_session.pending_workarea_frames = 4;
-            }
-        }
         self.go_page(Page::Console);
         true
     }
 
     /// Complete a deferred OS maximize and reassert the work-area frame/z-order after it lands.
-    pub fn poll_desktop_host(&mut self, tx: &mut Tx) -> bool {
+    pub fn poll_desktop_host(&mut self, tx: &mut Tx, now: f64) -> bool {
         let session = &mut self.console.desktop_session;
         let mut changed = false;
         if session.pending_maximize_frames > 0 {
@@ -345,6 +335,21 @@ impl AppState {
                 changed = true;
             }
         }
+        if session.host == Host::WorkArea
+            && !self.big_picture
+            && !self.embedded_desktop
+            && let Some(rect) = session.active_work_area
+        {
+            if now >= session.next_workarea_check {
+                session.next_workarea_check = now + 0.25;
+                match appdock_icons::enforce_main_window_work_area(rect) {
+                    Ok(true) => changed = true,
+                    Ok(false) => {}
+                    Err(_) => {}
+                }
+            }
+            tx.wake_after(std::time::Duration::from_millis(200));
+        }
         changed
     }
 
@@ -364,14 +369,16 @@ impl AppState {
         }
     }
 
-    /// Restore the persisted presentation host once after the window exists.
+    /// Restore the persisted presentation host once the window and displays are ready.
+    /// Returns `true` when the persisted host is already satisfied or was applied; `false`
+    /// means the caller should retry on a later frame.
     pub fn restore_persisted_host(&mut self, tx: &mut Tx) -> bool {
         if self.embedded_desktop || self.big_picture {
             return false;
         }
         let target = self.prefs.desktop_host;
         if target == Host::Application || self.console.desktop_session.host() == target {
-            return false;
+            return true;
         }
         self.place_for_host(target, tx, true)
     }

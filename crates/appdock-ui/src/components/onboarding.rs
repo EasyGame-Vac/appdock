@@ -443,7 +443,7 @@ fn step_display(s: &AppState, accent: Color) -> El {
                 "桌面小窗：保持窗口大小，不占任务栏和 Alt+Tab，失焦后自动置底。"
             }
             Host::WorkArea => {
-                "铺满工作区：最大化到 Windows 可用工作区并保留系统任务栏，失焦后置底。"
+                "铺满工作区：铺满目标屏幕可用工作区并保留系统任务栏，桌面常驻显示（失焦置底，Win+D 不隐藏）。"
             }
         };
         host_cards = host_cards.child(
